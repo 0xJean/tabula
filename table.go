@@ -87,6 +87,8 @@ type statements struct {
 	deleteStmt, unscopedDelete                      string
 	unscopedGet, unscopedLock                       string
 	insertColumns, setColumns, onceColumns          []int
+	metaByKey                                       map[string]stmtMeta
+	metaGet, metaLock                               stmtMeta
 }
 
 type role string
@@ -317,7 +319,7 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 	if t.reg.scopeType != nil && f.Type == t.reg.scopeType && r != scopeRole {
 		return fail("column %s: %s maps only the scope column", name, t.reg.scopeType)
 	}
-	wrap, err := t.reg.resolve(f.Type, options["json"], options["zero"], options["array"])
+	wrap, isRaw, err := t.reg.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
 	if err != nil {
 		return fail("column %s: %w", name, err)
 	}
@@ -325,9 +327,9 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 	field := fieldAccessor[T](reflect.TypeFor[T](), index)
 	return t.add(column[T]{
 		name: name, fieldName: f.Name, role: r, once: options["once"], secret: options["secret"], field: field,
-		goType: f.Type, nullable: networkType(f.Type) || f.Type.Kind() == reflect.Pointer || options["zero"] || options["array"],
+		goType: f.Type, nullable: isNullableGoType(f.Type) || options["zero"] || options["array"],
 		needsColumnType: options["json"] || options["array"],
-		target:          func(row *T) any { return wrap(field(row)) }, wrap: wrap,
+		target:          composeTarget(field, wrap, isRaw), wrap: wrap,
 	}, fail)
 }
 
@@ -428,6 +430,18 @@ func (t *Table[T, K, S]) derive() {
 	t.stmt.unscopedDelete = "DELETE FROM " + t.name + byKey + alive
 	t.stmt.count = "SELECT count(*) FROM " + t.name + " WHERE true"
 	t.stmt.list = "SELECT " + t.stmt.columns + " FROM " + t.name + " WHERE true"
+	t.stmt.metaGet = stmtMeta{key: t.name + ".get"}
+	t.stmt.metaLock = stmtMeta{key: t.name + ".lock"}
+	t.stmt.metaByKey = map[string]stmtMeta{
+		"get":    t.stmt.metaGet,
+		"lock":   t.stmt.metaLock,
+		"insert": {key: t.name + ".insert"},
+		"update": {key: t.name + ".update"},
+		"delete": {key: t.name + ".delete"},
+		"count":  {key: t.name + ".count"},
+		"list":   {key: t.name + ".list"},
+		"exists": {key: t.name + ".exists"},
+	}
 }
 
 func (t *Table[T, K, S]) deriveInsert() {

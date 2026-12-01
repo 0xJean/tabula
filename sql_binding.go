@@ -13,14 +13,15 @@ import (
 )
 
 type compiledSQLPlan[Args, S any] struct {
-	reg        *Registry[S]
-	name       string
-	entry      *registration
-	shape      *planrt.CompiledShape
-	args       *compiledSQLArgs[Args]
-	paramOrder []sqlParamSlot // ordered $1..$n
-	scope      resolvedSQLScope
-	meta       stmtMeta
+	reg         *Registry[S]
+	name        string
+	entry       *registration
+	shape       *planrt.CompiledShape
+	args        *compiledSQLArgs[Args]
+	paramOrder  []sqlParamSlot // ordered $1..$n
+	paramSecret []bool
+	scope       resolvedSQLScope
+	meta        stmtMeta
 }
 
 type sqlParamSlot struct {
@@ -155,15 +156,20 @@ func compileSQLPlan[Args, S any](
 	if err != nil {
 		return nil, err
 	}
+	paramSecret := make([]bool, len(paramOrder))
+	for i, slot := range paramOrder {
+		paramSecret[i] = slot.secret
+	}
 	return &compiledSQLPlan[Args, S]{
-		reg:        r,
-		name:       name,
-		entry:      entry,
-		shape:      compiled,
-		args:       argsDesc,
-		paramOrder: paramOrder,
-		scope:      scope,
-		meta:       meta,
+		reg:         r,
+		name:        name,
+		entry:       entry,
+		shape:       compiled,
+		args:        argsDesc,
+		paramOrder:  paramOrder,
+		paramSecret: paramSecret,
+		scope:       scope,
+		meta:        meta,
 	}, nil
 }
 
@@ -209,7 +215,7 @@ func (b *sqlSessionBinding[S]) authorize(shape *planrt.CompiledShape, method Cal
 	if b.bindErr != nil {
 		return AuthorizedStatement{}, b.bindErr
 	}
-	if shape == nil || shape.Authority == nil || shape.Authority != b.reg.statementIssuer || !eligibleOwner(b.s) {
+	if b.driver == nil || shape == nil || shape.Authority == nil || shape.Authority != b.reg.statementIssuer {
 		return AuthorizedStatement{}, ErrStatementAuthority
 	}
 	if !shape.PermitsMethod(uint8(method)) {
@@ -228,21 +234,23 @@ func (b *sqlSessionBinding[S]) authorize(shape *planrt.CompiledShape, method Cal
 		return AuthorizedStatement{}, ErrCapabilityDenied
 	}
 	return AuthorizedStatement{
-		method:    method,
-		shape:     shape,
-		owner:     b.s,
-		args:      values,
-		secret:    secret,
-		quiet:     meta.quiet,
-		allSecret: meta.secret,
+		method:        method,
+		shape:         shape,
+		owner:         b.s,
+		args:          values,
+		secret:        secret,
+		quiet:         meta.quiet,
+		allSecret:     meta.secret,
+		verifiedOwner: true,
 	}, nil
 }
 
 func (p *compiledSQLPlan[Args, S]) bindValues(s Session[S], args *Args) ([]any, []bool, error) {
+	if len(p.paramOrder) == 0 {
+		return nil, nil, nil
+	}
 	values := make([]any, len(p.paramOrder))
-	secret := make([]bool, len(p.paramOrder))
 	for i, slot := range p.paramOrder {
-		secret[i] = slot.secret
 		if slot.isScope {
 			if s.Unscoped() {
 				return nil, nil, ErrStatementAuthority
@@ -256,7 +264,7 @@ func (p *compiledSQLPlan[Args, S]) bindValues(s Session[S], args *Args) ([]any, 
 		}
 		values[i] = v
 	}
-	return values, secret, nil
+	return values, p.paramSecret, nil
 }
 
 type sqlCallbackError struct{ err error }
@@ -367,14 +375,15 @@ func execSQLFirst[Row, S any](ctx context.Context, b *sqlSessionBinding[S], d *d
 
 func execSQLAll[Row, S any](ctx context.Context, b *sqlSessionBinding[S], d *descriptor[Row, S], table, action string, meta stmtMeta, call AuthorizedStatement) ([]Row, error) {
 	var rows []Row
+	var zero Row
 	_, err := b.runSQL(ctx, table, action, meta, call, func(ctx context.Context) (int64, error) {
 		dst := make([]any, len(d.cols))
 		err := b.driver.EachAuthorized(ctx, call, func(scan func(...any) error) error {
-			var row Row
-			if err := scanSQLRow(d, scan, dst, &row); err != nil {
+			rows = append(rows, zero)
+			if err := scanSQLRow(d, scan, dst, &rows[len(rows)-1]); err != nil {
+				rows = rows[:len(rows)-1]
 				return err
 			}
-			rows = append(rows, row)
 			return nil
 		})
 		return int64(len(rows)), err
@@ -392,8 +401,9 @@ func execSQLEach[Row, S any](ctx context.Context, b *sqlSessionBinding[S], d *de
 	_, err := b.runSQL(ctx, table, action, meta, call, func(ctx context.Context) (int64, error) {
 		var count int64
 		dst := make([]any, len(d.cols))
+		var row, zero Row
 		err := b.driver.EachAuthorized(ctx, call, func(scan func(...any) error) error {
-			var row Row
+			row = zero
 			if err := scanSQLRow(d, scan, dst, &row); err != nil {
 				return err
 			}

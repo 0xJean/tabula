@@ -173,6 +173,10 @@ func walkFields(
 	return nil
 }
 
+func isNullableGoType(ft reflect.Type) bool {
+	return networkType(ft) || ft.Kind() == reflect.Pointer || strings.HasPrefix(ft.Name(), "Null")
+}
+
 func (d *descriptor[T, S]) escape(c Column[T], fail func(string, ...any) error) error {
 	if c.Name == "" || c.Addr == nil {
 		return fail("Col %q needs a name and an address", c.Name)
@@ -193,7 +197,7 @@ func (d *descriptor[T, S]) escape(c Column[T], fail func(string, ...any) error) 
 	if held.Kind() == reflect.Pointer {
 		held = held.Elem()
 	}
-	nullable := networkType(held) || held.Kind() == reflect.Pointer || strings.HasPrefix(held.Name(), "Null")
+	nullable := isNullableGoType(held)
 	return d.add(column[T]{name: c.Name, once: c.once, secret: c.secret, target: target, goType: held, nullable: nullable}, fail)
 }
 

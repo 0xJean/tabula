@@ -81,7 +81,9 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 
 func (s *Session[S]) operationChild(lease *operationLease) *Session[S] {
 	child := &Session[S]{
-		authority: s.authority, statements: s.statements, mu: s.mu,
+		authority: s.authority, statements: s.statements,
+		builtInGuard: s.builtInGuard, userGuard: s.userGuard, guardCache: s.guardCache,
+		mu: s.mu,
 		tx: s.tx, scope: s.scope, unscoped: s.unscoped,
 		readOnly: s.readOnly, readRole: s.readRole, denied: s.denied,
 		key: s.key, obs: s.obs, scopeLog: s.scopeLog, shared: s.shared,

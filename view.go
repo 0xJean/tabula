@@ -123,7 +123,7 @@ func (v *View[T, S]) tagged(f reflect.StructField, index []int, namePrefix, tag 
 	case options["array"] && options["zero"]:
 		return fail("column %s: option array cannot combine with zero", name)
 	}
-	wrap, err := v.reg.resolve(f.Type, options["json"], options["zero"], options["array"])
+	wrap, isRaw, err := v.reg.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
 	if err != nil {
 		return fail("column %s: %w", name, err)
 	}
@@ -133,8 +133,8 @@ func (v *View[T, S]) tagged(f reflect.StructField, index []int, namePrefix, tag 
 		secret:   options["secret"],
 		field:    field,
 		goType:   f.Type,
-		nullable: networkType(f.Type) || f.Type.Kind() == reflect.Pointer || options["zero"] || options["array"],
-		target:   func(row *T) any { return wrap(field(row)) },
+		nullable: isNullableGoType(f.Type) || options["zero"] || options["array"],
+		target:   composeTarget(field, wrap, isRaw),
 		wrap:     wrap,
 		prefix:   namePrefix,
 	}, fail)

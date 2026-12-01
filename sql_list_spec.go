@@ -55,19 +55,6 @@ type compiledSQLFilter[Args any] struct {
 	secret bool
 }
 
-type compiledSQLListSortTerm struct {
-	expr         string
-	colName      string
-	colIdx       int
-	dir          SortDirection
-	allowedTypes []string
-}
-
-type compiledSQLListSort struct {
-	key   string
-	terms []compiledSQLListSortTerm
-}
-
 // SQLList is a compiled, registered named-parameter dynamic list query that
 // executes exclusively through AuthorizedSession (SQLAuthority).
 type SQLList[Row, Args, S any] struct {
@@ -88,7 +75,7 @@ type SQLList[Row, Args, S any] struct {
 	filters      []compiledSQLFilter[Args]
 	defaultSort  string
 	defaultDir   SortDirection
-	sorts        []compiledSQLListSort
+	sorts        []compiledSort
 	sortIndex    map[string]int
 	maxLimit     int
 	maxOffset    int
@@ -310,37 +297,23 @@ func compileSQLListOrder[Row, S any](
 	order QueryOrderSpec,
 	keyset bool,
 	fail func(string, ...any) error,
-) (string, SortDirection, []compiledSQLListSort, map[string]int, error) {
-	defaultDir := order.DefaultDirection
-	if defaultDir == SortDefault {
-		defaultDir = SortDesc
-	}
-	if _, err := defaultDir.sql(); err != nil {
-		return "", SortDefault, nil, nil, fail("Order.DefaultDirection: %w", err)
-	}
-	if len(order.Sorts) == 0 {
-		return "", SortDefault, nil, nil, fail("Order.Sorts requires at least one sort option")
-	}
-	if keyset && len(order.TieBreaker) == 0 {
-		return "", SortDefault, nil, nil, fail("Keyset pagination requires Order.TieBreaker")
-	}
-
-	compileTerm := func(rawExpr, rawCol string, dir SortDirection) (compiledSQLListSortTerm, error) {
+) (string, SortDirection, []compiledSort, map[string]int, error) {
+	return compileQueryOrderSpec(order, keyset, true, fail, func(rawExpr, rawCol string, dir SortDirection) (compiledSortTerm, error) {
 		expr := strings.TrimSpace(rawExpr)
 		if expr == "" {
-			return compiledSQLListSortTerm{}, errors.New("sort Expr is required")
+			return compiledSortTerm{}, errors.New("sort Expr is required")
 		}
 		if dir != SortDefault {
 			if _, err := dir.sql(); err != nil {
-				return compiledSQLListSortTerm{}, err
+				return compiledSortTerm{}, err
 			}
 		}
 		frag, err := compileNamedFragment(r, expr)
 		if err != nil {
-			return compiledSQLListSortTerm{}, fmt.Errorf("invalid sort Expr %q: %w", expr, err)
+			return compiledSortTerm{}, fmt.Errorf("invalid sort Expr %q: %w", expr, err)
 		}
 		if len(frag.params) > 0 {
-			return compiledSQLListSortTerm{}, fmt.Errorf("sort Expr cannot contain parameter @%s", frag.params[0])
+			return compiledSortTerm{}, fmt.Errorf("sort Expr cannot contain parameter @%s", frag.params[0])
 		}
 		colName := strings.TrimSpace(rawCol)
 		colIdx := -1
@@ -348,10 +321,10 @@ func compileSQLListOrder[Row, S any](
 		if colName != "" {
 			idx, ok := rowDesc.byName[colName]
 			if !ok {
-				return compiledSQLListSortTerm{}, fmt.Errorf("sort Column %q is not declared on Row", colName)
+				return compiledSortTerm{}, fmt.Errorf("sort Column %q is not declared on Row", colName)
 			}
 			if keyset && rowDesc.cols[idx].nullable {
-				return compiledSQLListSortTerm{}, fmt.Errorf("keyset sort Column %q is nullable; project a non-null expression and bind that column", colName)
+				return compiledSortTerm{}, fmt.Errorf("keyset sort Column %q is nullable; project a non-null expression and bind that column", colName)
 			}
 			colIdx = idx
 			col := rowDesc.cols[idx]
@@ -359,81 +332,20 @@ func compileSQLListOrder[Row, S any](
 				var err error
 				colTypes, err = r.allowedTypes(col.goType, false, false, sqlTypeInput)
 				if err != nil {
-					return compiledSQLListSortTerm{}, fmt.Errorf("keyset sort Column %q: %w", colName, err)
+					return compiledSortTerm{}, fmt.Errorf("keyset sort Column %q: %w", colName, err)
 				}
 			} else {
 				colTypes = slices.Clone(resultFields[idx].AllowedTypes)
 			}
 		} else if keyset {
-			return compiledSQLListSortTerm{}, errors.New("keyset sort term requires matching Row Column")
+			return compiledSortTerm{}, errors.New("keyset sort term requires matching Row Column")
 		}
-		return compiledSQLListSortTerm{
+		return compiledSortTerm{
 			expr:         expr,
 			colName:      colName,
 			colIdx:       colIdx,
 			dir:          dir,
 			allowedTypes: colTypes,
 		}, nil
-	}
-
-	tieTerms := make([]compiledSQLListSortTerm, 0, len(order.TieBreaker))
-	for i, tb := range order.TieBreaker {
-		term, err := compileTerm(tb.Expr, tb.Column, tb.Direction)
-		if err != nil {
-			return "", SortDefault, nil, nil, fail("Order.TieBreaker[%d]: %w", i, err)
-		}
-		tieTerms = append(tieTerms, term)
-	}
-
-	sorts := make([]compiledSQLListSort, 0, len(order.Sorts))
-	sortIndex := make(map[string]int, len(order.Sorts))
-	for _, s := range order.Sorts {
-		sKey := strings.TrimSpace(s.Key)
-		if sKey == "" || strings.ContainsAny(sKey, " .\t\r\n") {
-			return "", SortDefault, nil, nil, fail("invalid Order.Sorts Key %q", s.Key)
-		}
-		if _, dup := sortIndex[sKey]; dup {
-			return "", SortDefault, nil, nil, fail("duplicate sort key %q", sKey)
-		}
-		primary, err := compileTerm(s.Expr, s.Column, s.Direction)
-		if err != nil {
-			return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: %w", sKey, err)
-		}
-		terms := []compiledSQLListSortTerm{primary}
-		for _, tb := range tieTerms {
-			if (primary.colName != "" && primary.colName == tb.colName) || strings.EqualFold(primary.expr, tb.expr) {
-				continue
-			}
-			terms = append(terms, tb)
-		}
-		if keyset {
-			var fixed SortDirection
-			for _, term := range terms {
-				if term.dir != SortDefault {
-					if fixed == SortDefault {
-						fixed = term.dir
-					} else if fixed != term.dir {
-						return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: mixed keyset directions are not supported", sKey)
-					}
-				}
-			}
-			if fixed != SortDefault {
-				for _, term := range terms {
-					if term.dir == SortDefault {
-						return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: keyset tie-breaker direction must match primary (leave Direction as SortDefault to follow caller)", sKey)
-					}
-				}
-			}
-		}
-		sortIndex[sKey] = len(sorts)
-		sorts = append(sorts, compiledSQLListSort{key: sKey, terms: terms})
-	}
-	defSort := strings.TrimSpace(order.Default)
-	if defSort == "" {
-		return "", SortDefault, nil, nil, fail("Order.Default is required")
-	}
-	if _, ok := sortIndex[defSort]; !ok {
-		return "", SortDefault, nil, nil, fail("Order.Default %q is not declared in Order.Sorts", defSort)
-	}
-	return defSort, defaultDir, sorts, sortIndex, nil
+	})
 }

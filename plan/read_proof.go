@@ -185,8 +185,58 @@ func readOrderDeterminesValue(kind catalogType) bool {
 		return false
 	}
 	switch kind.Name {
-	case "numeric", "float4", "float8", "interval", "bpchar", "jsonb":
+	case "numeric", "float4", "float8", "interval", "bpchar", "jsonb", "citext", "timetz":
 		return false
 	}
 	return true
+}
+
+// Cursor operators have a closed pg_catalog identity. Record the function
+// called by each explicit operator; ORDER BY's index support routines do not
+// imply caller EXECUTE grants.
+func requireReadComparison(c *typedCompiler, kind catalogType, operation string) error {
+	if !readComparable(kind) {
+		return fmt.Errorf("tabula: unsupported cursor comparison type")
+	}
+	name, arg := kind.Name, kind.Qualified()
+	if kind.Element != nil {
+		name, arg = "array", "pg_catalog.anyarray"
+	}
+	switch name {
+	case "varchar":
+		name, arg = "text", "pg_catalog.text"
+	case "cidr":
+		name, arg = "network", "pg_catalog.inet"
+	case "inet":
+		name = "network"
+	}
+	suffix := "_" + operation
+	switch name {
+	case "bool", "int2", "int4", "int8", "oid", "float4", "float8", "bpchar", "bytea":
+		suffix = operation
+	}
+	if name == "text" && (operation == "eq" || operation == "ne") {
+		suffix = operation
+	}
+	c.requireNative("pg_catalog." + name + suffix + "(" + arg + "," + arg + ")")
+	return nil
+}
+
+// FirstMode declares how a read plan may select its first result.
+type FirstMode uint8
+
+const (
+	// FirstDisabled leaves first-row selection disabled.
+	FirstDisabled FirstMode = iota
+	// OrderedFirst requires a declared order for first-row selection.
+	OrderedFirst
+	// UnorderedFirst permits the first row of an explicitly unordered read.
+	UnorderedFirst
+)
+
+// ReadForms registers a bounded read for exact or first-row selection.
+// Exact and First share one shape per eligible filter, order and scope.
+type ReadForms struct {
+	Exact bool
+	First FirstMode
 }

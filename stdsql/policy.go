@@ -9,7 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/0xJean/tabula"
 )
@@ -193,6 +196,118 @@ type compiledPolicy[S any] struct {
 	managedOrder []string
 	inactive     map[string]string
 	guard        func(string) error
+	builtInGuard func(string) error
+	userGuard    func(string) error
+	guardCache   *sqlGuardCache
+}
+
+type guardCacheEntry struct {
+	data   *byte
+	length int
+	flags  uint8
+	query  string
+	err    error
+}
+
+type guardCacheSnap struct {
+	slots []guardCacheEntry
+	mask  uintptr
+	count int
+}
+
+type sqlGuardCache struct {
+	snap atomic.Pointer[guardCacheSnap]
+	mu   sync.Mutex
+}
+
+const maxGuardCacheEntries = 4096
+
+func guardFlags(method tabula.CallMethod, readOnly, readRole bool) uint8 {
+	f := uint8(method) << 2
+	if readOnly {
+		f |= 1
+	}
+	if readRole {
+		f |= 2
+	}
+	return f
+}
+
+func guardCacheHash(data *byte, length int, flags uint8) uintptr {
+	h := (uintptr(unsafe.Pointer(data)) >> 4) ^ (uintptr(length) * 0x9e3779b9) ^ (uintptr(flags) * 0x517cc1b7)
+	return h ^ (h >> 16)
+}
+
+func (s *guardCacheSnap) find(data *byte, n int, flags uint8, query string) (bool, error) {
+	idx := guardCacheHash(data, n, flags) & s.mask
+	for {
+		e := &s.slots[idx]
+		if e.data == data && e.length == n && e.flags == flags && e.query == query {
+			return true, e.err
+		}
+		if e.data == nil {
+			return false, nil
+		}
+		idx = (idx + 1) & s.mask
+	}
+}
+
+func (c *sqlGuardCache) lookup(query string, flags uint8) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	snap, data := c.snap.Load(), unsafe.StringData(query)
+	if snap == nil || data == nil {
+		return false, nil
+	}
+	return snap.find(data, len(query), flags, query)
+}
+
+func (c *sqlGuardCache) store(query string, flags uint8, err error) error {
+	data := unsafe.StringData(query)
+	if c == nil || data == nil {
+		return err
+	}
+	n := len(query)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.snap.Load()
+	if cur != nil {
+		if ok, prev := cur.find(data, n, flags, query); ok {
+			return prev
+		}
+		if cur.count >= maxGuardCacheEntries {
+			return err
+		}
+	}
+	size := 16
+	if cur != nil {
+		size = len(cur.slots)
+		if (cur.count+1)*2 >= size {
+			size *= 2
+		}
+	}
+	mask := uintptr(size - 1)
+	slots := make([]guardCacheEntry, size)
+	insert := func(entry guardCacheEntry) {
+		idx := guardCacheHash(entry.data, entry.length, entry.flags) & mask
+		for slots[idx].data != nil {
+			idx = (idx + 1) & mask
+		}
+		slots[idx] = entry
+	}
+	count := 0
+	if cur != nil {
+		for _, old := range cur.slots {
+			if old.data != nil {
+				insert(old)
+				count++
+			}
+		}
+	}
+	insert(guardCacheEntry{data: data, length: n, flags: flags, query: query, err: err})
+	c.snap.Store(&guardCacheSnap{slots: slots, mask: mask, count: count + 1})
+	return err
 }
 
 func compilePolicy[S any](policy ScopePolicy[S], opts RunnerOptions) (compiledPolicy[S], error) {
@@ -223,15 +338,18 @@ func compilePolicy[S any](policy ScopePolicy[S], opts RunnerOptions) (compiledPo
 	}
 
 	managed := make(map[string]bool, len(policy.ManagedVars))
+	managedLower := make(map[string]string, len(policy.ManagedVars))
 	managedOrder := make([]string, 0, len(policy.ManagedVars))
 	for _, v := range policy.ManagedVars {
 		if err := validateCustomGUC(v); err != nil {
 			return compiledPolicy[S]{}, fmt.Errorf("stdsql.NewRunner: %w", err)
 		}
-		if managed[v] {
-			return compiledPolicy[S]{}, fmt.Errorf("stdsql.NewRunner: duplicate managed variable %q", v)
+		lower := strings.ToLower(v)
+		if prev, dup := managedLower[lower]; dup {
+			return compiledPolicy[S]{}, fmt.Errorf("stdsql.NewRunner: duplicate managed variable %q (conflicts with %q)", v, prev)
 		}
 		managed[v] = true
+		managedLower[lower] = v
 		managedOrder = append(managedOrder, v)
 	}
 	for k := range policy.UnscopedVars {
@@ -291,6 +409,9 @@ func compilePolicy[S any](policy ScopePolicy[S], opts RunnerOptions) (compiledPo
 		managedOrder: managedOrder,
 		inactive:     inactive,
 		guard:        combinedGuard,
+		builtInGuard: builtInGuard,
+		userGuard:    userGuard,
+		guardCache:   new(sqlGuardCache),
 	}, nil
 }
 

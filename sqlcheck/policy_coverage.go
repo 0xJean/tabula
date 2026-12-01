@@ -40,7 +40,12 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 			depth--
 		}
 		switch word(i) {
-		case "select", "join", "using", "with", "table", "union", "intersect", "except":
+		case "select", "join", "using", "table", "union", "intersect", "except":
+			return nil, needsAccess
+		case "with":
+			if (word(i-1) == "timestamp" || word(i-1) == "time") && word(i+1) == "time" && word(i+2) == "zone" {
+				continue
+			}
 			return nil, needsAccess
 		case "from":
 			if depth > 0 || isDistinctFrom(word, i) {
@@ -157,9 +162,36 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 		}
 	}
 	if op == "insert" {
-		if i := pos("conflict"); i >= 0 && (word(i+1) != "do" || word(i+2) == "update") {
-			add("SELECT")
-			if pos("update") >= 0 {
+		conflictAt := -1
+		for i, depth := n, 0; i < len(t); i++ {
+			switch {
+			case symbols(i, "("):
+				depth++
+			case symbols(i, ")"):
+				depth--
+			case depth == 0 && word(i) == "conflict" && word(i-1) == "on":
+				conflictAt = i
+			}
+			if conflictAt >= 0 {
+				break
+			}
+		}
+		if conflictAt >= 0 {
+			doUpdate := false
+			for j, depth := conflictAt+1, 0; j < len(t); j++ {
+				switch {
+				case symbols(j, "("):
+					depth++
+				case symbols(j, ")"):
+					depth--
+				case depth == 0 && word(j) == "do" && word(j+1) == "update":
+					doUpdate = true
+				}
+			}
+			if word(conflictAt+1) != "do" || doUpdate {
+				add("SELECT")
+			}
+			if doUpdate {
 				add("UPDATE")
 			}
 		}
@@ -195,6 +227,9 @@ func readsColumn(tokens []pgstmt.Token) bool {
 			i += 2
 		}
 		if sym(i+1, "(") || sym(start-1, ":") && sym(start-2, ":") {
+			if sym(start-1, ":") && sym(start-2, ":") && i == start && tokens[i].Kind == pgstmt.Word {
+				i = skipMultiWordCastType(tokens, i, word)
+			}
 			continue
 		}
 		if i == start && tokens[i].Kind == pgstmt.Word {
@@ -216,6 +251,26 @@ func readsColumn(tokens []pgstmt.Token) bool {
 		return true
 	}
 	return false
+}
+
+// skipMultiWordCastType advances past PostgreSQL multi-word type names in ::
+// casts (such as double precision, character varying, timestamp with time zone).
+func skipMultiWordCastType(tokens []pgstmt.Token, i int, word func(int, string) bool) int {
+	switch tokens[i].Text {
+	case "double":
+		if word(i+1, "precision") {
+			return i + 1
+		}
+	case "character", "char", "bit":
+		if word(i+1, "varying") {
+			return i + 1
+		}
+	case "timestamp", "time":
+		if (word(i+1, "with") || word(i+1, "without")) && word(i+2, "time") && word(i+3, "zone") {
+			return i + 3
+		}
+	}
+	return i
 }
 
 // CheckPolicyCoverage reads pg_policy for each required command. It checks

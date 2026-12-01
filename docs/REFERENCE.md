@@ -885,6 +885,7 @@ type OrderSpec struct {
 	DefaultColumn    string
 	DefaultDirection string
 	TieBreaker       string
+	// Has unexported fields.
 }
     OrderSpec resolves caller-supplied sort field and direction against a fixed
     whitelist and returns a safe SQL ORDER BY expression for Listing.Order.

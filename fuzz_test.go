@@ -157,6 +157,9 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 	f.Add("SELECT 1 AS pg_settings")
 	f.Add("SELECT id pg_settings FROM items ORDER BY pg_settings")
 	f.Add("SELECT 1 AS pg_settings FROM pg_catalog.pg_settings")
+	f.Add("SELECT * FROM pg_catalog.pg_show_all_settings()")
+	f.Add("SELECT * FROM pg_show_all_file_settings()")
+	f.Add("SELECT * FROM pg_catalog.pg_file_settings")
 	f.Add("SELECT 'a;b' AS \"semi;colon\"; -- finished")
 	f.Add("WITH x AS (VALUES (1)) SELECT * FROM x; /* end */")
 	f.Add(`SELECT E'can\'t; finish', $note$one;two$note$`)
@@ -193,6 +196,9 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 		}
 		if err := reads("SELECT current_setting('scope.id');" + query); !errors.Is(err, ErrForbiddenStatement) {
 			t.Fatalf("variable-read guard allowed a protected read prefix: %v", err)
+		}
+		if err := reads("SELECT * FROM pg_show_all_settings();" + query); !errors.Is(err, ErrForbiddenStatement) {
+			t.Fatalf("variable-read guard allowed pg_show_all_settings prefix: %v", err)
 		}
 		if err := GuardReadOnlyTransaction(query); err != nil && !errors.Is(err, ErrReadOnly) {
 			t.Fatalf("read-only transaction guard returned %v for %q", err, query)

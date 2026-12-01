@@ -7,6 +7,8 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
+const authCacheWriteRoutineMethod uint8 = 0xfe
+
 // CheckAuthorized verifies the registry, receiving session and method before
 // applying the policy to a registered call. Opt-in exceptions inspect the
 // immutable compiled effects, never an application-editable AuthorizedSQL.
@@ -15,10 +17,15 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 	if err := authority.checkCall(owner, method, call); err != nil {
 		return err
 	}
+	if !g.single {
+		return nil
+	}
 	shape := call.shape
-	policy := callPolicyMethod(method)
 	if ShapeEffects(shape.Effects)&EffectWrite == 0 || method != CallExec && method != CallReturning && method != CallReturningEach {
-		return g.Check(policy, shape.SQL)
+		if ok, err := g.authCache.lookup(uint8(method), shape.SQL); ok {
+			return err
+		}
+		return g.authCache.store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
 	}
 	// A signed graph can reveal additional native commands, notably the UPDATE
 	// half of an upsert, that are not separate leading tokens in its SQL.
@@ -29,7 +36,10 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 			}
 		}
 	}
-	err := g.Check(policy, shape.SQL)
+	ok, err := g.authCache.lookup(uint8(method), shape.SQL)
+	if !ok {
+		err = g.authCache.store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
+	}
 	if err == nil {
 		return nil
 	}
@@ -38,18 +48,28 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 		return g.checkWriteCTE(shape)
 	}
 	if effects.WriteRoutine && g.allowWriteRoutine && signedWriteRoutines(shape) {
-		tokens, ok := pgstmt.SingleDML(shape.SQL)
-		if !ok {
-			return singleStatementDenied
+		if rOK, rErr := g.authCache.lookup(authCacheWriteRoutineMethod, shape.SQL); rOK {
+			return rErr
 		}
-		var bodies [][]pgstmt.Token
-		main := outerCommand(statementHead(tokens), &bodies)
-		if !isWord(main, "select") || len(bodies) != 0 || hasClause(main, "into") {
-			return statementDenial("expected a registered write routine call")
-		}
-		return nil
+		return g.authCache.store(authCacheWriteRoutineMethod, shape.SQL, checkWriteRoutineSQL(shape.SQL))
 	}
 	return err
+}
+
+func checkWriteRoutineSQL(sql string) error {
+	var buf [128]pgstmt.Token
+	tokens, ok := pgstmt.SingleDMLInto(buf[:0], sql)
+	if !ok {
+		return singleStatementDenied
+	}
+	head := statementHeadIndex(tokens, 0, len(tokens))
+	var bodiesBuf [4]tokenSpan
+	mainStart, mainEnd, bodies := outerCommandSpan(tokens, head, len(tokens), bodiesBuf[:0])
+	main := tokens[mainStart:mainEnd]
+	if !isWord(main, "select") || len(bodies) != 0 || hasClause(main, "into") {
+		return statementDenial("expected a registered write routine call")
+	}
+	return nil
 }
 
 func callPolicyMethod(method CallMethod) string {
@@ -74,19 +94,25 @@ func (g StatementGuard) checkWriteCTE(shape *planrt.CompiledShape) error {
 	if shape.WriteEffects.WriteRoutine && (!g.allowWriteRoutine || !signedWriteRoutines(shape)) {
 		return statementDenial("registered write routines are not enabled for this session")
 	}
-	tokens, ok := pgstmt.SingleDML(shape.SQL)
+	var buf [128]pgstmt.Token
+	tokens, ok := pgstmt.SingleDMLInto(buf[:0], shape.SQL)
 	if !ok {
 		return singleStatementDenied
 	}
-	if !isWord(statementHead(tokens), "with") {
+	head := statementHeadIndex(tokens, 0, len(tokens))
+	if !isWord(tokens[head:], "with") {
 		return statementDenial("expected a registered WITH statement")
 	}
-	pending := [][]pgstmt.Token{statementHead(tokens)}
+	var pendingBuf [8]tokenSpan
+	pending := append(pendingBuf[:0], tokenSpan{start: head, end: len(tokens)})
 	for len(pending) > 0 {
 		i := len(pending) - 1
 		body := pending[i]
 		pending = pending[:i]
-		cmd := outerCommand(statementHead(body), &pending)
+		bodyHead := statementHeadIndex(tokens, body.start, body.end)
+		var cmdStart, cmdEnd int
+		cmdStart, cmdEnd, pending = outerCommandSpan(tokens, bodyHead, body.end, pending)
+		cmd := tokens[cmdStart:cmdEnd]
 		if len(cmd) == 0 {
 			return statementDenial("unsupported common table expression")
 		}

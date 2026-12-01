@@ -71,10 +71,13 @@ func (t *Table[T, K, S]) registerFixedStatements(stmts, owners map[string]string
 }
 
 func (r *Rows[T, K, S]) fixedMeta(key string, scopedVariant bool) stmtMeta {
-	meta := stmtMeta{key: r.t.name + "." + key}
 	if r.authorized == nil {
-		return meta
+		if m, ok := r.t.stmt.metaByKey[key]; ok {
+			return m
+		}
+		return stmtMeta{key: r.t.name + "." + key}
 	}
+	var meta stmtMeta
 	if scopedVariant && r.t.scope >= 0 {
 		if r.s.Unscoped() {
 			key = "unscoped_" + key
@@ -88,7 +91,13 @@ func (r *Rows[T, K, S]) fixedMeta(key string, scopedVariant bool) stmtMeta {
 			meta.secret = meta.secret || r.t.cols[i].secret
 		}
 	}
-	meta.key, meta.fixed = r.t.name+"."+key, r.t.fixed[key]
+	shape := r.t.fixed[key]
+	if shape != nil {
+		meta.key = shape.ObservationKey
+	} else {
+		meta.key = r.t.name + "." + key
+	}
+	meta.fixed = shape
 	return meta
 }
 
@@ -138,7 +147,7 @@ func (e fixedExecutor) call(method CallMethod, query string, args []any) (Author
 	if shape.SQL != query || shape.FixedMethod != uint8(method) {
 		return AuthorizedStatement{}, ErrStatementAuthority
 	}
-	return AuthorizedStatement{method: method, shape: shape, owner: e.owner, args: args, secret: e.secret, quiet: e.meta.quiet, allSecret: e.meta.secret}, nil
+	return AuthorizedStatement{method: method, shape: shape, owner: e.owner, args: args, secret: e.secret, quiet: e.meta.quiet, allSecret: e.meta.secret, verifiedOwner: true}, nil
 }
 
 func (e fixedExecutor) Exec(ctx context.Context, query string, args ...any) (int64, error) {

@@ -2,7 +2,6 @@ package tabula
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
@@ -240,7 +239,7 @@ func (r *QueryRows[T, S]) List(ctx context.Context, params *QueryParams, page Qu
 		}
 		meta := r.q.meta
 		meta.key = r.q.v.name + "." + r.q.key + ".count"
-		if err := r.scanSecret(ctx, "count", meta, countSQL, bound.countArgs, bound.countSecret, &total); err != nil {
+		if err := r.scanWithSecret(ctx, "count", meta, countSQL, bound.countArgs, bound.countSecret, &total); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -248,7 +247,7 @@ func (r *QueryRows[T, S]) List(ctx context.Context, params *QueryParams, page Qu
 	pSecret := append(bound.pageSecret, false, false)
 	meta := r.q.meta
 	meta.key = r.q.v.name + "." + r.q.key + ".list"
-	rows, err := collect(r.streamSecret(ctx, "list", meta, pageSQL, pArgs, pSecret))
+	rows, err := collect(r.streamWithSecret(ctx, "list", meta, pageSQL, pArgs, pSecret))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -271,7 +270,7 @@ func (r *QueryRows[T, S]) Count(ctx context.Context, params *QueryParams) (int64
 	var total int64
 	meta := r.q.meta
 	meta.key = r.q.v.name + "." + r.q.key + ".count"
-	if err := r.scanSecret(ctx, "count", meta, countSQL, bound.countArgs, bound.countSecret, &total); err != nil {
+	if err := r.scanWithSecret(ctx, "count", meta, countSQL, bound.countArgs, bound.countSecret, &total); err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -292,7 +291,7 @@ func (r *QueryRows[T, S]) Find(ctx context.Context, params *QueryParams, order Q
 	}
 	meta := r.q.meta
 	meta.key = r.q.v.name + "." + r.q.key + ".find"
-	return collect(r.streamSecret(ctx, "find", meta, sqlText, bound.pageArgs, bound.pageSecret))
+	return collect(r.streamWithSecret(ctx, "find", meta, sqlText, bound.pageArgs, bound.pageSecret))
 }
 
 // Iter streams all matching rows in the selected order. Breaking the range
@@ -311,7 +310,7 @@ func (r *QueryRows[T, S]) Iter(ctx context.Context, params *QueryParams, order Q
 	}
 	meta := r.q.meta
 	meta.key = r.q.v.name + "." + r.q.key + ".iter"
-	return r.streamSecret(ctx, "iter", meta, sqlText, bound.pageArgs, bound.pageSecret)
+	return r.streamWithSecret(ctx, "iter", meta, sqlText, bound.pageArgs, bound.pageSecret)
 }
 
 // ListKeyset reads one cursor-paginated page without OFFSET, fetching Limit+1
@@ -365,61 +364,23 @@ func (r *QueryRows[T, S]) ListKeyset(ctx context.Context, params *QueryParams, p
 	secret = append(secret, false)
 	meta := r.q.meta
 	meta.key = r.q.v.name + "." + r.q.key + ".list_keyset"
-	rows, err := collect(r.streamSecret(ctx, "list_keyset", meta, sqlText, args, secret))
+	rows, err := collect(r.streamWithSecret(ctx, "list_keyset", meta, sqlText, args, secret))
 	if err != nil {
 		return KeysetPage[T]{}, err
 	}
-	hasMore := len(rows) > page.Limit
+	return buildKeysetPage(rows, page.Limit, &r.q.v.descriptor, cs), nil
+}
+
+func buildKeysetPage[T, S any](rows []T, limit int, d *descriptor[T, S], cs compiledSort) KeysetPage[T] {
+	hasMore := len(rows) > limit
 	var next []any
 	if hasMore {
-		rows = rows[:page.Limit]
+		rows = rows[:limit]
 		last := rows[len(rows)-1]
 		next = make([]any, len(cs.terms))
 		for i, term := range cs.terms {
-			next[i] = reflect.ValueOf(r.q.v.cols[term.colIdx].field(&last)).Elem().Interface()
+			next[i] = reflect.ValueOf(d.cols[term.colIdx].field(&last)).Elem().Interface()
 		}
 	}
-	return KeysetPage[T]{Items: rows, HasMore: hasMore, Next: next}, nil
-}
-
-func (r *readBinding[T, S]) scanSecret(ctx context.Context, action string, meta stmtMeta, query string, args []any, secret []bool, dest ...any) error {
-	if r.bindErr != nil {
-		return r.bindErr
-	}
-	ctx, span := r.start(ctx, action, meta, secret)
-	err := r.s.Scan(ctx, query, args, dest...)
-	span.finish(ctx, query, -1, err, args, secret, meta.secret, meta.quiet)
-	return r.fail(ctx, err)
-}
-
-func (r *readBinding[T, S]) streamSecret(ctx context.Context, action string, meta stmtMeta, query string, args []any, secret []bool) iter.Seq2[T, error] {
-	if r.bindErr != nil {
-		return failedIter[T](r.bindErr)
-	}
-	return func(yield func(T, error) bool) {
-		opCtx, span := r.start(ctx, action, meta, secret)
-		var count int64
-		dst := make([]any, len(r.d.cols))
-		stopped := false
-		err := r.s.Each(opCtx, query, args, func(scan func(...any) error) error {
-			var row T
-			if err := scan(r.fillAddrs(dst, &row)...); err != nil {
-				return err
-			}
-			count++
-			if !yield(row, nil) {
-				stopped = true
-				return stopIteration
-			}
-			return nil
-		})
-		if errors.Is(err, stopIteration) {
-			err = nil
-		}
-		span.finish(opCtx, query, count, err, args, secret, meta.secret, meta.quiet)
-		if err != nil && !stopped {
-			var zero T
-			yield(zero, r.fail(opCtx, err))
-		}
-	}
+	return KeysetPage[T]{Items: rows, HasMore: hasMore, Next: next}
 }

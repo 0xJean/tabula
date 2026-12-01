@@ -92,9 +92,16 @@ func (r *readBinding[T, S]) scan(ctx context.Context, action string, meta stmtMe
 	if err := r.checkFixed(meta); err != nil {
 		return err
 	}
-	ctx, span := r.start(ctx, action, meta, nil)
-	err := r.executor(meta, nil).Scan(ctx, query, args, dest...)
-	span.finish(ctx, query, -1, err, args, nil, meta.secret, meta.quiet)
+	return r.scanWithSecret(ctx, action, meta, query, args, nil, dest...)
+}
+
+func (r *readBinding[T, S]) scanWithSecret(ctx context.Context, action string, meta stmtMeta, query string, args []any, secret []bool, dest ...any) error {
+	if r.bindErr != nil {
+		return r.bindErr
+	}
+	ctx, span := r.start(ctx, action, meta, secret)
+	err := r.executor(meta, secret).Scan(ctx, query, args, dest...)
+	span.finish(ctx, query, -1, err, args, secret, meta.secret, meta.quiet)
 	return r.fail(ctx, err)
 }
 
@@ -102,7 +109,23 @@ func (r *readBinding[T, S]) selectOp(ctx context.Context, action string, meta st
 	if err := r.checkFixed(meta); err != nil {
 		return nil, err
 	}
-	return collect(r.stream(ctx, action, meta, query, args))
+	opCtx, span := r.start(ctx, action, meta, nil)
+	var rows []T
+	var zero T
+	dst := make([]any, len(r.d.cols))
+	err := r.executor(meta, nil).Each(opCtx, query, args, func(scan func(...any) error) error {
+		rows = append(rows, zero)
+		if err := scan(r.fillAddrs(dst, &rows[len(rows)-1])...); err != nil {
+			rows = rows[:len(rows)-1]
+			return err
+		}
+		return nil
+	})
+	span.finish(opCtx, query, int64(len(rows)), err, args, nil, meta.secret, meta.quiet)
+	if err != nil {
+		return nil, r.fail(opCtx, err)
+	}
+	return rows, nil
 }
 
 func collect[T any](seq iter.Seq2[T, error]) ([]T, error) {
@@ -129,13 +152,21 @@ func (r *readBinding[T, S]) stream(ctx context.Context, action string, meta stmt
 	if err := r.checkFixed(meta); err != nil {
 		return failedIter[T](err)
 	}
+	return r.streamWithSecret(ctx, action, meta, query, args, nil)
+}
+
+func (r *readBinding[T, S]) streamWithSecret(ctx context.Context, action string, meta stmtMeta, query string, args []any, secret []bool) iter.Seq2[T, error] {
+	if r.bindErr != nil {
+		return failedIter[T](r.bindErr)
+	}
 	return func(yield func(T, error) bool) {
-		opCtx, span := r.start(ctx, action, meta, nil)
+		opCtx, span := r.start(ctx, action, meta, secret)
 		var count int64
 		dst := make([]any, len(r.d.cols))
 		stopped := false
-		err := r.executor(meta, nil).Each(opCtx, query, args, func(scan func(...any) error) error {
-			var row T
+		var row, zero T
+		err := r.executor(meta, secret).Each(opCtx, query, args, func(scan func(...any) error) error {
+			row = zero
 			if err := scan(r.fillAddrs(dst, &row)...); err != nil {
 				return err
 			}
@@ -149,9 +180,8 @@ func (r *readBinding[T, S]) stream(ctx context.Context, action string, meta stmt
 		if errors.Is(err, stopIteration) {
 			err = nil
 		}
-		span.finish(opCtx, query, count, err, args, nil, meta.secret, meta.quiet)
+		span.finish(opCtx, query, count, err, args, secret, meta.secret, meta.quiet)
 		if err != nil && !stopped {
-			var zero T
 			yield(zero, r.fail(opCtx, err))
 		}
 	}

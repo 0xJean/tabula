@@ -52,6 +52,7 @@ type AuthorizedStatement struct {
 	args             []any
 	secret           []bool
 	quiet, allSecret bool
+	verifiedOwner    bool
 }
 
 // Method identifies the intended driver operation. The driver verifies it
@@ -95,7 +96,16 @@ func (a SQLAuthority) Open(owner any, method CallMethod, call AuthorizedStatemen
 }
 
 func (a SQLAuthority) checkCall(owner any, method CallMethod, call AuthorizedStatement) error {
-	if a.IsZero() || method != call.method || call.shape == nil || call.shape.Authority != a.issuer || !eligibleOwner(owner) || call.owner != owner {
+	if a.IsZero() || method != call.method || call.shape == nil || call.shape.Authority != a.issuer {
+		return ErrStatementAuthority
+	}
+	if call.verifiedOwner {
+		if call.owner != owner {
+			return ErrStatementAuthority
+		}
+		return nil
+	}
+	if !eligibleOwner(owner) || call.owner != owner {
 		return ErrStatementAuthority
 	}
 	return nil

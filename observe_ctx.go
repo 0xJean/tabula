@@ -252,21 +252,44 @@ func (o *Observer) Start(ctx context.Context, scopeLabel, query string, args []a
 // PostgreSQL text. Literal values, numeric constants and numbered parameters
 // are replaced by "?" so argument values never enter the fingerprint.
 func SQLFingerprint(query string) string {
-	toks := pgstmt.Lex(query)
-	var b strings.Builder
+	var buf [128]pgstmt.Token
+	toks, _ := pgstmt.LexInto(buf[:0], query, false)
+	h := sha256.New()
+	var scratch [256]byte
+	out := scratch[:0]
+	flush := func() {
+		if len(out) > 0 {
+			_, _ = h.Write(out)
+			out = scratch[:0]
+		}
+	}
+	writeByte := func(c byte) {
+		if len(out) == len(scratch) {
+			flush()
+		}
+		out = append(out, c)
+	}
+	writeStr := func(s string) {
+		if len(out)+len(s) > len(scratch) {
+			flush()
+		}
+		if len(s) > len(scratch) {
+			_, _ = h.Write([]byte(s))
+			return
+		}
+		out = append(out, s...)
+	}
 	for i := 0; i < len(toks); i++ {
 		if i > 0 {
-			b.WriteByte(' ')
+			writeByte(' ')
 		}
 		tok := toks[i]
 		switch {
 		case tok.Kind == pgstmt.Literal:
-			b.WriteByte('?')
+			writeByte('?')
 		case tok.Kind == pgstmt.Symbol && len(tok.Text) > 1 && tok.Text[0] == '$':
-			b.WriteByte('?')
+			writeByte('?')
 		case tok.Kind == pgstmt.Symbol && isNumericLiteral(tok.Text):
-			// pgstmt.Lex emits digits as individual Symbol tokens; collapse
-			// multi-digit integers and decimals into a single "?" placeholder.
 			for i+1 < len(toks) && toks[i+1].Kind == pgstmt.Symbol && isNumericLiteral(toks[i+1].Text) {
 				i++
 			}
@@ -277,13 +300,17 @@ func SQLFingerprint(query string) string {
 					i++
 				}
 			}
-			b.WriteByte('?')
+			writeByte('?')
 		default:
-			b.WriteString(tok.Text)
+			writeStr(tok.Text)
 		}
 	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:6])
+	flush()
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	var hexBuf [12]byte
+	hex.Encode(hexBuf[:], sum[:6])
+	return string(hexBuf[:])
 }
 
 func isNumericLiteral(s string) bool {
@@ -301,8 +328,9 @@ func isNumericLiteral(s string) bool {
 // SQLAction infers a low-cardinality verb label from query for inline SQL
 // telemetry ("select", "insert", "update", "delete", "merge", "with", or "sql").
 func SQLAction(query string) string {
-	toks := pgstmt.Lex(query)
-	for _, tok := range toks {
+	var buf [128]pgstmt.Token
+	toks, _ := pgstmt.LexInto(buf[:0], query, false)
+	for idx, tok := range toks {
 		if tok.Kind == pgstmt.Symbol && tok.Text == "(" {
 			continue
 		}
@@ -315,7 +343,7 @@ func SQLAction(query string) string {
 		case "with":
 			// Scan for top-level DML verb after the CTE list if possible.
 			depth := 0
-			for _, t := range toks[1:] {
+			for _, t := range toks[idx+1:] {
 				if t.Kind == pgstmt.Symbol {
 					switch t.Text {
 					case "(":

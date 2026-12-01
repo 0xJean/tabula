@@ -151,17 +151,20 @@ func (r *Runner[S]) callbackContext(ctx context.Context, lock *statementLock) co
 
 func (r *Runner[S]) newBoundSession(tx *sql.Tx, scope S, unscoped, readOnly bool) *Session[S] {
 	s := &Session[S]{
-		mu:          new(statementLock),
-		tx:          tx,
-		scope:       scope,
-		unscoped:    unscoped,
-		readOnly:    readOnly,
-		key:         r.opts.SessionKey,
-		obs:         r.obs,
-		scopeLog:    r.compiled.policy.ScopeLog,
-		statements:  r.compiled.statements,
-		authority:   r.opts.SQLAuthority,
-		readQueries: readQueries{db: tx, guard: r.compiled.guard},
+		mu:           new(statementLock),
+		tx:           tx,
+		scope:        scope,
+		unscoped:     unscoped,
+		readOnly:     readOnly,
+		key:          r.opts.SessionKey,
+		obs:          r.obs,
+		scopeLog:     r.compiled.policy.ScopeLog,
+		statements:   r.compiled.statements,
+		builtInGuard: r.compiled.builtInGuard,
+		userGuard:    r.compiled.userGuard,
+		guardCache:   r.compiled.guardCache,
+		authority:    r.opts.SQLAuthority,
+		readQueries:  readQueries{db: tx, guard: r.compiled.guard},
 	}
 	s.proof = r.opts.SessionKey.Sign(s)
 	return s
@@ -314,20 +317,23 @@ func (st *sharedState[S]) mint(scope S, unscoped bool) *Session[S] {
 		denied = st.runner.checkMode(st.readOnly, unscoped)
 	}
 	s := &Session[S]{
-		mu:          &st.mu,
-		tx:          st.tx,
-		scope:       scope,
-		unscoped:    unscoped,
-		readOnly:    st.readOnly || readRole,
-		readRole:    readRole,
-		denied:      denied,
-		key:         st.runner.opts.SessionKey,
-		obs:         obs,
-		scopeLog:    st.runner.compiled.policy.ScopeLog,
-		statements:  st.runner.compiled.statements,
-		authority:   st.runner.opts.SQLAuthority,
-		shared:      st,
-		readQueries: readQueries{db: st.tx, guard: st.runner.compiled.guard},
+		mu:           &st.mu,
+		tx:           st.tx,
+		scope:        scope,
+		unscoped:     unscoped,
+		readOnly:     st.readOnly || readRole,
+		readRole:     readRole,
+		denied:       denied,
+		key:          st.runner.opts.SessionKey,
+		obs:          obs,
+		scopeLog:     st.runner.compiled.policy.ScopeLog,
+		statements:   st.runner.compiled.statements,
+		builtInGuard: st.runner.compiled.builtInGuard,
+		userGuard:    st.runner.compiled.userGuard,
+		guardCache:   st.runner.compiled.guardCache,
+		authority:    st.runner.opts.SQLAuthority,
+		shared:       st,
+		readQueries:  readQueries{db: st.tx, guard: st.runner.compiled.guard},
 	}
 	s.proof = st.runner.opts.SessionKey.Sign(s)
 	return s

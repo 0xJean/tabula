@@ -46,6 +46,9 @@ func quoteIdent(ident string) string {
 type Session[S any] struct {
 	authority     tabula.SQLAuthority
 	statements    tabula.StatementGuard
+	builtInGuard  func(string) error
+	userGuard     func(string) error
+	guardCache    *sqlGuardCache
 	mu            *statementLock // shared by handles on the same transaction
 	operation     *operationLease
 	checkCallback func(context.Context) error

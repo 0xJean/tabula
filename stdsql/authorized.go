@@ -69,11 +69,17 @@ func (s *Session[S]) Each(ctx context.Context, query string, args []any, visit f
 }
 
 func (s *Session[S]) openAuthorized(ctx context.Context, owner any, method tabula.CallMethod, call tabula.AuthorizedStatement) (tabula.AuthorizedSQL, error) {
-	if err := s.checkContext(ctx); err != nil {
-		return tabula.AuthorizedSQL{}, err
-	}
 	if err := s.checkState(); err != nil {
 		return tabula.AuthorizedSQL{}, err
+	}
+	if s.checkCallback != nil {
+		if err := s.checkCallback(ctx); err != nil {
+			return tabula.AuthorizedSQL{}, err
+		}
+	} else if s.mu.checkCallback != nil {
+		if err := s.mu.checkCallback(ctx); err != nil {
+			return tabula.AuthorizedSQL{}, err
+		}
 	}
 	q, err := s.authority.Open(owner, method, call)
 	if err != nil {
@@ -82,7 +88,39 @@ func (s *Session[S]) openAuthorized(ctx context.Context, owner any, method tabul
 	if (s.readOnly || s.readRole) && q.Effects&(tabula.EffectWrite|tabula.EffectRowLock) != 0 {
 		return tabula.AuthorizedSQL{}, tabula.ErrReadOnly
 	}
-
+	writePath := q.Effects&tabula.EffectWrite != 0 && (method == tabula.CallExec || method == tabula.CallReturning || method == tabula.CallReturningEach)
+	if s.guardCache != nil {
+		cacheMethod := method
+		if writePath {
+			if err := s.statements.CheckAuthorized(s.authority, owner, method, call); err != nil {
+				return tabula.AuthorizedSQL{}, err
+			}
+			cacheMethod = 0
+		}
+		flags := guardFlags(cacheMethod, s.readOnly, s.readRole)
+		hit, err := s.guardCache.lookup(q.Query, flags)
+		if !hit {
+			if !writePath {
+				err = s.statements.CheckAuthorized(s.authority, owner, method, call)
+			}
+			if err == nil {
+				err = s.checkReadOnly(q.Query)
+			}
+			if err == nil && s.builtInGuard != nil {
+				err = s.builtInGuard(q.Query)
+			}
+			err = s.guardCache.store(q.Query, flags, err)
+		}
+		if err != nil {
+			return tabula.AuthorizedSQL{}, err
+		}
+		if s.userGuard != nil {
+			if err := s.userGuard(q.Query); err != nil {
+				return tabula.AuthorizedSQL{}, err
+			}
+		}
+		return q, nil
+	}
 	if err := s.statements.CheckAuthorized(s.authority, owner, method, call); err != nil {
 		return tabula.AuthorizedSQL{}, err
 	}

@@ -43,8 +43,8 @@ type Listing struct {
 
 func (r *Rows[T, K, S]) name(i int) string { return r.t.cols[i].name }
 
-func (r *Rows[T, K, S]) keyArgs(key K) (args []any, scoped bool) {
-	args = make([]any, 0, len(r.t.keys)+1)
+func (r *Rows[T, K, S]) keyArgsInto(buf []any, key K) (args []any, scoped bool) {
+	args = buf
 	for _, bind := range r.t.keyBinders {
 		args = append(args, bind(&key))
 	}
@@ -55,8 +55,12 @@ func (r *Rows[T, K, S]) keyArgs(key K) (args []any, scoped bool) {
 	return args, scoped
 }
 
-func (r *Rows[T, K, S]) byKey(key K, lock bool) (string, []any) {
-	args, scoped := r.keyArgs(key)
+func (r *Rows[T, K, S]) keyArgs(key K) (args []any, scoped bool) {
+	return r.keyArgsInto(make([]any, 0, len(r.t.keys)+1), key)
+}
+
+func (r *Rows[T, K, S]) byKeyInto(buf []any, key K, lock bool) (string, []any) {
+	args, scoped := r.keyArgsInto(buf, key)
 	if scoped {
 		if lock {
 			return r.t.stmt.lock, args
@@ -74,8 +78,12 @@ func (r *Rows[T, K, S]) Get(ctx context.Context, key K) (*T, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return nil, err
 	}
-	query, args := r.byKey(key, false)
-	return r.one(ctx, "get", r.fixedMeta("get", true), query, args)
+	query, args := r.byKeyInto(make([]any, 0, len(r.t.keys)+1), key, false)
+	meta := r.t.stmt.metaGet
+	if r.authorized != nil {
+		meta = r.fixedMeta("get", true)
+	}
+	return r.one(ctx, "get", meta, query, args)
 }
 
 // Lock reads the undeleted row key FOR UPDATE; nil when missing.
@@ -86,8 +94,12 @@ func (r *Rows[T, K, S]) Lock(ctx context.Context, key K) (*T, error) {
 	if r.readOnly() {
 		return nil, ErrReadOnly
 	}
-	query, args := r.byKey(key, true)
-	row, err := r.one(ctx, "lock", r.fixedMeta("lock", true), query, args)
+	query, args := r.byKeyInto(make([]any, 0, len(r.t.keys)+1), key, true)
+	meta := r.t.stmt.metaLock
+	if r.authorized != nil {
+		meta = r.fixedMeta("lock", true)
+	}
+	row, err := r.one(ctx, "lock", meta, query, args)
 	if row != nil {
 		r.remember(*row)
 	}
@@ -237,13 +249,21 @@ func (r *Rows[T, K, S]) bindSingleKeys(keys []K) (any, error) {
 	case string:
 		out := make([]string, len(vals))
 		for i, v := range vals {
-			out[i] = v.(string)
+			s, ok := v.(string)
+			if !ok {
+				return r.t.reg.arrayArg(keys), nil
+			}
+			out[i] = s
 		}
 		return r.t.reg.arrayArg(out), nil
 	case int64:
 		out := make([]int64, len(vals))
 		for i, v := range vals {
-			out[i] = v.(int64)
+			n, ok := v.(int64)
+			if !ok {
+				return r.t.reg.arrayArg(keys), nil
+			}
+			out[i] = n
 		}
 		return r.t.reg.arrayArg(out), nil
 	default:

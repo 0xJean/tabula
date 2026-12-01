@@ -270,15 +270,5 @@ func (b *BoundSQLList[Row, Args, S]) ListKeyset(ctx context.Context, args Args, 
 	if err != nil {
 		return KeysetPage[Row]{}, err
 	}
-	hasMore := len(rows) > page.Limit
-	var next []any
-	if hasMore {
-		rows = rows[:page.Limit]
-		last := rows[len(rows)-1]
-		next = make([]any, len(cs.terms))
-		for i, term := range cs.terms {
-			next[i] = reflect.ValueOf(b.l.row.cols[term.colIdx].field(&last)).Elem().Interface()
-		}
-	}
-	return KeysetPage[Row]{Items: rows, HasMore: hasMore, Next: next}, nil
+	return buildKeysetPage(rows, page.Limit, b.l.row, cs), nil
 }

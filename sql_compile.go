@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/0xJean/tabula/internal/pgstmt"
 	"github.com/0xJean/tabula/internal/planrt"
@@ -98,7 +99,7 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 		if parsed.role == versionRole && !integer(f.Type) {
 			return fail("row column %s: version column must be an integer", colName)
 		}
-		wrap, err := r.resolve(f.Type, options["json"], options["zero"], options["array"])
+		wrap, isRaw, err := r.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
 		if err != nil {
 			return fail("row column %s: %w", colName, err)
 		}
@@ -107,7 +108,7 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 			return fail("row column %s: %w", colName, err)
 		}
 		field := fieldAccessor[Row](rt, idx)
-		nullable := networkType(f.Type) || f.Type.Kind() == reflect.Pointer || options["zero"] || options["array"]
+		nullable := isNullableGoType(f.Type) || options["zero"] || options["array"]
 		if err := v.add(column[Row]{
 			name:            colName,
 			fieldName:       f.Name,
@@ -116,7 +117,7 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 			goType:          f.Type,
 			nullable:        nullable,
 			needsColumnType: options["json"] || options["array"],
-			target:          func(row *Row) any { return wrap(field(row)) },
+			target:          composeTarget(field, wrap, isRaw),
 			wrap:            wrap,
 			prefix:          prefix,
 		}, fail); err != nil {
@@ -257,6 +258,13 @@ func compileSQLArgs[Args, S any](r *Registry[S], fail func(string, ...any) error
 }
 
 func buildWhenPredicate[Args any](rt reflect.Type, idx []int, ft reflect.Type) func(*Args) bool {
+	offset, cur := fieldOffset(rt, idx)
+	switch cur {
+	case reflect.TypeFor[bool]():
+		return func(a *Args) bool { return *(*bool)(unsafe.Add(unsafe.Pointer(a), offset)) }
+	case reflect.TypeFor[string]():
+		return func(a *Args) bool { return *(*string)(unsafe.Add(unsafe.Pointer(a), offset)) != "" }
+	}
 	accessor := fieldAccessor[Args](rt, idx)
 	switch ft.Kind() {
 	case reflect.Bool:
@@ -399,6 +407,50 @@ func compileArgBinder[Args, S any](r *Registry[S], rt reflect.Type, idx []int, f
 	}
 	if !supported {
 		return nil, fmt.Errorf("unsupported Go argument type %s (implement driver.Valuer, register with RegisterType/DefaultTypes, or use json/zero/array)", ft)
+	}
+	offset, cur := fieldOffset(rt, idx)
+	switch cur {
+	case reflect.TypeFor[int64]():
+		return func(a *Args) (any, error) { return *(*int64)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[int]():
+		return func(a *Args) (any, error) { return *(*int)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[int32]():
+		return func(a *Args) (any, error) { return *(*int32)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[int16]():
+		return func(a *Args) (any, error) { return *(*int16)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[string]():
+		return func(a *Args) (any, error) { return *(*string)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[bool]():
+		return func(a *Args) (any, error) { return *(*bool)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[float64]():
+		return func(a *Args) (any, error) { return *(*float64)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[time.Time]():
+		return func(a *Args) (any, error) { return *(*time.Time)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[[]byte]():
+		return func(a *Args) (any, error) {
+			return slices.Clone(*(*[]byte)(unsafe.Add(unsafe.Pointer(a), offset))), nil
+		}, nil
+	case reflect.TypeFor[*int64]():
+		return func(a *Args) (any, error) {
+			if p := *(**int64)(unsafe.Add(unsafe.Pointer(a), offset)); p != nil {
+				return *p, nil
+			}
+			return nil, nil
+		}, nil
+	case reflect.TypeFor[*string]():
+		return func(a *Args) (any, error) {
+			if p := *(**string)(unsafe.Add(unsafe.Pointer(a), offset)); p != nil {
+				return *p, nil
+			}
+			return nil, nil
+		}, nil
+	case reflect.TypeFor[*time.Time]():
+		return func(a *Args) (any, error) {
+			if p := *(**time.Time)(unsafe.Add(unsafe.Pointer(a), offset)); p != nil {
+				return *p, nil
+			}
+			return nil, nil
+		}, nil
 	}
 	if isPtr {
 		return func(a *Args) (any, error) {

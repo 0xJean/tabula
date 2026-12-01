@@ -25,15 +25,103 @@ type compiledFilter struct {
 }
 
 type compiledSortTerm struct {
-	expr    string
-	colName string
-	colIdx  int // -1 when Column omitted (offset-only)
-	dir     SortDirection
+	expr         string
+	colName      string
+	colIdx       int // -1 when Column omitted (offset-only)
+	dir          SortDirection
+	allowedTypes []string
 }
 
 type compiledSort struct {
 	key   string
 	terms []compiledSortTerm // primary + deduplicated tie-breakers
+}
+
+func compileQueryOrderSpec(
+	order QueryOrderSpec,
+	keyset bool,
+	strictKey bool,
+	fail func(string, ...any) error,
+	compileTerm func(rawExpr, rawCol string, dir SortDirection) (compiledSortTerm, error),
+) (string, SortDirection, []compiledSort, map[string]int, error) {
+	defaultDir := order.DefaultDirection
+	if defaultDir == SortDefault {
+		defaultDir = SortDesc
+	}
+	if _, err := defaultDir.sql(); err != nil {
+		return "", SortDefault, nil, nil, fail("Order.DefaultDirection: %w", err)
+	}
+	if len(order.Sorts) == 0 {
+		return "", SortDefault, nil, nil, fail("Order.Sorts requires at least one sort option")
+	}
+	if keyset && len(order.TieBreaker) == 0 {
+		return "", SortDefault, nil, nil, fail("Keyset pagination requires Order.TieBreaker")
+	}
+
+	tieTerms := make([]compiledSortTerm, 0, len(order.TieBreaker))
+	for i, tb := range order.TieBreaker {
+		term, err := compileTerm(tb.Expr, tb.Column, tb.Direction)
+		if err != nil {
+			return "", SortDefault, nil, nil, fail("Order.TieBreaker[%d]: %w", i, err)
+		}
+		tieTerms = append(tieTerms, term)
+	}
+
+	sorts := make([]compiledSort, 0, len(order.Sorts))
+	sortIndex := make(map[string]int, len(order.Sorts))
+	for _, s := range order.Sorts {
+		sKey := strings.TrimSpace(s.Key)
+		if strictKey {
+			if sKey == "" || strings.ContainsAny(sKey, " .\t\r\n") {
+				return "", SortDefault, nil, nil, fail("invalid Order.Sorts Key %q", s.Key)
+			}
+		} else if sKey == "" {
+			return "", SortDefault, nil, nil, fail("Order.Sorts entry requires a Key")
+		}
+		if _, dup := sortIndex[sKey]; dup {
+			return "", SortDefault, nil, nil, fail("duplicate sort key %q", sKey)
+		}
+		primary, err := compileTerm(s.Expr, s.Column, s.Direction)
+		if err != nil {
+			return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: %w", sKey, err)
+		}
+		terms := []compiledSortTerm{primary}
+		for _, tb := range tieTerms {
+			if (primary.colName != "" && primary.colName == tb.colName) || strings.EqualFold(primary.expr, tb.expr) {
+				continue
+			}
+			terms = append(terms, tb)
+		}
+		if keyset {
+			var fixed SortDirection
+			for _, term := range terms {
+				if term.dir != SortDefault {
+					if fixed == SortDefault {
+						fixed = term.dir
+					} else if fixed != term.dir {
+						return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: mixed keyset directions are not supported", sKey)
+					}
+				}
+			}
+			if fixed != SortDefault {
+				for _, term := range terms {
+					if term.dir == SortDefault {
+						return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: keyset tie-breaker direction must match primary (leave Direction as SortDefault to follow caller)", sKey)
+					}
+				}
+			}
+		}
+		sortIndex[sKey] = len(sorts)
+		sorts = append(sorts, compiledSort{key: sKey, terms: terms})
+	}
+	defSort := strings.TrimSpace(order.Default)
+	if defSort == "" {
+		return "", SortDefault, nil, nil, fail("Order.Default is required")
+	}
+	if _, ok := sortIndex[defSort]; !ok {
+		return "", SortDefault, nil, nil, fail("Order.Default %q is not declared in Order.Sorts", defSort)
+	}
+	return defSort, defaultDir, sorts, sortIndex, nil
 }
 
 // Query is a validated, compiled composed query owned by a View.
@@ -265,82 +353,11 @@ func (v *View[T, S]) TryDefineQuery(key string, spec QuerySpec, opts ...Statemen
 	}
 
 	// Order & Keyset validation.
-	defaultDir := spec.Order.DefaultDirection
-	if defaultDir == SortDefault {
-		defaultDir = SortDesc
-	}
-	if _, err := defaultDir.sql(); err != nil {
-		return nil, fail("Order.DefaultDirection: %w", err)
-	}
-	if len(spec.Order.Sorts) == 0 {
-		return nil, fail("Order.Sorts requires at least one sort option")
-	}
-	if spec.Keyset && len(spec.Order.TieBreaker) == 0 {
-		return nil, fail("Keyset pagination requires Order.TieBreaker")
-	}
-
-	tieTerms := make([]compiledSortTerm, 0, len(spec.Order.TieBreaker))
-	for i, tb := range spec.Order.TieBreaker {
-		term, err := v.compileSortTerm(tb.Expr, tb.Column, tb.Direction, spec.Keyset)
-		if err != nil {
-			return nil, fail("Order.TieBreaker[%d]: %w", i, err)
-		}
-		tieTerms = append(tieTerms, term)
-	}
-
-	sorts := make([]compiledSort, 0, len(spec.Order.Sorts))
-	sortIndex := make(map[string]int, len(spec.Order.Sorts))
-	for _, s := range spec.Order.Sorts {
-		sKey := strings.TrimSpace(s.Key)
-		if sKey == "" {
-			return nil, fail("Order.Sorts entry requires a Key")
-		}
-		if _, dup := sortIndex[sKey]; dup {
-			return nil, fail("duplicate sort key %q", sKey)
-		}
-		primary, err := v.compileSortTerm(s.Expr, s.Column, s.Direction, spec.Keyset)
-		if err != nil {
-			return nil, fail("Order.Sorts[%q]: %w", sKey, err)
-		}
-		terms := []compiledSortTerm{primary}
-		for _, tb := range tieTerms {
-			if (primary.colName != "" && primary.colName == tb.colName) || strings.EqualFold(primary.expr, tb.expr) {
-				continue
-			}
-			terms = append(terms, tb)
-		}
-		if spec.Keyset {
-			// Reject mixed directions in v0.3.1: every term must follow the
-			// caller direction (SortDefault) or share one uniform fixed direction.
-			var fixed SortDirection
-			for _, term := range terms {
-				if term.dir != SortDefault {
-					if fixed == SortDefault {
-						fixed = term.dir
-					} else if fixed != term.dir {
-						return nil, fail("Order.Sorts[%q]: mixed keyset directions are not supported", sKey)
-					}
-				}
-			}
-			if fixed != SortDefault {
-				// If any term pins a fixed direction while another follows caller
-				// direction, caller flipping direction would produce mixed directions.
-				for _, term := range terms {
-					if term.dir == SortDefault {
-						return nil, fail("Order.Sorts[%q]: keyset tie-breaker direction must match primary (leave Direction as SortDefault to follow caller)", sKey)
-					}
-				}
-			}
-		}
-		sortIndex[sKey] = len(sorts)
-		sorts = append(sorts, compiledSort{key: sKey, terms: terms})
-	}
-	defSort := strings.TrimSpace(spec.Order.Default)
-	if defSort == "" {
-		return nil, fail("Order.Default is required")
-	}
-	if _, ok := sortIndex[defSort]; !ok {
-		return nil, fail("Order.Default %q is not declared in Order.Sorts", defSort)
+	defSort, defaultDir, sorts, sortIndex, err := compileQueryOrderSpec(spec.Order, spec.Keyset, false, fail, func(rawExpr, rawCol string, dir SortDirection) (compiledSortTerm, error) {
+		return v.compileSortTerm(rawExpr, rawCol, dir, spec.Keyset)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return &Query[T, S]{
