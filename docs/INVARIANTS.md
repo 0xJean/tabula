@@ -72,7 +72,7 @@ This document catalogs the implicit safety, correctness, memory-safety, and isol
 
 ---
 
-### I5. `OperationSession` Savepoint Stack, Mutual Exclusion, and `ErrUnobservedWrite` Atomicity (`stdsql/operation.go`, `pgxdriver/operation.go`)
+### I5. `OperationSession` Savepoint Stack, Mutual Exclusion, and `ErrUnobservedWrite` Atomicity (`txcore/session.go`, `stdsql/operation.go`, `pgxdriver/operation.go`)
 
 **Statement.** For every transaction managed by `stdsql.Runner` or `pgxdriver.Runner`:
 1. At most one statement or savepoint boundary executes on the underlying database transaction at any instant (`ErrSessionBusy` on concurrent/overlapping calls).
@@ -88,7 +88,7 @@ This document catalogs the implicit safety, correctness, memory-safety, and isol
 
 ---
 
-### I6. `ReadOnly` / `Direct` Fail-Closed Lattice (`guard.go`, `stdsql/direct.go`, `pgxdriver/direct.go`, `internal/direct/`)
+### I6. `ReadOnly` / `Direct` Fail-Closed Lattice (`guard.go`, `txcore/direct.go`, `stdsql/direct.go`, `pgxdriver/direct.go`)
 
 **Statement.** On `Direct` pools and `WithinReadOnly` transactions:
 1. Every connection initializes PostgreSQL `default_transaction_read_only=on` (`Direct`) or executes `SET LOCAL transaction_read_only = on` taking the first snapshot (`WithinReadOnly`) before any user callback runs.
@@ -97,7 +97,7 @@ This document catalogs the implicit safety, correctness, memory-safety, and isol
 
 ---
 
-### I7. `plan` Keyset & Set-Operation Result Proof Soundness (`plan/read_proof.go`, `plan/query_result_proof.go`, `plan/query_set.go`)
+### I7. `plan` Keyset & Set-Operation Result Proof Soundness (`plan/select_proof.go`, `plan/select_graph.go`)
 
 **Statement.** A `plan` query supports keyset pagination (`List`/`Page`) or `DISTINCT ON` winner repeatability only when every ordering term is provably repeatable (`expressionImmutable`, comparable, deterministic collation requirement recorded, and exact representative when consumed by equality-sensitive expressions) and the ordering includes a complete unique result key.
 

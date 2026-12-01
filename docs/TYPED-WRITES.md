@@ -49,12 +49,14 @@ DoUpdate. `.UpdateWhere(predicate)` restricts the conflict update. `Excluded`
 is valid only in the update arm of that exact target. Protected-column rules,
 version checks, scope and liveness filters also apply to that arm.
 
-Partial-index inference uses `WhereIndex` and the separate `IndexPredicate`
-grammar. IndexEq/Ne/Lt/Le/Gt/Ge accept fixed schema facts with reviewed native
-integer, boolean or text types. IndexTrue/False/Null/NotNull and IndexAnd/Or/Not
-compose schema predicates. Secret columns, custom encoders, request slots and
-arbitrary SQL are excluded. The renderer escapes schema text independently of
-session string settings. Ordinary request values always remain bound.
+Partial-index inference uses `WhereIndex` with `Lit(kind, value)` schema
+constants and standard `Pred` comparisons (`Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge`,
+`IsTrue`/`IsFalse`/`IsNull`/`IsNotNull`, `And`/`Or`/`Not`). `Lit` accepts only
+reviewed native integer (`int2`/`int4`/`int8`), boolean, or text/varchar types
+without custom encoders, and is rejected outside `WhereIndex`. Secret columns,
+custom encoders, request slots, and arbitrary SQL are excluded. The renderer
+escapes schema text independently of session string settings. Ordinary request
+values always remain bound.
 
 Verification uses the original statement's EXPLAIN conflict arbiters and their
 catalog properties, including partial-index inference under generic planning.
@@ -91,10 +93,11 @@ opt-in and all underlying write commands permitted.
 
 `WithReturning(write, projections...)` returns new UPDATE rows and old DELETE
 rows, including trigger changes. `DefineTableReturning(source, name, write,
-selection)` reuses the mapped table decoder. SelectColumns can reorder or omit
-fields; omitted Go fields remain zero. Finite mutation families use
-DefineUpdateReturning/DefineDeleteReturning, with UpdateMany/DeleteMany and
-UpdateIter/DeleteIter on their bound handles.
+selection)` reuses the mapped table decoder. `SelectColumns` can reorder or omit
+fields; omitted Go fields remain zero. Finite assignment sets and optional
+predicates are declared directly on `UpdateOf(src).Sets(...).Optional(...)`
+and `DeleteFrom(src).Optional(...)`, and executed via `ExecFor`, `AllFor`, and
+`IterFor` with `WriteChoice{Set, Filters}`.
 
 All returns every row or no partial result on failure. Iter does not apply a
 read-style limit. Early break stops decoding and yielding, then drains the server

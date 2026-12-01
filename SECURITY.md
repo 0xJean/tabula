@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-Report SQL injection in `Filter` or `OrderSpec`, session guard bypasses, sensitive
+Report SQL injection in `DefineSQL*` or `plan`, session guard bypasses, sensitive
 value leakage in `LogConfig` redaction, and other security findings privately.
 Send the following details to the maintainers. [Report a vulnerability](https://github.com/0xJean/tabula/security/advisories/new)
 
@@ -23,10 +23,11 @@ Tables declared with `DefinePlanSource` contribute only the privileges of their 
 - Registered physical row locks require writable transactions. Advisory locks require explicit transactions. Direct rejects both lock effects and function calls declared writable. Read declarations require a reviewed function body and a matching catalog contract. The executing role, server transaction mode and session guards apply to the call. [Role verification](docs/AUTHORIZATION.md#check-a-role-at-startup)
 
 - **Identifiers never come from untrusted input**: table, column, and sort identifiers are
-  validated at definition time (`Define` / `MustOrderSpec` / `View.DefineQuery`). Dynamic
-  values always bind via numbered PostgreSQL placeholders (`$1..$n`). Composed query
-  fragments are lexically checked and fuzzed (`FuzzCompileQueryFragment`), and C3 registers
-  all deterministic variants for PostgreSQL `PREPARE`/`EXPLAIN` verification.
+  validated at definition time (`Define` / `DefineSQL*` / `plan.Define*`). Dynamic
+  values always bind via numbered PostgreSQL placeholders (`$1..$n`). Named-parameter SQL
+  rewriting and declaration validation are lexically checked and fuzzed (`FuzzRewriteNamedSQL`,
+  `FuzzDefineSQL`), and all deterministic variants are registered for PostgreSQL
+  `PREPARE`/`EXPLAIN` verification.
 - A typed row plan selects an immutable registered statement for an authorized session. It checks optional predicates, page bounds, cursor provenance, write permissions and binding identities before execution. [Registered reads and mutations](docs/COOKBOOK.md#registered-single-table-reads-and-writes)
 - Role workload verification matches registered statements to their owning descriptor
   and query. Missing registrations and unreviewed skips fail the inventory check.

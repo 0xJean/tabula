@@ -6,9 +6,9 @@ Every change in Tabula is verified through layered tests and automated gates sha
 
 | Tier | Build Tag | Database | Purpose & Rules |
 | --- | --- | --- | --- |
-| **Unit** | *(none)* | None | Pure Go logic: tag parsing, SQL derivation, filter/order building, codecs, error classification, logging redaction, SQL guards, snapshot round-trips. Must run fast and pass under `-race`. |
+| **Unit** | *(none)* | None | Pure Go logic: tag parsing, SQL derivation, codecs, error classification, logging redaction, SQL guards, typed plan compilation, snapshot round-trips. Must run fast and pass under `-race`. |
 | **GoDoc Examples** | *(none)* | None | Runnable `Example*` tests in `example_test.go` keeping public API snippets verified and rendered on pkg.go.dev. |
-| **Fuzz** | *(none)* | None | Parser and security-boundary fuzzers (`FuzzParseColumnTag`, `FuzzFilterAnd`, `FuzzOrderSpecResolve`, `FuzzGuardNoSessionEscape`, `sqlcheck/FuzzParseSnapshot`). Must never panic or violate stated invariants. |
+| **Fuzz** | *(none)* | None | Parser and security-boundary fuzzers (`FuzzParseColumnTag`, `FuzzGuardNoSessionEscape`, `FuzzDefineSQL`, `internal/pgstmt/FuzzRewriteNamedSQL`, `sqlcheck/FuzzParseSnapshot`). Must never panic or violate stated invariants. |
 | **Integration** | `//go:build integration` | Disposable PostgreSQL (14–17) | Real PostgreSQL execution for CRUD, locks (`FOR UPDATE`, `SKIP LOCKED`, `NOWAIT`, `FOR SHARE`), upserts, batch chunking, `SetExpr`, `Direct`, `CopyFrom`, arrays/network codecs, `sqlcheck` PREPARE/EXPLAIN, privileges, views/materialized views, RLS, and CLI. |
 | **End-to-End Example** | *(none)* | Disposable PostgreSQL | `examples/multitenant` runs its real RLS migration and verifies schema, statements, RLS policy, and cross-tenant isolation. |
 | **Benchmarks** | `bench_test.go`, `bench_integration_test.go`, `benchmarks/` | Optional / Disposable PG | Microbenchmarks (in-memory engine overhead), real-PG bulk write benchmarks (`InsertMany` vs `CopyFrom`), and the isolated cross-library `benchmarks/` comparison module. |
@@ -21,17 +21,17 @@ Every change in Tabula is verified through layered tests and automated gates sha
 4. **Standard `testing` + `testify/require`**: use subtests (`t.Run`) and `require`/`assert` assertions. Do not introduce `testify/mock`, `testify/suite`, or SQLite substitutes.
 5. **No flaky timing dependencies**: do not use `time.Sleep` to synchronize concurrency; use deterministic clocks (`LogConfig.Now`, `RetryConfig.Sleep`) in unit tests and real PostgreSQL row locks/transactions in integration tests.
 6. **Domain-neutral fixtures**: keep table names, column values, and test data generic (e.g. `items`, `notes`, `jobs`, `regions`, `entries`). Do not copy business-specific schemas or jargon from host applications.
-7. **Security regressions require tests + fuzz seeds**: every fix to `internal/pgstmt`, `GuardNoSessionEscape`, `GuardReadOnly`, `Filter`, or `OrderSpec` must add explicit blocked & allowed test cases plus fuzz seeds.
+7. **Security regressions require tests + fuzz seeds**: every fix to `internal/pgstmt`, `GuardNoSessionEscape`, `GuardReadOnly`, `session_guard.go`, or `DefineSQL*` validation must add explicit blocked & allowed test cases plus fuzz seeds.
 
 ## 3. When Integration Tests Are Mandatory
 
 Any PR or commit modifying any of the following **must** pass `scripts/check.sh --all` against a real PostgreSQL instance:
 
-- SQL generation (`table.go`, `rows.go`, `write.go`, `upsert.go`, `query.go`, `expression.go`, `view.go`, `filter.go`, `order.go`)
+- SQL generation (`table.go`, `rows.go`, `write.go`, `upsert.go`, `sql_*.go`, `view.go`, `plan/`)
 - Value codecs (`values.go`, `network.go`, `pqdriver/`, `pgxdriver/`)
-- Transaction/session/direct adapters (`stdsql/`, `pgxdriver/`, `internal/direct/`)
+- Transaction/session/direct adapters (`txcore/`, `stdsql/`, `pgxdriver/`)
 - Verification tooling (`sqlcheck/`, `cmd/tabula/`)
-- SQL guards (`guard.go`, `internal/pgstmt/`)
+- SQL guards (`guard.go`, `session_guard.go`, `internal/pgstmt/`)
 
 ## 4. Automated Gates & Coverage Floors
 

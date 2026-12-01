@@ -242,26 +242,3 @@ func writeRequirementColumns(names []string) ([]string, error) {
 	}
 	return out, nil
 }
-
-func cloneUniqueMatches(in []tabula.UniqueMatchRequirement) []tabula.UniqueMatchRequirement {
-	out := slices.Clone(in)
-	for i := range out {
-		out[i].Columns = slices.Clone(out[i].Columns)
-	}
-	return out
-}
-func cloneDefaults(in []tabula.DefaultRequirement) []tabula.DefaultRequirement {
-	out := slices.Clone(in)
-	for i := range out {
-		out[i].Columns = slices.Clone(out[i].Columns)
-		out[i].InsertColumns = slices.Clone(out[i].InsertColumns)
-	}
-	return out
-}
-func cloneConflicts(in []tabula.ConflictRequirement) []tabula.ConflictRequirement {
-	out := slices.Clone(in)
-	for i := range out {
-		out[i].Columns = slices.Clone(out[i].Columns)
-	}
-	return out
-}

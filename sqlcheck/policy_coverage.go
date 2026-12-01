@@ -281,65 +281,62 @@ func CheckPolicyCoverage(ctx context.Context, db *sql.DB, work RoleStatements) (
 	if err := work.validate(); err != nil {
 		return nil, err
 	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var findings []string
-	for role, stmts := range work {
-		if err := auditRole(ctx, tx, role); err != nil {
-			return nil, err
-		}
-		for _, s := range stmts {
-			if s.needsPolicyAccess() && !s.Shape.StructSQL {
-				findings = append(findings, fmt.Sprintf("%s/%s: typed statement requires reviewed Access or NoAccess", role, s.Name))
-				continue
+	return withReadTx(ctx, db, false, func(tx *sql.Tx) ([]string, error) {
+		var findings []string
+		for role, stmts := range work {
+			if err := auditRole(ctx, tx, role); err != nil {
+				return nil, err
 			}
-			auto, err := inferAccess(s.SQL)
-			if s.NoAccess || s.builtInAdvisoryLock() && len(s.Access) == 0 {
-				if len(auto) > 0 {
-					findings = append(findings, fmt.Sprintf("%s/%s: NoAccess cannot override inferred table access", role, s.Name))
+			for _, s := range stmts {
+				if s.needsPolicyAccess() && !s.Shape.StructSQL {
+					findings = append(findings, fmt.Sprintf("%s/%s: typed statement requires reviewed Access or NoAccess", role, s.Name))
+					continue
 				}
-				continue
-			}
-			if err != nil && len(s.Access) == 0 {
-				findings = append(findings, fmt.Sprintf("%s/%s: %v", role, s.Name, err))
-				continue
-			}
-			needs := slices.Clone(s.Access)
-			for _, a := range auto {
-				if !slices.Contains(needs, a) {
-					needs = append(needs, a)
+				auto, err := inferAccess(s.SQL)
+				if s.NoAccess || s.builtInAdvisoryLock() && len(s.Access) == 0 {
+					if len(auto) > 0 {
+						findings = append(findings, fmt.Sprintf("%s/%s: NoAccess cannot override inferred table access", role, s.Name))
+					}
+					continue
 				}
-			}
-			for _, a := range needs {
-				cmd, ok := map[string]string{"SELECT": "r", "INSERT": "a", "UPDATE": "w", "DELETE": "d"}[a.Command]
-				if !ok || a.Table == "" {
-					return nil, fmt.Errorf("invalid policy access %+v", a)
+				if err != nil && len(s.Access) == 0 {
+					findings = append(findings, fmt.Sprintf("%s/%s: %v", role, s.Name, err))
+					continue
 				}
-				var rls, active, covered bool
-				var kind string
-				err := tx.QueryRowContext(ctx, `SELECT c.relkind,c.relrowsecurity,pg_catalog.row_security_active(c.oid),EXISTS(
+				needs := slices.Clone(s.Access)
+				for _, a := range auto {
+					if !slices.Contains(needs, a) {
+						needs = append(needs, a)
+					}
+				}
+				for _, a := range needs {
+					cmd, ok := map[string]string{"SELECT": "r", "INSERT": "a", "UPDATE": "w", "DELETE": "d"}[a.Command]
+					if !ok || a.Table == "" {
+						return nil, fmt.Errorf("invalid policy access %+v", a)
+					}
+					var rls, active, covered bool
+					var kind string
+					err := tx.QueryRowContext(ctx, `SELECT c.relkind,c.relrowsecurity,pg_catalog.row_security_active(c.oid),EXISTS(
      SELECT FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid AND p.polpermissive AND p.polcmd IN ('*',$2::"char")
       AND EXISTS(SELECT FROM unnest(p.polroles) r WHERE CASE WHEN r=0 THEN true ELSE pg_catalog.pg_has_role(current_user,r,'USAGE') END))
      FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass($1)`, a.Table, cmd).Scan(&kind, &rls, &active, &covered)
-				label := fmt.Sprintf("%s/%s: %s %s", role, s.Name, a.Table, a.Command)
-				switch {
-				case errors.Is(err, sql.ErrNoRows):
-					findings = append(findings, label+": relation missing")
-				case err != nil:
-					return nil, err
-				case kind == "v":
-					findings = append(findings, label+": specify and check the underlying workload and its execution role")
-				case rls && !active:
-					findings = append(findings, label+": role bypasses RLS")
-				case rls && !covered:
-					findings = append(findings, label+": no applicable permissive policy")
+					label := fmt.Sprintf("%s/%s: %s %s", role, s.Name, a.Table, a.Command)
+					switch {
+					case errors.Is(err, sql.ErrNoRows):
+						findings = append(findings, label+": relation missing")
+					case err != nil:
+						return nil, err
+					case kind == "v":
+						findings = append(findings, label+": specify and check the underlying workload and its execution role")
+					case rls && !active:
+						findings = append(findings, label+": role bypasses RLS")
+					case rls && !covered:
+						findings = append(findings, label+": no applicable permissive policy")
+					}
 				}
 			}
 		}
-	}
-	slices.Sort(findings)
-	return slices.Compact(findings), nil
+		slices.Sort(findings)
+		return slices.Compact(findings), nil
+	})
 }

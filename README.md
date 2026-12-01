@@ -79,14 +79,11 @@ go -C benchmarks test -run='^$' -bench='^BenchmarkSelect100$' -benchmem -count=5
 
 ## Fuzz tests
 
-CI fuzzes `db` tag parsing, `Filter`, `OrderSpec`, `GuardNoSessionEscape`, composed query fragment compilation, named-parameter SQL rewriting and declaration validation (`DefineSQL`), and `sqlcheck.ParseSnapshot`.
+CI fuzzes `db` tag parsing, `GuardNoSessionEscape`, named-parameter SQL rewriting and declaration validation (`DefineSQL`), and `sqlcheck.ParseSnapshot`.
 
 ```sh
 go test -fuzz=FuzzParseColumnTag -fuzztime=5s .
-go test -fuzz=FuzzFilterAnd -fuzztime=5s .
-go test -fuzz=FuzzOrderSpecResolve -fuzztime=5s .
 go test -fuzz=FuzzGuardNoSessionEscape -fuzztime=5s .
-go test -fuzz=FuzzCompileQueryFragment -fuzztime=5s .
 go test -fuzz=FuzzDefineSQL -fuzztime=5s .
 go test -fuzz=FuzzRewriteNamedSQL -fuzztime=5s ./internal/pgstmt
 go test -fuzz=FuzzParseSnapshot -fuzztime=5s ./sqlcheck
@@ -109,6 +106,7 @@ Run `scripts/workspace.sh` from the Tabula repository root to use all local modu
 | `tabula` | Core engine: registry, `Table` CRUD, `View`, named-parameter SQL (`DefineSQL*`), `SQLAuthority`, sealed sessions, `SessionGuard`, capabilities, errors, logging, tracing/metrics interfaces | standard library only |
 | `tabula/plan` | Typed Plan AST: scalar, aggregate and window expressions, explicit joins, CTEs, subqueries, row locks, advisory locks, routines and typed writes | standard library only |
 | `tabula/pgtype` | PostgreSQL catalog types and input encoders for typed fields and parameters | standard library only |
+| `tabula/txcore` | Shared driver core: session lock/lifecycle state machine, `ScopePolicy` compilation, timeout/role setup, savepoint operation leases and direct read-only helpers | standard library only |
 | `tabula/stdsql` | Role-bound `*sql.DB` / `*sql.Tx` `Runner`, `Shared`, `RawSession`, `ScopePolicy`, `Savepoint`, read-only `Direct` pool | standard library only |
 | `tabula/sqlcheck` | Descriptor and catalog snapshots, source SQL & security call-site inventory, role workloads, column- or table-level grant minimization, login-role hygiene and RLS checks | standard library only |
 | `tabula/pqdriver` | `lib/pq` array converters | `github.com/lib/pq` |

@@ -73,8 +73,9 @@ blockers for `v1.0`.
 ## v1.0 — stability checklist
 
 - Freeze public APIs and semver guarantees across `tabula`, `tabula/plan`, `tabula/pgtype`,
-  `tabula/stdsql`, `tabula/sqlcheck`, `tabula/pgxdriver` and `tabula/oteltabula`.
-- Retire or clearly quarantine deprecated `v0.3` string-fragment helpers if needed prior to freeze.
+  `tabula/txcore`, `tabula/stdsql`, `tabula/sqlcheck`, `tabula/pgxdriver` and `tabula/oteltabula`.
+- Unified three-tier architecture (`Table` CRUD, `DefineSQL*`, and consolidated `tabula/plan`
+  `ReadPlan`/`WritePlan`/`ReturningPlan`) with legacy `v0.3` string-fragment helpers retired.
 - Optional Prometheus adapter module over `Metrics`.
 - Optional prepared-statement cache.
 

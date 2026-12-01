@@ -180,25 +180,23 @@ func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error) {
 		if s == nil {
 			continue
 		}
-		for _, routine := range s.Routines {
+		c := s.Clone()
+		for _, routine := range c.Routines {
 			if !seenRoutine[routine] {
 				n.Routines = append(n.Routines, routine)
 				seenRoutine[routine] = true
 			}
 		}
-		for _, key := range s.Keys {
-			key.Columns = slices.Clone(key.Columns)
-			n.Keys = append(n.Keys, key)
-		}
-		n.Comparisons = append(n.Comparisons, s.Comparisons...)
-		n.UniqueMatches = append(n.UniqueMatches, cloneUniqueMatches(s.UniqueMatches)...)
-		n.Defaults = append(n.Defaults, cloneDefaults(s.Defaults)...)
-		n.Conflicts = append(n.Conflicts, cloneConflicts(s.Conflicts)...)
-		privileges = append(privileges, s.Privileges...)
-		n.SchemaUsage = append(n.SchemaUsage, s.SchemaUsage...)
-		n.ForceRLS = append(n.ForceRLS, s.ForceRLS...)
-		n.AnyColumnSelect = append(n.AnyColumnSelect, s.AnyColumnSelect...)
-		n.AnyColumnUpdate = append(n.AnyColumnUpdate, s.AnyColumnUpdate...)
+		n.Keys = append(n.Keys, c.Keys...)
+		n.Comparisons = append(n.Comparisons, c.Comparisons...)
+		n.UniqueMatches = append(n.UniqueMatches, c.UniqueMatches...)
+		n.Defaults = append(n.Defaults, c.Defaults...)
+		n.Conflicts = append(n.Conflicts, c.Conflicts...)
+		privileges = append(privileges, c.Privileges...)
+		n.SchemaUsage = append(n.SchemaUsage, c.SchemaUsage...)
+		n.ForceRLS = append(n.ForceRLS, c.ForceRLS...)
+		n.AnyColumnSelect = append(n.AnyColumnSelect, c.AnyColumnSelect...)
+		n.AnyColumnUpdate = append(n.AnyColumnUpdate, c.AnyColumnUpdate...)
 	}
 	n.Privileges, _ = CollectPrivilegeNeeds([]tabula.Definition{{Name: role, Privileges: privileges}})
 	slices.SortStableFunc(n.Routines, func(a, b tabula.RoutineRequirement) int { return strings.Compare(a.Signature, b.Signature) })

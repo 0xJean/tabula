@@ -72,19 +72,24 @@ type readinessRoutine struct {
 	ReturnsSet, ReadOnly, SecurityDefiner bool
 }
 
-func checkReadiness(ctx context.Context, db queryer, role string, groups []ReadinessNeeds) ([]MissingRequirement, error) {
-	if !catalogName(role) {
-		return nil, fmt.Errorf("sqlcheck: invalid readiness role %q", role)
-	}
+func marshalReadinessItems(groups []ReadinessNeeds) (string, error) {
 	items := make([]readinessItem, 0)
 	for _, group := range groups {
 		groupItems, err := readinessItems(group)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		items = append(items, groupItems...)
 	}
 	input, err := json.Marshal(items)
+	return string(input), err
+}
+
+func checkReadiness(ctx context.Context, db queryer, role string, groups []ReadinessNeeds) ([]MissingRequirement, error) {
+	if !catalogName(role) {
+		return nil, fmt.Errorf("sqlcheck: invalid readiness role %q", role)
+	}
+	input, err := marshalReadinessItems(groups)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +97,7 @@ func checkReadiness(ctx context.Context, db queryer, role string, groups []Readi
 		var m MissingRequirement
 		err := rows.Scan(&m.Kind, &m.Object, &m.Column, &m.Privilege)
 		return m, err
-	}, role, string(input))
+	}, role, input)
 }
 
 func catalogName(s string) bool {

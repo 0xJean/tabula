@@ -16,9 +16,9 @@ and keeps the SQL for joins, locks and conditional writes available for review.
    - Named-parameter (`@name`) SQL with `[Row, Args]` struct scanning (`DefineSQL`,
      `DefineSQLExec`, `DefineSQLReturning`, `DefineSQLList`) for low-boilerplate SQL
      validated at init time and bidirectionally type-checked against PostgreSQL.
-   - Typed Plan AST (`DefineRows`, `DefineRead`, `DefineWrite`, `DefineReturning`) when
-     exact column-level privilege derivation, typed expression composition, or strict
-     catalog type identities are required.
+   - Typed Plan AST (`DefineRead`, `DefineTableRead`, `DefineExists`, `DefineWrite`,
+     `DefineReturning`, `DefineTableReturning`) when exact column-level privilege
+     derivation, typed expression composition, or strict catalog type identities are required.
 3. **Verified against a real database.** Every derived or registered statement can be
    prepared and explained against the target schema, and the full SQL is kept in a
    reviewable snapshot.

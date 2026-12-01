@@ -4083,7 +4083,7 @@ func VerifyRoleStatements(ctx context.Context, db *sql.DB, work RoleStatements) 
     VerifyRoleStatements prepares and explains each role's SQL in a rolled-back
     transaction. Findings identify the role and statement and are sorted.
 
-func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work RoleStatements) (findings []string, err error)
+func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work RoleStatements) ([]string, error)
     VerifyRoleStatementsUsing prepares, describes and explains each role's SQL
     through a non-executing verification backend. Result-bearing writes require
     Describe; they are never wrapped in a SELECT probe. Findings are sorted.

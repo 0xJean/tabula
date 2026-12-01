@@ -217,18 +217,15 @@ func CompareGrants(manifest GrantManifest, actual []Grant) (GrantDiff, error) {
 
 // CheckGrantManifest compares a declaration against every supported object in its schemas.
 func CheckGrantManifest(ctx context.Context, db *sql.DB, m GrantManifest) (GrantDiff, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return GrantDiff{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	schemas, roles, err := m.bind(ctx, tx)
-	if err != nil {
-		return GrantDiff{}, err
-	}
-	grants, err := readGrants(ctx, tx, schemas, roles, m.Granularity)
-	if err != nil {
-		return GrantDiff{}, err
-	}
-	return CompareGrants(m, grants)
+	return withReadTx(ctx, db, false, func(tx *sql.Tx) (GrantDiff, error) {
+		schemas, roles, err := m.bind(ctx, tx)
+		if err != nil {
+			return GrantDiff{}, err
+		}
+		grants, err := readGrants(ctx, tx, schemas, roles, m.Granularity)
+		if err != nil {
+			return GrantDiff{}, err
+		}
+		return CompareGrants(m, grants)
+	})
 }

@@ -48,24 +48,92 @@ func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// VerifyRoleStatementsUsing prepares, describes and explains each role's SQL
-// through a non-executing verification backend. Result-bearing writes require
-// Describe; they are never wrapped in a SELECT probe. Findings are sorted.
-func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work RoleStatements) (findings []string, err error) {
-	if err := work.validate(); err != nil {
-		return nil, err
+// Statement is application-owned SQL. Access supplies the complete relation and
+// command list for complex statements when checking structural policy coverage.
+// NoAccess marks a reviewed complex statement (such as a SECURITY DEFINER
+// routine call) that touches no caller-context RLS relations. Coverage rejects
+// an assertion that conflicts with inferred table access. The reviewer checks
+// dependencies inside routines and other SQL outside the inference rules.
+type Statement struct {
+	Name     string
+	SQL      string
+	Access   []PolicyAccess `json:",omitempty"`
+	NoAccess bool           `json:",omitempty"`
+	// Shape carries per-statement types and readiness requirements exported by a typed plan.
+	Shape *tabula.StatementShape `json:",omitempty"`
+}
+
+// RoleStatements maps each execution role to its own named probes.
+type RoleStatements map[string][]Statement
+
+// AddDefinitions appends every statement from defs (in deterministic sorted
+// order, including C1 count_by_<col> statements) to role's workload.
+func (r RoleStatements) AddDefinitions(role string, defs ...tabula.Definition) {
+	sorted := slices.Clone(defs)
+	slices.SortFunc(sorted, func(a, b tabula.Definition) int { return strings.Compare(a.Name, b.Name) })
+	for _, d := range sorted {
+		for _, k := range slices.Sorted(maps.Keys(d.Statements)) {
+			r[role] = append(r[role], definitionStatement(d, k, d.Name+"/"+k))
+		}
 	}
+}
+
+// AddViews appends every registered statement from views (including all C3
+// composed-query variants) to role's workload without manual listing.
+func (r RoleStatements) AddViews(role string, views ...tabula.ViewDefinition) {
+	r.AddDefinitions(role, ViewsToDefinitions(views)...)
+}
+
+func auditRole(ctx context.Context, tx *sql.Tx, role string) error {
+	return auditVerificationRole(ctx, sqlVerificationTx{tx}, role)
+}
+
+func (r RoleStatements) validate() error {
+	if len(r) == 0 {
+		return fmt.Errorf("empty role workload")
+	}
+	for _, role := range slices.Sorted(maps.Keys(r)) {
+		if strings.TrimSpace(role) == "" || len(r[role]) == 0 {
+			return fmt.Errorf("role %q requires a nonempty workload", role)
+		}
+		names := map[string]bool{}
+		for _, s := range r[role] {
+			if strings.TrimSpace(s.Name) == "" || names[s.Name] {
+				return fmt.Errorf("%s: missing or duplicate statement name %q", role, s.Name)
+			}
+			if _, ok := pgstmt.DML(s.SQL); !ok {
+				return fmt.Errorf("%s/%s: expected one data statement", role, s.Name)
+			}
+			if s.NoAccess && len(s.Access) > 0 {
+				return fmt.Errorf("%s/%s: cannot combine NoAccess with Access", role, s.Name)
+			}
+			names[s.Name] = true
+		}
+	}
+	return nil
+}
+
+// VerifyRoleStatements prepares and explains each role's SQL in a rolled-back
+// transaction. Findings identify the role and statement and are sorted.
+func VerifyRoleStatements(ctx context.Context, db *sql.DB, work RoleStatements) ([]string, error) {
+	return VerifyRoleStatementsUsing(ctx, sqlVerifier{db}, work)
+}
+
+type verificationTarget struct {
+	label, role, sql string
+	shape            *tabula.StatementShape
+}
+
+func verifyNamedStatements(ctx context.Context, verifier Verifier, targets []verificationTarget) ([]string, error) {
 	return verifyUsing(ctx, verifier, func(tx VerificationTx) ([]string, error) {
 		var findings []string
-		for _, role := range slices.Sorted(maps.Keys(work)) {
-			for _, s := range work[role] {
-				if err := prepareUsingShape(ctx, tx, s.SQL, role, s.Shape); err != nil {
-					detail := fmt.Errorf("%s/%s: %w", role, s.Name, err)
-					if verificationFatal(err) {
-						return findings, detail
-					}
-					findings = append(findings, detail.Error())
+		for _, t := range targets {
+			if err := prepareUsingShape(ctx, tx, t.sql, t.role, t.shape); err != nil {
+				detail := fmt.Errorf("%s: %w", t.label, err)
+				if verificationFatal(err) {
+					return findings, detail
 				}
+				findings = append(findings, detail.Error())
 			}
 		}
 		slices.Sort(findings)
@@ -73,30 +141,37 @@ func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work Role
 	})
 }
 
+// VerifyRoleStatementsUsing prepares, describes and explains each role's SQL
+// through a non-executing verification backend. Result-bearing writes require
+// Describe; they are never wrapped in a SELECT probe. Findings are sorted.
+func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work RoleStatements) ([]string, error) {
+	if err := work.validate(); err != nil {
+		return nil, err
+	}
+	var targets []verificationTarget
+	for _, role := range slices.Sorted(maps.Keys(work)) {
+		for _, s := range work[role] {
+			targets = append(targets, verificationTarget{label: role + "/" + s.Name, role: role, sql: s.SQL, shape: s.Shape})
+		}
+	}
+	return verifyNamedStatements(ctx, verifier, targets)
+}
+
 // VerifyStatementsUsing verifies every registered statement through verifier.
 // An empty role retains the connection's own role. A database/sql verifier can
 // check legacy reads, but typed write results require a Describe backend.
 func VerifyStatementsUsing(ctx context.Context, verifier Verifier, defs []tabula.Definition, role string) ([]string, error) {
-	return verifyUsing(ctx, verifier, func(tx VerificationTx) ([]string, error) {
-		var failures []string
-		for _, d := range defs {
-			for _, key := range slices.Sorted(maps.Keys(d.Statements)) {
-				var shape *tabula.StatementShape
-				if s, ok := d.StatementShapes[key]; ok {
-					shape = &s
-				}
-				if err := prepareUsingShape(ctx, tx, d.Statements[key], role, shape); err != nil {
-					detail := fmt.Errorf("%s %s: %w", d.Name, key, err)
-					if verificationFatal(err) {
-						return failures, detail
-					}
-					failures = append(failures, detail.Error())
-				}
+	var targets []verificationTarget
+	for _, d := range defs {
+		for _, key := range slices.Sorted(maps.Keys(d.Statements)) {
+			var shape *tabula.StatementShape
+			if s, ok := d.StatementShapes[key]; ok {
+				shape = &s
 			}
+			targets = append(targets, verificationTarget{label: d.Name + " " + key, role: role, sql: d.Statements[key], shape: shape})
 		}
-		slices.Sort(failures)
-		return failures, ctx.Err()
-	})
+	}
+	return verifyNamedStatements(ctx, verifier, targets)
 }
 
 func verifyUsing(ctx context.Context, verifier Verifier, check func(VerificationTx) ([]string, error)) (findings []string, err error) {

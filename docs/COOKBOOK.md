@@ -398,23 +398,28 @@ Set `RegistryConfig.ArrayColumn` to `pqdriver.ArrayColumn` or `pgxdriver.ArrayCo
 
 Use a pointer for each element when individual array entries may be NULL. For example, declare a field `Ranks []*int32` with the tag `db:",array"` and map it with `ColumnType("ranks", pg.ArrayOfNullable(pg.Int4()))`. The PostgreSQL value `ARRAY[0,NULL]` decodes to a pointer to zero followed by a nil pointer. An input declared with the same mapping preserves these distinctions across executions.
 
-## 14. Composed view queries and aggregates
+## 14. Composed lists and aggregates with `DefineSQLList`
+
+For filtered, sorted, offset or keyset-paginated joins and aggregates written as explicit SQL, use `DefineSQL` and `DefineSQLList` (see [Named-parameter SQL with struct scanning](#named-parameter-sql-with-struct-scanning) above):
 
 ```go
-// Single-table aggregates reuse declared columns and registry codecs.
-peak, present, err := tabula.Max[int64](ctx, rows, "rank", func(f *tabula.Filter) {
-    f.And("visible = ?", true)
-})
-counts, err := tabula.CountBy[string](ctx, rows, "category", nil)
-exists, err := rows.Exists(ctx, func(f *tabula.Filter) { f.And("pinned = ?", true) })
+type NoteSearchRow struct {
+    ID      int64  `db:"id"`
+    Rank    int32  `db:"rank"`
+    Caption string `db:"caption"`
+}
+type NoteSearchArgs struct {
+    Q *string `db:"q,secret"`
+}
 
-// View-owned composed query with Select/Where split, local $1 filters and keyset paging.
-var listNotes = noteView.DefineQuery("notes.search", tabula.QuerySpec{
-    Select: "SELECT n.id, n.rank, coalesce(g.caption, '') AS caption FROM public.notes n LEFT JOIN public.groups g ON g.id = n.group_id AND g.tenant_id = n.tenant_id",
-    Where:  "n.deleted_at IS NULL",
-    Scope:  tabula.ScopeColumns("n.tenant_id"),
-    Filters: []tabula.QueryFilter{
-        {Name: "q", SQL: "n.title ILIKE $1 OR n.code ILIKE $1", Secret: true},
+var listNotes = tabula.DefineSQLList[NoteSearchRow, NoteSearchArgs](reg, tabula.SQLListSpec{
+    Name:      "notes.search",
+    Select:    "SELECT n.id, n.rank, coalesce(g.caption, '') AS caption FROM public.notes n LEFT JOIN public.groups g ON g.id = n.group_id AND g.scope_id = n.scope_id",
+    Where:     "n.scope_id = @scope_id AND n.deleted_at IS NULL",
+    CountBase: "SELECT count(*) FROM public.notes n",
+    Scope:     tabula.ScopeParam("scope_id"),
+    Filters: []tabula.SQLFilter{
+        {Name: "q", SQL: "n.title ILIKE @q OR n.code ILIKE @q"},
     },
     Order: tabula.QueryOrderSpec{
         Default:          "rank",
@@ -422,25 +427,23 @@ var listNotes = noteView.DefineQuery("notes.search", tabula.QuerySpec{
         Sorts:            []tabula.QuerySort{{Key: "rank", Expr: "n.rank", Column: "rank"}},
         TieBreaker:       []tabula.QuerySortTerm{{Expr: "n.id", Column: "id"}},
     },
-    MaxLimit: 100,
+    MaxLimit:  100,
     MaxOffset: 1000,
-    Keyset:   true,
+    Keyset:    true,
 })
 
-// Zero-value QueryParams is directly usable without a constructor.
-var params tabula.QueryParams
+var args NoteSearchArgs
 if search != "" {
-    params.With("q", "%"+search+"%")
+    pattern := "%" + search + "%"
+    args.Q = &pattern
 }
-page, err := listNotes.Bind(sess).ListKeyset(ctx, &params, tabula.QueryKeyset{Limit: 20, After: cursor})
+page, err := listNotes.Bind(sess).ListKeyset(ctx, args, tabula.QueryKeyset{Limit: 20, After: cursor})
 // page.Next is automatically populated when page.HasMore is true.
 ```
 
 Set `MaxOffset` to the largest offset this query should accept. Larger offsets return an error before either the count or page query runs. A zero cap allows any nonnegative offset.
 
-Declare sort and tie-breaker expressions without bind parameters. An ordering that depends on a base argument can use a projected column computed in `Select`. For keyset pagination, expose that column from a subquery so the cursor predicate in `WHERE` can reference it.
-
-With a fixed keyset order, set the same `Direction` on the primary sort and each tie-breaker. Both `ORDER BY` and the `After` comparison use that direction even if the request asks for the opposite order. Leave every term at `SortDefault` to let the caller choose.
+Declare sort and tie-breaker expressions without bind parameters. With a fixed keyset order, set the same `Direction` on the primary sort and each tie-breaker. Both `ORDER BY` and the `After` comparison use that direction even if the request asks for the opposite order. Leave every term at `SortDefault` to let the caller choose.
 
 ## Audit handwritten SQL and login roles before narrowing grants
 
@@ -471,13 +474,14 @@ items := tabula.DefinePlanSource(reg, tabula.TableSpec[Item, int64]{
 	Name: "public.items", RelationScope: tabula.Global(),
 	WriteMode: tabula.WriteUpdateOnly, UpdateColumns: []string{"rank"},
 })
-i := plan.FromTable(items, "i", tabula.Global())
+src := plan.MapTable(items).As("i")
+i := src.Rel()
 id, rank := plan.FieldOf(i, "id", plan.Int8()), plan.FieldOf(i, "rank", plan.Int4())
 key, value := plan.Input("id", plan.Int8()), plan.Input("value", plan.Int4())
-change := plan.DefineUpdateMany(plan.RowsFrom(items, i), "change",
-	plan.MutationSpec{RowFilter: plan.RowFilter{Where: plan.Eq(id.Expr(), key.Expr())}},
-	plan.RowSet{Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, value.Expr())}})
-n, err := change.Bind(session).UpdateMany(ctx, "rank", nil, plan.BindValue(key, 1), plan.BindValue(value, 5))
+change := plan.DefineWrite(src, "change", plan.UpdateOf(src).
+	Where(plan.Eq(id.Expr(), key.Expr())).
+	Sets(plan.RowSet{Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, value.Expr())}}))
+n, err := change.Bind(session).ExecFor(ctx, plan.WriteChoice{Set: "rank"}, plan.BindValue(key, 1), plan.BindValue(value, 5))
 ```
 
 ## Registered single-table reads and writes
@@ -487,21 +491,22 @@ Declare a physical table and an output view at startup. This example uses
 one Go field, `ID int64` tagged `db:"id"`.
 
 ```go
-rel := plan.FromTable(items, "i", tabula.Global())
-src := plan.RowsFrom(items, rel)
+src := plan.MapTable(items).As("i")
+rel := src.Rel()
 id := plan.FieldOf(rel, "id", plan.Int8())
 rank := plan.FieldOf(rel, "rank", plan.Int4())
 minimum := plan.Input("minimum", plan.Int4())
 byRank := plan.Ge(rank.Expr(), minimum.Expr())
 
-find := plan.DefineRows(out, "search", src, plan.RowsSpec{
-    RowFilter: plan.RowFilter{Optional: []plan.RowPredicate{
-        {Name: "minimum", When: byRank},
-    }},
+find := plan.DefineRead(out, "search", plan.Select(
+    plan.Project(plan.Output(out, "id", plan.Int8()), id.Expr()),
+).From(src).WithList(plan.ReadListSpec{
+    Optional:   []plan.RowPredicate{{Name: "minimum", When: byRank}},
+    Orders:     []plan.RowOrder{{Name: "by_id", Terms: []plan.RowTerm{plan.Asc(id)}}},
+    Pages:      plan.RowPages{Offset: true, Keyset: true, MaxLimit: 50, MaxOffset: 500},
+    ExactCount: true,
     WithExists: true,
-    Orders: []plan.RowOrder{{Name: "by_id", Terms: []plan.RowTerm{plan.Asc(id)}}},
-    Pages:  plan.RowPages{Offset: true, Keyset: true, MaxLimit: 50, MaxOffset: 500},
-}, plan.Project(plan.Output(out, "id", plan.Int8()), id.Expr()))
+}))
 
 // Inside a callback with an authorized session.
 choice := plan.RowChoice{
@@ -513,17 +518,18 @@ rows, total, err := bound.List(ctx, choice, plan.BindValue(minimum, 3))
 present, err := bound.Exists(ctx, choice.Filters, plan.BindValue(minimum, 3))
 ```
 
-`Find` executes the selected data statement. `Count` counts the unpaged result
-for the selected predicates. `List` validates the bindings for both statements,
-then runs the count and the page. Use a repeatable-read transaction when both
-must see the same database snapshot. For a subsequent keyset page, call
-`find.Cursor("by_id", plan.At(id, last.ID))` with the last result. Set
-`choice.Page` to `AfterPage` and `choice.After` to that cursor. Each keyset
-order projects its terms and ends in the complete table key or grouping key.
-Mixed directions and nullable terms use the same NULL ordering for comparisons
-and sorting. Use `NullAt(field)` for a NULL cursor component.
+`Page` executes the selected list page statement (`Find` executes the fixed
+unpaged query). `Count` counts the unpaged result for the selected predicates.
+`List` validates the bindings for both statements, then runs the count and the
+page. Use a repeatable-read transaction when both must see the same database
+snapshot. For a subsequent keyset page, call
+`find.Cursor("by_id", plan.At(id, last.ID))` (or `find.CursorFrom("by_id", last)`)
+with the last result. Set `choice.Page` to `AfterPage` and `choice.After` to that
+cursor. Each keyset order projects its terms and ends in the complete table key
+or grouping key. Mixed directions and nullable terms use the same NULL ordering
+for comparisons and sorting. Use `NullAt(field)` for a NULL cursor component.
 
-With `RowsSpec.WithExists`, each filter and scope choice has one registered
+With `ReadListSpec.WithExists`, each filter and scope choice has one registered
 `SELECT EXISTS`. It reads only the live-row and predicate columns, stops at
 the first match, and needs no bindings from the projection, sort or page.
 `IsNotDistinct` and `IsDistinct` compare nullable values and always return a
@@ -537,41 +543,41 @@ Project `CountAll`, `CountOf`, `MinOf`, `MaxOf`, `SumOf` or `AvgOf` to read
 aggregate results through the view. Supply the PostgreSQL result type to
 `SumOf` and `AvgOf`, for example `SumOf(rank.Expr(), Int8())` for an integer field.
 A non-count aggregate needs a nullable destination. Put each free projected
-field or computed group key in `RowsSpec.GroupBy` when projecting an aggregate. An ungrouped scalar
-aggregate has one result row even on an empty input. Grouped counts count
-groups before the page bounds.
+field or computed group key in `ReadSelect.GroupBy` when projecting an aggregate.
+An ungrouped scalar aggregate has one result row even on an empty input. Grouped
+counts count groups before the page bounds.
 
 ```go
 next := plan.Input("new_rank", plan.Int4())
-change := plan.DefineUpdateMany(src, "change_rank", plan.MutationSpec{
-    RowFilter: plan.RowFilter{Where: byRank},
-}, plan.RowSet{
-    Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, next.Expr())},
-})
-affected, err := change.Bind(session).UpdateMany(ctx, "rank", nil,
+change := plan.DefineWrite(src, "change_rank", plan.UpdateOf(src).
+    Where(byRank).
+    Sets(plan.RowSet{
+        Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, next.Expr())},
+    }))
+affected, err := change.Bind(session).ExecFor(ctx, plan.WriteChoice{Set: "rank"},
     plan.BindValue(minimum, 3), plan.BindValue(next, 7))
 ```
 
-Every mutation requires a fixed typed predicate. Optional predicates narrow it.
-`Assign` also accepts composed scalar values such as
+Every mutation requires a fixed typed predicate (or `.AllRows()`). `.Optional(...)`
+predicates narrow it. `Assign` also accepts composed scalar values such as
 `Case(When(IsNull(source.Expr()), next.Expr())).Else(source.Expr())`,
 `Plus(source.Expr(), delta.Expr())`, JSONB edits, array removal, `Now()` and
 `GenRandomUUID()`. The target requires UPDATE; only fields actually read by the
 value or predicates require SELECT. [Scalar expressions](EXPRESSIONS.md)
 
-For a versioned table, supply `MutationSpec.Version` with
-`ExpectVersion(revision, expected)`. Updates compare and advance the version,
-and deletes compare it. A stale version can therefore yield zero affected
-rows. The assignments may include the descriptor's soft-delete marker.
-Subsequent reads and mutations exclude those deleted rows. Physical
-`DefineDeleteMany` requires `TableSpec.AllowDelete`.
+For a versioned table, supply `.Version(ExpectVersion(revision, expected))`.
+Updates compare and advance the version, and deletes compare it. A stale version
+can therefore yield zero affected rows. The assignments may include the
+descriptor's soft-delete marker. Subsequent reads and mutations exclude those
+deleted rows. Physical `DeleteFrom` requires `TableSpec.AllowDelete`.
 
 The default budget is 256 statements per plan. It includes the declared
 scopes and independent predicate choices, each order and allowed page form,
-and one count per scope and predicate combination on ordinary reads. Enabling
-`WithExists` adds one existence check per combination. Each update assignment set
-contributes its own shape. `TryDefineRows`, `TryDefineUpdateMany` and
-`TryDefineDeleteMany` return declaration errors before publishing the family.
+and one count per scope and predicate combination when `ExactCount` is enabled.
+Enabling `WithExists` adds one existence check per combination. Each update
+assignment set contributes its own shape. `TryDefineRead`, `TryDefineTableRead`,
+`TryDefineWrite`, `TryDefineReturning` and `TryDefineTableReturning` return
+declaration errors before publishing the family.
 
 ### Mapped table reads
 
@@ -596,12 +602,12 @@ layout := plan.MapTable(items)
 src := layout.As("i")
 group := plan.MappedColumn[GroupID](layout, "group_id")
 key := group.Input("group")
-filter := plan.RowFilter{Where: plan.Eq(group.On(src.Rel()).Expr(), key.Expr())}
+where := plan.Eq(group.On(src.Rel()).Expr(), key.Expr())
 
-byGroup := plan.DefineTableRows(src, "items_by_group", plan.RowsSpec{RowFilter: filter}, plan.SelectAll())
-exists := plan.DefineExists(src, "has_group", filter)
+byGroup := plan.DefineTableRead(src, "items_by_group", plan.SelectAll(), plan.Select().Where(where))
+exists := plan.DefineExists(src, "has_group", plan.RowFilter{Where: where})
 value := plan.BindValue(key, groupID)
-rows, err := byGroup.Bind(session).Find(ctx, plan.RowChoice{}, value)
+rows, err := byGroup.Bind(session).Find(ctx, value)
 if err != nil {
     return err
 }
@@ -634,9 +640,9 @@ A column mapping selects its PostgreSQL type and input encoder. Results use the 
 ## Computed groups and aggregate inputs
 
 Use the same expression for a projected group key and its grouping declaration.
-`GroupExpr` stores an expression in the existing `RowsSpec.GroupBy` slice.
-`ReadSelect.GroupBy` accepts expressions directly. Expressions built from group
-keys are also legal; a field inside a computed key is not independently grouped.
+`ReadSelect.GroupBy` accepts fields (`col.Column()`) and expressions directly.
+Expressions built from group keys are also legal; a field inside a computed key
+is not independently grouped.
 
 ```go
 missing := plan.IsNull(label.Expr())
@@ -652,8 +658,7 @@ rows, err := report.Bind(session).Find(ctx, plan.BindValue(floor, int32(3)))
 
 The `missing` predicate projects directly into a Go `bool`. For a comparison that can yield SQL UNKNOWN, use a nullable output such as `*bool`. PostgreSQL requires `SELECT` on the columns read by either predicate.
 
-The equivalent single-table grouping is `[]plan.RowColumn{plan.GroupExpr(missing)}`.
-`AscExpr` and `DescExpr` accept computed expressions in either read form. Call
+`AscExpr` and `DescExpr` accept computed expressions in fixed and list orders. Call
 `NullsFirst` or `NullsLast` on a term to override PostgreSQL's direction-dependent
 default. An ordered aggregate consumes its own terms independently of the result
 order:
@@ -686,27 +691,26 @@ Its fixed `OrderBy` starts with those keys and includes a complete, repeatable
 winner key. For joined rows include the keys of every occurrence, including both
 aliases of a self join. Neither distinct form accepts row locks.
 
-On a `RowsPlan`, call `CursorFrom(order,lastRow)` to encode the ordering values
+On a `ReadPlan` with `WithList`, call `CursorFrom(order, lastRow)` to encode the ordering values
 from a decoded result. It respects reordered and partial table projections.
-`AtExpr(expression,value)` and `NullAtExpr(expression)` supply manual boundaries.
+`AtExpr(expression, value)` and `NullAtExpr(expression)` supply manual boundaries.
 Every keyset term must be projected and repeatable; clocks or volatile values
 cannot determine a stable page boundary. Computed group seeks apply to the grouped
 result, after aggregate evaluation.
 
 ## Explicit joins
 
-Suppose `groups` and `jobs` are scoped table descriptors with bigint keys, and `out` is a view with `GroupID int64` and `JobID *int64`. Each call to `FromTable` creates a distinct occurrence. A self-join uses two occurrences of the same descriptor. Here the scope uses the named Go type `ScopeID` and the PostgreSQL type `bigint`.
+Suppose `groups` and `jobs` are scoped table descriptors with bigint keys, and `out` is a view with `GroupID int64` and `JobID *int64`. Each call to `MapTable(...).As(...)` or `FromTable` creates a distinct occurrence. A self-join uses two occurrences of the same descriptor. Here the scope uses the named Go type `ScopeID` and the PostgreSQL type `bigint`.
 
 ```go
-g := plan.FromTable(groups, "g", q.ByScopeColumn())
-j := plan.FromTable(jobs, "j", q.ByScopeColumn())
+scope := q.CatalogType[ScopeID]("pg_catalog", "int8", nil)
+left := plan.MapTable(groups, plan.ColumnType("scope_id", scope)).As("g")
+right := plan.MapTable(jobs, plan.ColumnType("scope_id", scope)).As("j")
+g, j := left.Rel(), right.Rel()
 groupID := plan.FieldOf(g, "id", plan.Int8())
 jobID := plan.FieldOf(j, "id", plan.Int8())
 jobGroup := plan.FieldOf(j, "group_id", plan.Int8())
 keys := plan.Input("keys", plan.ArrayOf(plan.Int8()))
-scope := q.CatalogType[ScopeID]("pg_catalog", "int8", nil)
-left := plan.RowsFrom(groups, g, plan.FieldOf(g, "scope_id", scope).Column())
-right := plan.RowsFrom(jobs, j, plan.FieldOf(j, "scope_id", scope).Column())
 
 groupJobs := plan.DefineRead(out, "group_jobs", plan.Select(
     plan.Project(plan.Output(out, "group_id", plan.Int8()), groupID.Expr()),
@@ -727,22 +731,25 @@ Column-scoped occurrences in a join share one scope parameter. Use the same Post
 These examples use `q` for the root package, `plan` for `github.com/0xJean/tabula/plan`, a global `public.items` table and a one-column view named `entries` with an `int64` field tagged `db:"id"`. Configure the session adapter with the registry's `SQLAuthority()`. Execute locking reads inside a writable transaction.
 
 ```go
-i := plan.FromTable(items, "i", q.Global())
+src := plan.MapTable(items).As("i")
+i := src.Rel()
 id := plan.FieldOf(i, "id", plan.Int8())
 key := plan.Input("key", plan.Int8())
-locked := plan.DefineRows(entries, "lock_item", plan.RowsFrom(items, i), plan.RowsSpec{
-    RowFilter: plan.RowFilter{Where: plan.Ge(id.Expr(), key.Expr())},
-    Orders: []plan.RowOrder{{Name: "by_id", Terms: []plan.RowTerm{plan.Asc(id)}}},
-    Pages: plan.RowPages{Keyset: true, MaxLimit: 1},
-    Lock: plan.ForRows(plan.ForNoKeyUpdate, i, plan.SkipLocked),
-}, plan.Project(plan.Output(entries, "id", plan.Int8()), id.Expr()))
+locked := plan.DefineRead(entries, "lock_item", plan.Select(
+    plan.Project(plan.Output(entries, "id", plan.Int8()), id.Expr()),
+).From(src).Where(plan.Ge(id.Expr(), key.Expr())).
+    Lock(plan.ForRows(plan.ForNoKeyUpdate, i, plan.SkipLocked)).
+    WithList(plan.ReadListSpec{
+        Orders: []plan.RowOrder{{Name: "by_id", Terms: []plan.RowTerm{plan.Asc(id)}}},
+        Pages:  plan.RowPages{Keyset: true, MaxLimit: 1},
+    }))
 choice := plan.RowChoice{Order: "by_id", Page: plan.FirstPage, Limit: 1}
-rows, err := locked.Bind(session).Find(ctx, choice, plan.BindValue(key, int64(7)))
+rows, err := locked.Bind(session).Page(ctx, choice, plan.BindValue(key, int64(7)))
 ```
 
 This reads the first visible, available row at or above the bound key. `SkipLocked` moves past conflicting rows in the declared order. `NoWait` returns SQLSTATE `55P03` on conflict. `Wait` waits for acquisition. For a single locking read, declare `OrderedFirst` to lock at most one row or `Exact` to check up to two matches. Grouped or aggregate projections and `WithExists` fail at declaration. `Count`, `List` and `Exists` return `ErrOperationDenied` before executing a statement.
 
-Column-scoped, RLS-enforced and soft-deleting tables use the same `RowsFrom` declaration for locking and ordinary reads. Pass `FieldOf(...).Column()` for a nonstandard scope or status type. Configured status values bind internally and are redacted. Boolean and timestamp markers use `= FALSE` and `IS NULL`.
+Column-scoped, RLS-enforced and soft-deleting tables use the same `MapTable(...).As(...)` declaration for locking and ordinary reads. Pass `ColumnType(...)` for a nonstandard scope or status type. Configured status values bind internally and are redacted. Boolean and timestamp markers use `OPERATOR(pg_catalog.=) FALSE` and `IS NULL`.
 
 For a transaction advisory lock, declare a one-boolean view. Each key binds separately. The two-integer key space is independent of the bigint key space.
 

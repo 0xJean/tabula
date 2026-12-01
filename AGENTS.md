@@ -18,7 +18,7 @@ Tabula is a general-purpose PostgreSQL descriptor engine for Go. This policy app
 1. **Joins require explicit operands.** A typed join declares its kind, relation occurrences and matching condition. A cross join explicitly requests a product. Keep relationships out of struct tags. Preloading, lazy loading and automatic path selection are prohibited.
 2. **No DDL or AutoMigrate.** Migrations define schema changes. Tabula verifies schema, grants and row-level security through `sqlcheck`.
 3. **No hidden global state.** Pass registries, scopes, observations and error policies explicitly. Avoid implicit clocks and lifecycle hooks.
-4. **Zero third-party dependencies in core.** `tabula`, `tabula/plan`, `tabula/pgtype`, `tabula/stdsql`, `tabula/sqlcheck`, `tabula/postgresfixture` and `tabula/internal/*` depend only on the Go standard library. Driver code belongs in `pqdriver` or the separate `pgxdriver` module.
+4. **Zero third-party dependencies in core.** `tabula`, `tabula/plan`, `tabula/pgtype`, `tabula/txcore`, `tabula/stdsql`, `tabula/sqlcheck`, `tabula/postgresfixture` and `tabula/internal/*` depend only on the Go standard library. Driver code belongs in `pqdriver` or the separate `pgxdriver` module.
 
 ## 2. Repository & Module Boundaries
 
@@ -31,7 +31,7 @@ Tabula is a general-purpose PostgreSQL descriptor engine for Go. This policy app
 
 ## 3. SQL Safety & Security Invariants
 
-- Identifiers (table, column, sort expressions) come only from descriptors or init-time whitelists (`Define`, `MustOrderSpec`); runtime values always bind via `$1..$n`.
+- Identifiers (table, column, sort expressions) come only from descriptors or init-time whitelists (`Define`, `DefineSQL*`, `plan.Define*`); runtime values always bind via `$1..$n`.
 - Changes to the [SQL lexer](internal/pgstmt/lex.go), [built-in guards](guard.go), or [shared session guard](session_guard.go) must include both bypass-regression tests (e.g. comments, quoted strings, dollar quotes, `E'...'` escape strings, stacked statements) and fuzz seeds.
 - Read-only enforcement (`TableSpec.ReadOnly`, `WithinReadOnly`, `Direct`) must fail closed with `tabula.ErrReadOnly` and preserve SQLSTATE `25006` when rejected by PostgreSQL.
 - `Direct` pool options must never weaken `default_transaction_read_only=on`.

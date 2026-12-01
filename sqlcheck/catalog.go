@@ -80,6 +80,21 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+func withReadTx[T any](ctx context.Context, db *sql.DB, fixedPath bool, fn func(*sql.Tx) (T, error)) (T, error) {
+	var zero T
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return zero, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if fixedPath {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
+			return zero, err
+		}
+	}
+	return fn(tx)
+}
+
 func readRows[T any](ctx context.Context, db queryer, query string, scan func(*sql.Rows) (T, error), args ...any) ([]T, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -142,39 +157,33 @@ const routineArgs = `coalesce((SELECT pg_catalog.string_agg(pg_catalog.format('%
 // search path. Definers includes SECURITY DEFINER functions and procedures.
 // Grants includes overloaded functions and explicit column grants.
 func ReadCatalog(ctx context.Context, db *sql.DB, scope CatalogScope) (Catalog, error) {
-	var c Catalog
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return c, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
-		return c, err
-	}
-	schemas, roles, err := scope.bind(ctx, tx)
-	if err != nil {
-		return c, err
-	}
-	c.Policies, err = readPolicies(ctx, tx, schemas)
-	if err != nil {
-		return c, err
-	}
-	c.ForceRLS, err = readRows(ctx, tx, `SELECT n.nspname,t.relname FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+	return withReadTx(ctx, db, true, func(tx *sql.Tx) (Catalog, error) {
+		var c Catalog
+		schemas, roles, err := scope.bind(ctx, tx)
+		if err != nil {
+			return c, err
+		}
+		c.Policies, err = readPolicies(ctx, tx, schemas)
+		if err != nil {
+			return c, err
+		}
+		c.ForceRLS, err = readRows(ctx, tx, `SELECT n.nspname,t.relname FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
  WHERE t.relforcerowsecurity AND n.nspname`+schemaFilter+`ORDER BY n.nspname COLLATE "C",t.relname COLLATE "C"`, func(r *sql.Rows) (Relation, error) { var v Relation; err := r.Scan(&v.Schema, &v.Table); return v, err }, schemas)
-	if err != nil {
-		return c, err
-	}
-	c.Grants, err = readGrants(ctx, tx, schemas, roles, scope.Granularity)
-	if err != nil {
-		return c, err
-	}
-	c.Definers, err = readRows(ctx, tx, `SELECT n.nspname,p.proname,`+routineArgs+` AS args,pg_catalog.pg_get_userbyid(p.proowner),pg_catalog.pg_get_functiondef(p.oid)
+		if err != nil {
+			return c, err
+		}
+		c.Grants, err = readGrants(ctx, tx, schemas, roles, scope.Granularity)
+		if err != nil {
+			return c, err
+		}
+		c.Definers, err = readRows(ctx, tx, `SELECT n.nspname,p.proname,`+routineArgs+` AS args,pg_catalog.pg_get_userbyid(p.proowner),pg_catalog.pg_get_functiondef(p.oid)
  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE p.prosecdef AND p.prokind IN ('f','p','w') AND n.nspname`+schemaFilter+`ORDER BY n.nspname COLLATE "C",p.proname COLLATE "C",3`, func(r *sql.Rows) (Definer, error) {
-		var v Definer
-		err := r.Scan(&v.Schema, &v.Name, &v.Arguments, &v.Owner, &v.Definition)
-		return v, err
-	}, schemas)
-	return c, err
+			var v Definer
+			err := r.Scan(&v.Schema, &v.Name, &v.Arguments, &v.Owner, &v.Definition)
+			return v, err
+		}, schemas)
+		return c, err
+	})
 }
 
 func readPolicies(ctx context.Context, tx *sql.Tx, schemas string) ([]Policy, error) {

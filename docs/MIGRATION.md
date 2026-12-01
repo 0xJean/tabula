@@ -2,6 +2,22 @@
 
 Start with the section for the version you are adopting. The integration guide lists the APIs and commands available in this checkout. [Integration guide](INTEGRATION.md) · [Choosing an API](CHOOSING-AN-API.md)
 
+## Pre-v1.0 API Unification (Unreleased)
+
+This development series unifies Tabula onto its three clean tiers—fixed `Table` CRUD, named-parameter `DefineSQL*`, and consolidated `tabula/plan`—without removing any PostgreSQL capability.
+
+### 1. Root `tabula` string-fragment helpers → `DefineSQL*`
+
+- Replace `Filter`, `OrderSpec`, `MustOrderSpec`, `Listing`, `KeysetListing`, `Rows.Find`/`List`/`ListKeyset`/`Select`/`Exec`/`Exists`, `Max`/`Min`/`Sum`/`Avg`/`CountBy`, `View.DefineQuery`/`QuerySpec`/`Statement`, and `UpsertSpec.Where` with `DefineSQL`, `DefineSQLExec`, `DefineSQLReturning`, and `DefineSQLList` (or `tabula/plan` for AST-derived column grants).
+- All `DefineSQL*` statements register shapes on the registry, support `DenyLegacySQL`, and are collected automatically by `sqlcheck.CollectSQL`.
+
+### 2. Unified `tabula/plan` reads, writes, and partial-index predicates
+
+- **Reads (`RowsPlan` → `ReadPlan`)**: Replace `RowsFrom(table, rel, col...)` with `MapTable(table, ColumnType(...)).As("alias")`. Replace `DefineRows`/`DefineRowsWithForms` with `DefineRead(out, name, Select(projs...).From(src).Where(...).GroupBy(...).Lock(...).WithList(ReadListSpec{..., Forms, ExactCount, WithExists}))`, and `DefineTableRows` with `DefineTableRead`. Pass expressions directly to `.GroupBy(...)` instead of `GroupExpr(...)`. On `BoundReadPlan`, use `Page`, `List`, `Count`, `Exists`, `OneFor`/`MaybeOneFor`/`FirstFor`/`MaybeFirstFor` for list choices and `Find`/`One`/`MaybeOne`/`First`/`MaybeFirst` for fixed reads.
+- **Writes (`MutationPlan` → `WritePlan` / `ReturningPlan`)**: Replace `DefineUpdateMany`/`DefineDeleteMany` with `DefineWrite` using `UpdateOf(src).Where(...).Optional(...).Version(...).AllowUnscoped().Budget(...).Sets(...)` or `DeleteFrom(src).Where(...).Optional(...).Version(...).AllowUnscoped().Budget(...)`, and call `Exec` / `ExecFor(ctx, WriteChoice{Set, Filters}, ...)`. Replace `DefineUpdateReturning`/`DefineDeleteReturning` with `DefineReturning` / `DefineTableReturning` + `WithReturning(...)` and call `AllFor` / `IterFor`.
+- **Partial-index predicates (`IndexPredicate` → `Lit` + `Pred`)**: Replace `IndexEq(col, val)` / `IndexGt` / `IndexTrue` / `IndexNull` / `IndexAnd` / `IndexOr` / `IndexNot` inside `ConflictTarget.WhereIndex(...)` with standard `Eq(col.Expr(), Lit(kind, val))` / `Gt` / `IsTrue` / `IsNull` / `And` / `Or` / `Not`.
+- **Snapshots & role bindings**: Refresh SQL snapshots (`sqlcheck.RenderAllSnapshot`) and update `sqlcheck` role bindings to reference the unified `DefineRead`/`DefineTableRead`/`DefineWrite`/`DefineReturning` shapes and `list.*` form keys.
+
 ## From v0.5 to v0.6
 
 v0.6 extracts Tabula's Typed Plan AST and expression DSL out of root `package tabula` into a dedicated stdlib-only core subpackage **`github.com/0xJean/tabula/plan`** (`package plan`). Applications that use only `Table` CRUD, `View`, `DefineSQL*`, `stdsql`, `pgxdriver`, `oteltabula`, and `sqlcheck` require no code changes.
