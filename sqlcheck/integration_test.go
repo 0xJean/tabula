@@ -61,7 +61,14 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 
 	reg := tabula.NewRegistry(tabula.RegistryConfig[scope]{ScopeID: func(s scope) any { return string(s) }})
 	tbl := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: schema + ".items", Order: "id ASC"})
-	tbl.Statement("by_code", "SELECT "+tbl.Cols()+" FROM "+schema+".items WHERE code = $1")
+	type codeArgs struct {
+		Code string `db:"code"`
+	}
+	tabula.DefineSQL[item, codeArgs](reg, tabula.SQLSpec{
+		Name:  schema + ".items.by_code",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + schema + ".items WHERE code = @code",
+		Scope: tabula.ScopeGlobal(),
+	})
 	tbl.DefineUpsert("upsert_id", tabula.UpsertSpec{
 		Conflict:  []string{"id"},
 		Update:    []string{"code", "note", "version"},
@@ -69,7 +76,7 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 	})
 
 	t.Run("snapshot round-trip verifies against real postgres", func(t *testing.T) {
-		snap := RenderSnapshot(reg.Defined(), "Generated in integration test")
+		snap := RenderAllSnapshot(reg.Defined(), reg.DefinedViews(), "Generated in integration test")
 		parsed, err := ParseSnapshot(snap)
 		require.NoError(t, err)
 		failures, err := VerifyStatements(ctx, db, parsed, "")
@@ -147,9 +154,17 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 		}
 		vReg := tabula.NewRegistry(tabula.RegistryConfig[scope]{ScopeID: func(s scope) any { return string(s) }})
 		v1 := tabula.DefineView(vReg, tabula.ViewSpec[summaryView]{Name: schema + ".active_items"})
-		v1.Statement("all", "SELECT "+v1.Cols()+" FROM "+schema+".active_items")
+		tabula.DefineSQL[summaryView, tabula.NoArgs](vReg, tabula.SQLSpec{
+			Name:  schema + ".active_items.all",
+			SQL:   "SELECT " + v1.Cols() + " FROM " + schema + ".active_items",
+			Scope: tabula.ScopeGlobal(),
+		})
 		v2 := tabula.DefineView(vReg, tabula.ViewSpec[summaryView]{Name: schema + ".mv_items"})
-		v2.Statement("all", "SELECT "+v2.Cols()+" FROM "+schema+".mv_items")
+		tabula.DefineSQL[summaryView, tabula.NoArgs](vReg, tabula.SQLSpec{
+			Name:  schema + ".mv_items.all",
+			SQL:   "SELECT " + v2.Cols() + " FROM " + schema + ".mv_items",
+			Scope: tabula.ScopeGlobal(),
+		})
 
 		// Verify regular view and materialized view schemas and statements.
 		failures, err := VerifyViewSchema(ctx, db, vReg.DefinedViews(), DefaultTypeFamilies())

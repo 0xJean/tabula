@@ -50,12 +50,12 @@ func TestShapePlanNameBelongsToOneDeclaration(t *testing.T) {
 	require.Len(t, snapshot.StatementQueries, 1)
 	require.Len(t, snapshot.StatementShapes, 1)
 	require.NotEqual(t, first.Compiled.Authority == nil, second.Compiled.Authority == nil)
-	require.Panics(t, func() { view.registerStatement("change.third", "SELECT 3", "change", nil) })
+	require.Panics(t, func() { view.registerStatement("change.third", "SELECT 3", "change") })
 	require.Equal(t, snapshot, view.Definition())
 
 	other := DefineView(reg, ViewSpec[strictResult]{Name: "notes"})
 	require.NoError(t, other.registerPlanShapes("change", []planrt.ShapeRegistration{shape("change.first")}))
-	other.registerStatement("read.first", "SELECT 1", "read", nil)
+	other.registerStatement("read.first", "SELECT 1", "read")
 	require.ErrorContains(t, other.registerPlanShapes("read", []planrt.ShapeRegistration{shape("read.other")}), "already registered")
 }
 
@@ -66,13 +66,8 @@ func TestStrictDescriptorDeclarations(t *testing.T) {
 	require.ErrorIs(t, ErrLegacySQL, ErrCapabilityDenied)
 	spec := TableSpec[strictItem, int64]{Name: "public.items", Order: "LABEL ASC NULLS LAST, id DESC"}
 	tab := Define(reg, spec)
-	one := tab.Definition().Statements["get"]
-	require.PanicsWithValue(t, ErrLegacySQL, func() { tab.Statement("read_again", one) })
-	view := DefineView(reg, ViewSpec[strictResult]{Name: "entries"})
-	_, err := view.TryDefineQuery("listed", QuerySpec{Select: "SELECT 1"})
-	require.ErrorIs(t, err, ErrLegacySQL)
-	require.PanicsWithValue(t, ErrLegacySQL, func() { view.Statement("find", "SELECT 1") })
-	_, err = tab.TryDefineUpsert("update_item", UpsertSpec{Conflict: []string{"id"}, Update: []string{"label"}, Where: "true"})
+	require.NotEmpty(t, tab.Definition().Statements["get"])
+	_, err := tab.TryDefineUpsert("update_item", UpsertSpec{Conflict: []string{"id"}, Update: []string{"label"}, Where: "true"})
 	require.ErrorIs(t, err, ErrLegacySQL)
 	require.NotPanics(t, func() {
 		tab.DefineUpsert("update_item", UpsertSpec{Conflict: []string{"id"}, Update: []string{"label"}})

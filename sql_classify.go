@@ -36,30 +36,24 @@ func classifySQLStatement(query string, kind sqlStmtKind, advisoryLock bool) (sq
 
 	writeCmdSet := make(map[string]bool)
 	hasModifyingCTE := false
-	pending := bodies
-	for len(pending) > 0 {
-		last := len(pending) - 1
-		body := pending[last]
-		pending = pending[:last]
-		bodyHead := statementHeadIndex(tokens, body.start, body.end)
-		var cmdStart, cmdEnd int
-		cmdStart, cmdEnd, pending = outerCommandSpan(tokens, bodyHead, body.end, pending)
-		cmd := tokens[cmdStart:cmdEnd]
+	if err := walkCTEBodies(tokens, bodies, func(cmd []pgstmt.Token) error {
 		if len(cmd) == 0 {
-			return sqlClassification{}, errors.New("unsupported CTE body")
+			return errors.New("unsupported CTE body")
 		}
 		if readCommand(cmd[0].Text) {
 			if hasClause(cmd, "into") {
-				return sqlClassification{}, errors.New("SELECT INTO inside CTE is not allowed")
+				return errors.New("SELECT INTO inside CTE is not allowed")
 			}
-			continue
+			return nil
 		}
 		if writeCommand(cmd[0].Text) {
 			hasModifyingCTE = true
 			writeCmdSet[strings.ToUpper(cmd[0].Text)] = true
-			continue
+			return nil
 		}
-		return sqlClassification{}, fmt.Errorf("unsupported CTE command %q", cmd[0].Text)
+		return fmt.Errorf("unsupported CTE command %q", cmd[0].Text)
+	}); err != nil {
+		return sqlClassification{}, err
 	}
 	outerWrite := writeCommand(outerCmd)
 	if outerWrite {

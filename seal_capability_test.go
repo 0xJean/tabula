@@ -45,7 +45,7 @@ func TestSealedSessionsAndRegistrySeal(t *testing.T) {
 	openReg := NewRegistry(RegistryConfig[customTenant]{})
 	pendingReg := NewRegistry(RegistryConfig[customTenant]{RequireSealed: true})
 	tbl := Define(pendingReg, TableSpec[customRow, int64]{Name: "public.sealed_items", Order: "id"})
-	view := DefineView(pendingReg, ViewSpec[cqRow]{Name: "sealed_view"})
+	sealedQ := DefineSQL[cqRow, NoArgs](pendingReg, SQLSpec{Name: "sealed_q", SQL: "SELECT id, code, title, score, created_at FROM notes", Scope: ScopeByRLS()})
 
 	key := NewSessionKey()
 	require.False(t, key.IsZero())
@@ -63,7 +63,7 @@ func TestSealedSessionsAndRegistrySeal(t *testing.T) {
 
 	// Pending registry rejects Bind before Seal.
 	early := tbl.Bind(sess)
-	earlyView := view.Bind(sess)
+	earlyQ := sealedQ.Bind(sess)
 	require.Error(t, pendingReg.Seal(SessionKey{}))
 	require.NoError(t, pendingReg.Seal(key))
 	require.Error(t, pendingReg.Seal(key)) // second call fails even with same key
@@ -73,13 +73,12 @@ func TestSealedSessionsAndRegistrySeal(t *testing.T) {
 	require.ErrorIs(t, err, ErrForeignSession)
 	require.ErrorIs(t, early.CheckCopy(), ErrForeignSession)
 	require.ErrorIs(t, early.CheckWrite(&customRow{Tenant: "t-1"}), ErrForeignSession)
-	require.Equal(t, " AND (FALSE)", early.Scope().Where())
 	_, err = early.WithLogger(slog.Default()).Get(t.Context(), 1)
 	require.ErrorIs(t, err, ErrForeignSession)
-	_, err = earlyView.One(t.Context(), "SELECT 1")
+	_, err = earlyQ.All(t.Context(), NoArgs{})
 	require.ErrorIs(t, err, ErrForeignSession)
 	var emitted int
-	for row, iterErr := range early.Iter(t.Context(), nil, Listing{}) {
+	for row, iterErr := range early.Iter(t.Context()) {
 		require.Zero(t, row)
 		require.ErrorIs(t, iterErr, ErrForeignSession)
 		emitted++
@@ -151,7 +150,7 @@ func TestCapabilityPolicyAndTransactionMarker(t *testing.T) {
 	require.ErrorIs(t, r.CheckCopy(), ErrCapabilityDenied)
 	require.ErrorIs(t, r.CheckWrite(&customRow{}), ErrCapabilityDenied)
 	require.ErrorIs(t, r.Insert(t.Context(), &customRow{}), ErrCapabilityDenied)
-	require.ErrorIs(t, r.Exec(t.Context(), 1, "UPDATE public.items SET code = 'x'"), ErrCapabilityDenied)
+	require.ErrorIs(t, r.Save(t.Context(), customRow{}), ErrCapabilityDenied)
 
 	scopedSess := &fakeSession{tenant: "t-1"}
 	rs := tbl.Bind(scopedSess)
@@ -190,23 +189,29 @@ func TestObserverMetadataPrecedenceAndRedaction(t *testing.T) {
 		Log:      LogConfig{Logger: regLog, Level: LogAll, Values: ValuesAllowed},
 	})
 	tbl := Define(reg, TableSpec[customRow, int64]{Name: "public.items"})
-	secretStmt := tbl.Statement("secret_read", "SELECT "+tbl.Cols()+" FROM public.items WHERE code = $1", Secret())
+	type codeArg struct {
+		Code string `db:"code"`
+	}
+	secretStmt := DefineSQL[customRow, codeArg](reg, SQLSpec{
+		Name: "public.items.secret_read", SQL: "SELECT " + tbl.Cols() + " FROM public.items WHERE code = @code",
+		Scope: ScopeGlobal(), Observe: []StatementOption{Secret()},
+	})
 
 	sess := &observedFakeSession{
 		fakeSession: fakeSession{tenant: "t-9"},
 		obs:         obs,
 	}
-	_, err := tbl.Bind(sess).Select(t.Context(), secretStmt, "top-secret-token")
+	_, err := secretStmt.Bind(sess).All(t.Context(), codeArg{Code: "top-secret-token"})
 	require.NoError(t, err)
 	// Runner owns trace + log; registry must not duplicate them.
 	require.Len(t, runnerTracer.spans, 1)
 	require.Empty(t, regTracer.spans)
-	require.Equal(t, "public.items.secret_read", runnerTracer.spans[0].info.Key)
+	require.Equal(t, "public.items.secret_read.sql", runnerTracer.spans[0].info.Key)
 	require.Equal(t, "scope_writer", runnerTracer.spans[0].info.Role)
 	require.NotContains(t, runnerBuf.String(), "top-secret-token")
 	require.Contains(t, runnerBuf.String(), "[redacted]")
 	require.Empty(t, regBuf.String())
-	require.Contains(t, sess.lastTagged, "/* tabula:public.items.secret_read */")
+	require.Contains(t, sess.lastTagged, "/* tabula:public.items.secret_read.sql */")
 
 	// Inline SQL uses normalized fingerprint without argument values.
 	require.Equal(t, SQLFingerprint("SELECT id FROM items WHERE code = 'abc' AND n = 1"), SQLFingerprint("SELECT id FROM items WHERE code = 'xyz' AND n = 99"))
@@ -221,6 +226,15 @@ type observedFakeSession struct {
 }
 
 func (s *observedFakeSession) TabulaObserved() ObserveMask { return s.obs.Signals() }
+func (s *observedFakeSession) ExecAuthorized(ctx context.Context, call AuthorizedStatement) (int64, error) {
+	return s.Exec(ctx, call.shape.SQL, call.args...)
+}
+func (s *observedFakeSession) ScanAuthorized(ctx context.Context, call AuthorizedStatement, dest ...any) error {
+	return s.Scan(ctx, call.shape.SQL, call.args, dest...)
+}
+func (s *observedFakeSession) EachAuthorized(ctx context.Context, call AuthorizedStatement, dec func(func(...any) error) error) error {
+	return s.Each(ctx, call.shape.SQL, call.args, dec)
+}
 func (s *observedFakeSession) Each(ctx context.Context, q string, args []any, dec func(func(...any) error) error) error {
 	s.lastTagged = s.obs.TagSQL(ctx, q)
 	ctx, done := s.obs.Start(ctx, string(s.tenant), q, args)
@@ -229,7 +243,7 @@ func (s *observedFakeSession) Each(ctx context.Context, q string, args []any, de
 	return err
 }
 
-func TestSQLFilesAndAggregatesUnit(t *testing.T) {
+func TestSQLFilesUnit(t *testing.T) {
 	fsys := fstest.MapFS{
 		"sql/items.sql":      {Data: []byte("SELECT id FROM items\n")},
 		"sql/sub/report.sql": {Data: []byte("SELECT 1")},
@@ -242,41 +256,4 @@ func TestSQLFilesAndAggregatesUnit(t *testing.T) {
 	require.Panics(t, func() { _ = sf.Get("missing.sql") })
 	_, err := LoadSQLFiles(fsys, "nonexistent")
 	require.Error(t, err)
-
-	// GroupBy validation + statement recording.
-	reg := NewRegistry(RegistryConfig[customTenant]{})
-	_, err = TryDefine(reg, TableSpec[customRow, int64]{Name: "public.items", GroupBy: []string{"nope"}})
-	require.Error(t, err)
-	tbl := Define(reg, TableSpec[customRow, int64]{Name: "public.items", GroupBy: []string{"code"}})
-	require.Contains(t, tbl.Definition().Statements, "count_by_code")
-}
-
-func TestScalarAggregateDeclarations(t *testing.T) {
-	reg := NewRegistry(RegistryConfig[customTenant]{})
-	spec := TableSpec[customRow, int64]{Name: "items"}
-	for _, invalid := range []ScalarAggregates{{Max: []string{"unknown"}}, {Sum: []string{"id", "id"}}} {
-		spec.Aggregates = invalid
-		_, err := TryDefine(reg, spec)
-		require.Error(t, err)
-	}
-	spec.Aggregates = ScalarAggregates{Max: []string{"id"}, Min: []string{"id"}, Sum: []string{"version"}, Avg: []string{"version"}}
-	tbl := Define(reg, spec)
-	def := tbl.Definition()
-	require.Len(t, def.StatementQueries, 8)
-	require.Equal(t, "max:id", def.StatementQueries["max_id"])
-	require.Equal(t, "max:id", def.StatementQueries["unscoped_max_id"])
-	require.NotContains(t, def.Statements, "sum_code")
-	require.Contains(t, def.Statements["max_id"], "tenant_id = $1")
-	require.NotContains(t, def.Statements["unscoped_max_id"], "tenant_id")
-	require.Contains(t, def.Statements["unscoped_max_id"], "deleted_at IS NULL")
-	for _, unscoped := range []bool{false, true} {
-		sess := &fakeSession{unscoped: unscoped}
-		_, _, err := Max[int64](t.Context(), tbl.Bind(sess), "id", nil)
-		require.NoError(t, err)
-		key := "max_id"
-		if unscoped {
-			key = "unscoped_max_id"
-		}
-		require.Equal(t, def.Statements[key], sess.lastQuery)
-	}
 }

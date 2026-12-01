@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
 // Column is an escape-hatch column of a row type T (TableSpec.Columns): its name
@@ -30,7 +32,7 @@ func (c Column[T]) Once() Column[T] { c.once = true; return c }
 func (c Column[T]) Secret() Column[T] { c.secret = true; return c }
 
 // TableSpec declares one table of rows T keyed by K: the qualified
-// name, the default order of List, optional SoftDelete config, and the row
+// name, the default order of All/Iter, optional SoftDelete config, and the row
 // type's db tags, read once by Define.
 // Tag options: key, serial, scope, deleted, version, once, json, zero, array, secret.
 type TableSpec[T, K any] struct {
@@ -44,16 +46,11 @@ type TableSpec[T, K any] struct {
 	// ReadOnly restricts this table to read operations only: no INSERT/UPDATE/DELETE
 	// statements or write privileges are derived, and write methods return ErrReadOnly.
 	ReadOnly bool
-	// AllowDelete opts this table into physical DELETE statements (Delete / DeleteWhere)
+	// AllowDelete opts this table into physical DELETE statements (Delete)
 	// and derives the table-level DELETE privilege for sqlcheck. Cannot combine with ReadOnly.
 	AllowDelete bool
-	// GroupBy whitelists declared columns for CountBy aggregates and records
-	// per-column count_by_<col> statements in Definition for sqlcheck verification.
-	GroupBy []string
-	// Aggregates registers scalar function/column pairs for sqlcheck verification.
-	Aggregates ScalarAggregates
 	// WriteMode restricts derived SQL, privileges and bound operations. An explicit
-	// mode excludes ReadOnly and AllowDelete and rejects hand-written SQL on Rows.
+	// mode excludes ReadOnly and AllowDelete.
 	WriteMode WriteMode
 	// UpdateColumns limits WriteUpdateOnly to these columns, in descriptor order.
 	// Nil selects every updatable column. A version column must be included.
@@ -69,8 +66,6 @@ type Table[T, K, S any] struct {
 	readOnly, allowDelete   bool
 	mode                    WriteMode
 	updateColumns           map[string]bool
-	groupBy                 map[string]bool
-	groupByOrder            []string
 	keys                    []int
 	keyBinders              []func(*K) any
 	keyBuilder              func(*T) K
@@ -81,31 +76,24 @@ type Table[T, K, S any] struct {
 }
 
 type statements struct {
-	columns, get, lock, insert, update, count, list string
-	values, insertPrefix                            string
-	keyWhere, unscopedKeyWhere                      string
-	deleteStmt, unscopedDelete                      string
-	unscopedGet, unscopedLock                       string
-	insertColumns, setColumns, onceColumns          []int
-	metaByKey                                       map[string]stmtMeta
-	metaGet, metaLock                               stmtMeta
+	columns, get, lock, insert, insertRet, update, updateRet string
+	count, unscopedCount, countEst                           string
+	list, unscopedList, exists, unscopedExists               string
+	getMany, unscopedGetMany, lockMany, unscopedLockMany     string
+	values, insertPrefix                                     string
+	keyWhere, unscopedKeyWhere                               string
+	deleteStmt, unscopedDelete                               string
+	unscopedGet, unscopedLock                                string
+	insertColumns, setColumns, onceColumns                   []int
+	metaByKey                                                map[string]stmtMeta
+	metaGet, metaLock                                        stmtMeta
 }
-
-type role string
-
-const (
-	plain       role = ""
-	keyRole     role = "key"
-	scopeRole   role = "scope"
-	deletedRole role = "deleted"
-	versionRole role = "version"
-)
 
 type column[T any] struct {
 	name      string
 	fieldName string
 	prefix    string
-	role      role
+	role      planrt.ColumnRole
 	once      bool
 	secret    bool
 	goType    reflect.Type
@@ -117,7 +105,7 @@ type column[T any] struct {
 	wrap            func(any) any
 }
 
-// Definition is one defined table as Registry.Defined lists it.
+// Definition is one defined table or SQL declaration as Registry.Defined lists it.
 type Definition struct {
 	Name       string
 	Columns    []DefinedColumn
@@ -125,10 +113,9 @@ type Definition struct {
 	// Privileges lists grants required by the descriptor itself. A plan
 	// source declares an empty slice, with each plan's grants in StatementShapes.
 	Privileges []DefinedPrivilege
-	// StatementQueries records the owner of each composed-query variant and
-	// registered scalar aggregate (for example, sum_rank belongs to sum:rank).
+	// StatementQueries records the owner of each registered SQL or plan variant.
 	StatementQueries map[string]string `json:",omitempty"`
-	// StatementShapes holds verification metadata for each typed variant.
+	// StatementShapes holds verification metadata for each typed or StructSQL variant.
 	StatementShapes map[string]StatementShape `json:",omitempty"`
 }
 
@@ -149,7 +136,7 @@ func Define[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S] {
 	if err != nil {
 		panic(err)
 	}
-	d.record(spec)
+	d.record()
 	return d
 }
 
@@ -215,30 +202,6 @@ func compileTable[T, K, S any](r *Registry[S], spec TableSpec[T, K], plansOnly b
 	if plansOnly && t.relationScope.kind == 0 {
 		return nil, fail("declare ByScopeColumn, ByRLS or Global for the physical relation")
 	}
-	if len(spec.GroupBy) > 0 {
-		t.groupBy = make(map[string]bool, len(spec.GroupBy))
-		for _, col := range spec.GroupBy {
-			if _, ok := t.byName[col]; !ok {
-				return nil, fail("GroupBy column %s is not declared", col)
-			}
-			if t.groupBy[col] {
-				return nil, fail("GroupBy column %s declared twice", col)
-			}
-			t.groupBy[col] = true
-			t.groupByOrder = append(t.groupByOrder, col)
-		}
-	}
-	seenAggregates := make(map[string]bool)
-	for fn, col := range spec.Aggregates.columns {
-		if _, ok := t.byName[col]; !ok {
-			return nil, fail("%s column %s is not declared", fn, col)
-		}
-		key := fn + ":" + col
-		if seenAggregates[key] {
-			return nil, fail("%s column %s declared twice", fn, col)
-		}
-		seenAggregates[key] = true
-	}
 	if err := t.bindKeys(fail); err != nil {
 		return nil, err
 	}
@@ -257,7 +220,7 @@ func compileTable[T, K, S any](r *Registry[S], spec TableSpec[T, K], plansOnly b
 
 type parsedTag struct {
 	name    string
-	role    role
+	role    planrt.ColumnRole
 	options map[string]bool
 }
 
@@ -267,19 +230,25 @@ func parseColumnTag(tag string) (parsedTag, error) {
 	if name == "" {
 		return parsedTag{}, errors.New("db tag has no column name")
 	}
-	var roles []role
+	var roles []planrt.ColumnRole
 	options := map[string]bool{}
 	for _, option := range parts[1:] {
 		switch option {
-		case "key", "scope", "deleted", "version":
-			roles = append(roles, role(option))
+		case "key":
+			roles = append(roles, planrt.RoleKey)
+		case "scope":
+			roles = append(roles, planrt.RoleScope)
+		case "deleted":
+			roles = append(roles, planrt.RoleDeleted)
+		case "version":
+			roles = append(roles, planrt.RoleVersion)
 		case "serial", "once", "json", "zero", "array", "secret":
 		default:
 			return parsedTag{}, fmt.Errorf("column %s: option %s is unknown", name, option)
 		}
 		options[option] = true
 	}
-	r := plain
+	r := planrt.RolePlain
 	if len(roles) > 0 {
 		r = roles[0]
 	}
@@ -294,7 +263,7 @@ func parseColumnTag(tag string) (parsedTag, error) {
 		return parsedTag{}, fmt.Errorf("column %s: option array cannot combine with zero", name)
 	}
 	for _, option := range []string{"once", "json", "zero", "array", "secret"} {
-		if r != plain && options[option] {
+		if r != planrt.RolePlain && options[option] {
 			return parsedTag{}, fmt.Errorf("column %s: option %s cannot combine with %s", name, option, r)
 		}
 	}
@@ -310,13 +279,13 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 		return fail("%s", err.Error())
 	}
 	name, r, options := parsed.name, parsed.role, parsed.options
-	if options["serial"] && (r != keyRole || !integer(f.Type)) {
+	if options["serial"] && (r != planrt.RoleKey || !integer(f.Type)) {
 		return fail("serial requires an integer key column")
 	}
 	if err := t.role(name, r, f.Type, fail); err != nil {
 		return err
 	}
-	if t.reg.scopeType != nil && f.Type == t.reg.scopeType && r != scopeRole {
+	if t.reg.scopeType != nil && f.Type == t.reg.scopeType && r != planrt.RoleScope {
 		return fail("column %s: %s maps only the scope column", name, t.reg.scopeType)
 	}
 	wrap, isRaw, err := t.reg.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
@@ -333,22 +302,22 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 	}, fail)
 }
 
-func (t *Table[T, K, S]) role(name string, r role, ft reflect.Type, fail func(string, ...any) error) error {
+func (t *Table[T, K, S]) role(name string, r planrt.ColumnRole, ft reflect.Type, fail func(string, ...any) error) error {
 	var slot *int
 	switch r {
-	case plain:
+	case planrt.RolePlain:
 		return nil
-	case keyRole:
+	case planrt.RoleKey:
 		t.keys = append(t.keys, len(t.cols))
 		return nil
-	case scopeRole:
+	case planrt.RoleScope:
 		if ft != t.reg.scopeType {
 			return fail("scope column %s must be %s", name, t.reg.scopeType)
 		}
 		slot = &t.scope
-	case deletedRole:
+	case planrt.RoleDeleted:
 		slot = &t.deleted
-	case versionRole:
+	case planrt.RoleVersion:
 		if !integer(ft) {
 			return fail("version column %s must be an integer", name)
 		}
@@ -368,6 +337,20 @@ func integer(ft reflect.Type) bool {
 		return true
 	}
 	return false
+}
+
+func (t *Table[T, K, S]) liveWhereClause(scoped bool) string {
+	var parts []string
+	if scoped && t.scope >= 0 {
+		parts = append(parts, t.cols[t.scope].name+" = $1")
+	}
+	if t.deleted >= 0 {
+		parts = append(parts, t.del.aliveSQL)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(parts, " AND ")
 }
 
 func (t *Table[T, K, S]) derive() {
@@ -415,6 +398,33 @@ func (t *Table[T, K, S]) derive() {
 	t.stmt.unscopedGet = "SELECT " + t.stmt.columns + " FROM " + t.name + byKey + alive
 	t.stmt.unscopedLock = t.stmt.unscopedGet + " FOR UPDATE"
 
+	order := ""
+	if t.order != "" {
+		order = " ORDER BY " + t.order
+	}
+	scopedWhere := t.liveWhereClause(true)
+	unscopedWhere := t.liveWhereClause(false)
+	t.stmt.list = "SELECT " + t.stmt.columns + " FROM " + t.name + scopedWhere + order
+	t.stmt.unscopedList = "SELECT " + t.stmt.columns + " FROM " + t.name + unscopedWhere + order
+	t.stmt.count = "SELECT count(*) FROM " + t.name + scopedWhere
+	t.stmt.unscopedCount = "SELECT count(*) FROM " + t.name + unscopedWhere
+	t.stmt.countEst = "SELECT greatest(reltuples::bigint, 0) FROM pg_class WHERE oid = $1::regclass"
+	t.stmt.exists = "SELECT EXISTS (SELECT 1 FROM " + t.name + scopedWhere + ")"
+	t.stmt.unscopedExists = "SELECT EXISTS (SELECT 1 FROM " + t.name + unscopedWhere + ")"
+
+	if len(t.keys) == 1 {
+		keyCol := names[t.keys[0]]
+		manyUnscoped := " WHERE " + keyCol + " = ANY($1)" + alive
+		manyScoped := manyUnscoped
+		if t.scope >= 0 {
+			manyScoped = " WHERE " + keyCol + " = ANY($1) AND " + names[t.scope] + " = $2" + alive
+		}
+		t.stmt.getMany = "SELECT " + t.stmt.columns + " FROM " + t.name + manyScoped + order
+		t.stmt.unscopedGetMany = "SELECT " + t.stmt.columns + " FROM " + t.name + manyUnscoped + order
+		t.stmt.lockMany = "SELECT " + t.stmt.columns + " FROM " + t.name + manyScoped + " ORDER BY " + keyCol + " ASC FOR UPDATE"
+		t.stmt.unscopedLockMany = "SELECT " + t.stmt.columns + " FROM " + t.name + manyUnscoped + " ORDER BY " + keyCol + " ASC FOR UPDATE"
+	}
+
 	sets := make([]string, 0, len(t.stmt.setColumns))
 	cas := ""
 	for _, i := range t.stmt.setColumns {
@@ -426,21 +436,25 @@ func (t *Table[T, K, S]) derive() {
 		next++
 	}
 	t.stmt.update = "UPDATE " + t.name + " SET " + strings.Join(sets, ", ") + where + cas
+	t.stmt.updateRet = t.stmt.update + " RETURNING " + t.stmt.columns
 	t.stmt.deleteStmt = "DELETE FROM " + t.name + where
 	t.stmt.unscopedDelete = "DELETE FROM " + t.name + byKey + alive
-	t.stmt.count = "SELECT count(*) FROM " + t.name + " WHERE true"
-	t.stmt.list = "SELECT " + t.stmt.columns + " FROM " + t.name + " WHERE true"
 	t.stmt.metaGet = stmtMeta{key: t.name + ".get"}
 	t.stmt.metaLock = stmtMeta{key: t.name + ".lock"}
 	t.stmt.metaByKey = map[string]stmtMeta{
-		"get":    t.stmt.metaGet,
-		"lock":   t.stmt.metaLock,
-		"insert": {key: t.name + ".insert"},
-		"update": {key: t.name + ".update"},
-		"delete": {key: t.name + ".delete"},
-		"count":  {key: t.name + ".count"},
-		"list":   {key: t.name + ".list"},
-		"exists": {key: t.name + ".exists"},
+		"get":              t.stmt.metaGet,
+		"lock":             t.stmt.metaLock,
+		"get_many":         {key: t.name + ".get_many"},
+		"lock_many":        {key: t.name + ".lock_many"},
+		"insert":           {key: t.name + ".insert"},
+		"insert_returning": {key: t.name + ".insert_returning"},
+		"update":           {key: t.name + ".update"},
+		"update_returning": {key: t.name + ".update_returning"},
+		"delete":           {key: t.name + ".delete"},
+		"count":            {key: t.name + ".count"},
+		"count_estimate":   {key: t.name + ".count_estimate"},
+		"list":             {key: t.name + ".list"},
+		"exists":           {key: t.name + ".exists"},
 	}
 }
 
@@ -464,13 +478,15 @@ func (t *Table[T, K, S]) deriveInsert() {
 	if t.serial && t.mode.allows(selectOp) {
 		t.stmt.insert += " RETURNING " + t.cols[t.keys[0]].name
 	}
+	if t.mode.allows(selectOp) {
+		t.stmt.insertRet = t.stmt.values + " RETURNING " + t.stmt.columns
+	}
 }
 
-// Cols is the select list, for hand-written statements scanned with Rows.Select.
+// Cols is the comma-separated column list in struct field order.
 func (t *Table[T, K, S]) Cols() string { return t.stmt.columns }
 
-// Insert is the INSERT base without RETURNING, for hand-written variants.
-// WriteUpdateOnly has no INSERT base and returns an empty string.
+// Insert is the INSERT base without RETURNING. WriteUpdateOnly returns an empty string.
 func (t *Table[T, K, S]) Insert() string { return t.stmt.values }
 
 // InsertColumns returns the columns bound from each input row for INSERT and COPY, in bind order.
@@ -482,11 +498,11 @@ func (t *Table[T, K, S]) InsertColumns() []string {
 	return out
 }
 
-// Bind binds the table's fixed and legacy operations to a session.
+// Bind binds the table's fixed CRUD and lifecycle operations to a session.
 // A table registered with DefinePlanSource returns ErrOperationDenied from
 // these operations. Bind its typed plans directly to the session.
 func (t *Table[T, K, S]) Bind(s Session[S]) *Rows[T, K, S] {
-	r := &Rows[T, K, S]{t: t, readBinding: bindReader(&t.descriptor, s)}
+	r := &Rows[T, K, S]{t: t, sessionBinding: bindSession(t.reg, s, false, t.entry != nil)}
 	if t.plansOnly && r.bindErr == nil {
 		r.bindErr = ErrOperationDenied
 	}

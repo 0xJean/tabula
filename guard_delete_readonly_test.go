@@ -101,14 +101,7 @@ func TestReadOnlyAndPhysicalDelete(t *testing.T) {
 	require.ErrorIs(t, roRows.InsertMany(t.Context(), []customRow{row}), ErrReadOnly)
 	require.ErrorIs(t, roRows.Save(t.Context(), row), ErrReadOnly)
 	require.ErrorIs(t, roRows.SaveReturning(t.Context(), &row), ErrReadOnly)
-	require.ErrorIs(t, roRows.Set(t.Context(), row, "code"), ErrReadOnly)
-	_, err = roRows.UpdateWhere(t.Context(), row, "true")
-	require.ErrorIs(t, err, ErrReadOnly)
-	_, err = roRows.SetWhere(t.Context(), row, []string{"code"}, "true")
-	require.ErrorIs(t, err, ErrReadOnly)
 	require.ErrorIs(t, roRows.Delete(t.Context(), 1), ErrReadOnly)
-	_, err = roRows.DeleteWhere(t.Context(), "id = ?", 1)
-	require.ErrorIs(t, err, ErrReadOnly)
 
 	// AllowDelete derives delete statements & DELETE privilege.
 	del := Define(reg, TableSpec[customRow, int64]{
@@ -132,14 +125,7 @@ func TestReadOnlyAndPhysicalDelete(t *testing.T) {
 	sess.execRows = 0
 	require.ErrorIs(t, delRows.Delete(t.Context(), 42), ErrConflict)
 
-	sess.execRows = 3
-	n, err := delRows.DeleteWhere(t.Context(), "code = ?", "expired")
-	require.NoError(t, err)
-	require.Equal(t, int64(3), n)
-	require.Equal(t, "DELETE FROM public.ephemeral_items WHERE true AND (tenant_id = $1) AND (deleted_at IS NULL) AND (code = $2)", sess.lastQuery)
-
-	// Guard against accidental full-table delete or table without AllowDelete.
-	require.Panics(t, func() { _, _ = delRows.DeleteWhere(t.Context(), "   ") })
+	// Guard against table without AllowDelete.
 	noDel := Define(reg, TableSpec[customRow, int64]{Name: "public.no_delete_items"})
 	require.Panics(t, func() { _ = noDel.Bind(sess).Delete(t.Context(), 1) })
 }

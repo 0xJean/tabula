@@ -64,37 +64,29 @@ func ExampleDefineView() {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	view := tabula.DefineView(reg, tabula.ViewSpec[summary]{Name: "public.job_summary"})
 
-	fmt.Println(view.SelectAs(map[string]string{"j_": "j", "g_": "g"}))
+	fmt.Println(view.Cols())
 	// Output:
-	// j.id AS j_id, j.code AS j_code, g.name AS g_name
+	// j_id, j_code, g_name
 }
 
-func ExampleFilter() {
-	f := tabula.NewFilter("tenant-1")
-	f.AndIf(true, "status = ?", "active")
-	f.In("category", "small", "large")
-	f.And("meta ?? ?", "verified")
+func ExampleDefineSQL() {
+	type row struct {
+		ID   int64  `db:"id"`
+		Code string `db:"code"`
+	}
+	type args struct {
+		Code string `db:"code"`
+	}
 
-	fmt.Println(f.Where())
-	fmt.Println(f.Args())
-	// Output:
-	//  AND (status = $2) AND (category IN ($3, $4)) AND (meta ? $5)
-	// [tenant-1 active small large verified]
-}
-
-func ExampleMustOrderSpec() {
-	spec := tabula.MustOrderSpec(tabula.OrderSpec{
-		Columns:          map[string]string{"createdAt": "created_at", "code": "code"},
-		DefaultColumn:    "created_at",
-		DefaultDirection: "DESC",
-		TieBreaker:       "id ASC",
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	q := tabula.DefineSQL[row, args](reg, tabula.SQLSpec{
+		Name: "items_by_code",
+		SQL:  "SELECT id, code FROM public.items WHERE code = @code ORDER BY id",
 	})
 
-	fmt.Println(spec.Resolve("code", "asc"))
-	fmt.Println(spec.Resolve("id; DROP TABLE users--", "ASC; --"))
+	fmt.Println(q.SQL())
 	// Output:
-	// code ASC, id ASC
-	// created_at DESC, id ASC
+	// SELECT id, code FROM public.items WHERE code = $1 ORDER BY id
 }
 
 func ExampleRetry() {

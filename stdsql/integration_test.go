@@ -153,7 +153,7 @@ func TestRunnerScopeSavepointAndRetry(t *testing.T) {
 		})
 		require.ErrorContains(t, spErr, "abort inner")
 
-		all, err := r.Find(ctx, nil, tabula.Listing{})
+		all, err := r.All(ctx)
 		require.NoError(t, err)
 		require.Len(t, all, 1)
 		require.Equal(t, "kept", all[0].Body)
@@ -175,7 +175,7 @@ func TestRunnerScopeSavepointAndRetry(t *testing.T) {
 	require.NoError(t, runner.WithinRetryWith(ctx, "t-1", tabula.RetryConfig{MaxAttempts: 3}, stdsql.RunOptions[tenant]{
 		TxOptions: &sql.TxOptions{Isolation: sql.LevelSerializable},
 	}, func(ctx context.Context, s *stdsql.Session[tenant]) error {
-		rows, err := notes.Bind(s).Find(ctx, nil, tabula.Listing{})
+		rows, err := notes.Bind(s).All(ctx)
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
 		return nil

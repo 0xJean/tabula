@@ -10,6 +10,127 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
+// CountMode controls how a paginated list obtains the total row count.
+type CountMode int
+
+const (
+	// CountExact runs SELECT count(*) with the active filters (default).
+	CountExact CountMode = iota
+	// CountNone skips the count query and returns -1 for total.
+	CountNone
+)
+
+// KeysetPage is one cursor-paginated slice plus whether another page exists.
+// When HasMore is true, Next carries the cursor values extracted from the last
+// returned item in tuple order for the subsequent After call.
+type KeysetPage[T any] struct {
+	Items   []T
+	HasMore bool
+	Next    []any
+}
+
+// SortDirection selects the order of a list query. SortDefault uses the
+// primary term's fixed direction when set, then the QueryOrderSpec's default.
+type SortDirection uint8
+
+const (
+	SortDefault SortDirection = iota
+	SortAsc
+	SortDesc
+)
+
+func (d SortDirection) sql() (string, error) {
+	switch d {
+	case SortAsc:
+		return "ASC", nil
+	case SortDesc:
+		return "DESC", nil
+	default:
+		return "", fmt.Errorf("invalid sort direction %d", d)
+	}
+}
+
+type scopeMode uint8
+
+const (
+	scopeUnset scopeMode = iota
+	scopeColumns
+	scopeByRLS
+	scopeGlobal
+	scopeParam
+)
+
+// QueryScope declares how a named-parameter SQL query applies row scope on a
+// scoped Registry. On a scoped Registry (S != struct{}), leaving Scope unset
+// fails closed at registration time.
+type QueryScope struct {
+	mode  scopeMode
+	cols  []string
+	param string
+}
+
+// ScopeColumns injects outer WHERE predicates (<col> = $n) using the bound
+// session's scope value on scoped sessions, omitting them on validated
+// unscoped sessions in DefineSQLList. All listed columns share one parameter
+// slot. Applies to driving and inner-joined tables; outer-joined tables must
+// correlate in ON, use a composite foreign key or rely on PostgreSQL RLS.
+func ScopeColumns(cols ...string) QueryScope {
+	return QueryScope{mode: scopeColumns, cols: slices.Clone(cols)}
+}
+
+// ScopeByRLS declares that row scope is enforced by PostgreSQL RLS policies
+// (or CTE/base predicates) rather than an outer scope column predicate.
+func ScopeByRLS() QueryScope { return QueryScope{mode: scopeByRLS} }
+
+// ScopeGlobal declares a query over global lookup tables that have no row scope.
+func ScopeGlobal() QueryScope { return QueryScope{mode: scopeGlobal} }
+
+// ScopeParam binds the current session's scope S automatically to the named
+// parameter @<name> in DefineSQL, DefineSQLExec, DefineSQLReturning or
+// DefineSQLList. The parameter must appear in the SQL and must not also be
+// declared on Args. Unscoped sessions fail closed at execution time.
+func ScopeParam(name string) QueryScope {
+	return QueryScope{mode: scopeParam, param: name}
+}
+
+// QuerySortTerm pairs a parameter-free SQL ordering expression with its matching Row column.
+type QuerySortTerm struct {
+	Expr      string
+	Column    string
+	Direction SortDirection
+}
+
+// QuerySort declares one whitelisted caller sort key on QueryOrderSpec.
+// Expr is a static SQL expression and cannot contain parameter placeholders.
+type QuerySort struct {
+	Key       string
+	Expr      string
+	Column    string
+	Direction SortDirection
+}
+
+// QueryOrderSpec declares the whitelisted sort choices and optional tie-breaker
+// terms of a list query.
+type QueryOrderSpec struct {
+	Default          string
+	DefaultDirection SortDirection
+	Sorts            []QuerySort
+	TieBreaker       []QuerySortTerm
+}
+
+type compiledSortTerm struct {
+	expr         string
+	colName      string
+	colIdx       int // -1 when Column omitted (offset-only)
+	dir          SortDirection
+	allowedTypes []string
+}
+
+type compiledSort struct {
+	key   string
+	terms []compiledSortTerm // primary + deduplicated tie-breakers
+}
+
 // SQLFilter declares one named, optional WHERE fragment of a SQLList.
 // Parameters use @name placeholders bound from Args.
 // When optionally names the Args field (by db tag name or exported Go field name)
@@ -112,7 +233,7 @@ func TryDefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) (*SQLL
 	if err != nil {
 		return nil, err
 	}
-	scope, err := resolveSQLScope(r, spec.Scope, fail)
+	scope, err := resolveSQLScope(r, spec.Scope, true, fail)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +419,21 @@ func compileSQLListOrder[Row, S any](
 	keyset bool,
 	fail func(string, ...any) error,
 ) (string, SortDirection, []compiledSort, map[string]int, error) {
-	return compileQueryOrderSpec(order, keyset, true, fail, func(rawExpr, rawCol string, dir SortDirection) (compiledSortTerm, error) {
+	defaultDir := order.DefaultDirection
+	if defaultDir == SortDefault {
+		defaultDir = SortDesc
+	}
+	if _, err := defaultDir.sql(); err != nil {
+		return "", SortDefault, nil, nil, fail("Order.DefaultDirection: %w", err)
+	}
+	if len(order.Sorts) == 0 {
+		return "", SortDefault, nil, nil, fail("Order.Sorts requires at least one sort option")
+	}
+	if keyset && len(order.TieBreaker) == 0 {
+		return "", SortDefault, nil, nil, fail("Keyset pagination requires Order.TieBreaker")
+	}
+
+	compileTerm := func(rawExpr, rawCol string, dir SortDirection) (compiledSortTerm, error) {
 		expr := strings.TrimSpace(rawExpr)
 		if expr == "" {
 			return compiledSortTerm{}, errors.New("sort Expr is required")
@@ -329,7 +464,6 @@ func compileSQLListOrder[Row, S any](
 			colIdx = idx
 			col := rowDesc.cols[idx]
 			if keyset && !col.needsColumnType {
-				var err error
 				colTypes, err = r.allowedTypes(col.goType, false, false, sqlTypeInput)
 				if err != nil {
 					return compiledSortTerm{}, fmt.Errorf("keyset sort Column %q: %w", colName, err)
@@ -347,5 +481,66 @@ func compileSQLListOrder[Row, S any](
 			dir:          dir,
 			allowedTypes: colTypes,
 		}, nil
-	})
+	}
+
+	tieTerms := make([]compiledSortTerm, 0, len(order.TieBreaker))
+	for i, tb := range order.TieBreaker {
+		term, err := compileTerm(tb.Expr, tb.Column, tb.Direction)
+		if err != nil {
+			return "", SortDefault, nil, nil, fail("Order.TieBreaker[%d]: %w", i, err)
+		}
+		tieTerms = append(tieTerms, term)
+	}
+
+	sorts := make([]compiledSort, 0, len(order.Sorts))
+	sortIndex := make(map[string]int, len(order.Sorts))
+	for _, s := range order.Sorts {
+		sKey := strings.TrimSpace(s.Key)
+		if sKey == "" || strings.ContainsAny(sKey, " .\t\r\n") {
+			return "", SortDefault, nil, nil, fail("invalid Order.Sorts Key %q", s.Key)
+		}
+		if _, dup := sortIndex[sKey]; dup {
+			return "", SortDefault, nil, nil, fail("duplicate sort key %q", sKey)
+		}
+		primary, err := compileTerm(s.Expr, s.Column, s.Direction)
+		if err != nil {
+			return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: %w", sKey, err)
+		}
+		terms := []compiledSortTerm{primary}
+		for _, tb := range tieTerms {
+			if (primary.colName != "" && primary.colName == tb.colName) || strings.EqualFold(primary.expr, tb.expr) {
+				continue
+			}
+			terms = append(terms, tb)
+		}
+		if keyset {
+			var fixed SortDirection
+			for _, term := range terms {
+				if term.dir != SortDefault {
+					if fixed == SortDefault {
+						fixed = term.dir
+					} else if fixed != term.dir {
+						return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: mixed keyset directions are not supported", sKey)
+					}
+				}
+			}
+			if fixed != SortDefault {
+				for _, term := range terms {
+					if term.dir == SortDefault {
+						return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: keyset tie-breaker direction must match primary (leave Direction as SortDefault to follow caller)", sKey)
+					}
+				}
+			}
+		}
+		sortIndex[sKey] = len(sorts)
+		sorts = append(sorts, compiledSort{key: sKey, terms: terms})
+	}
+	defSort := strings.TrimSpace(order.Default)
+	if defSort == "" {
+		return "", SortDefault, nil, nil, fail("Order.Default is required")
+	}
+	if _, ok := sortIndex[defSort]; !ok {
+		return "", SortDefault, nil, nil, fail("Order.Default %q is not declared in Order.Sorts", defSort)
+	}
+	return defSort, defaultDir, sorts, sortIndex, nil
 }

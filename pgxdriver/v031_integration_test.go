@@ -194,7 +194,7 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		BeforeCommit: func(bCtx context.Context, bs *pgxdriver.Session[scope]) error {
 			_, closedErr := retained.Exec(bCtx, "SELECT 1")
 			require.ErrorIs(t, closedErr, tabula.ErrSessionClosed)
-			_, cnt, err := tbl.Bind(bs).List(bCtx, nil, tabula.Listing{})
+			cnt, err := tbl.Bind(bs).Count(bCtx)
 			require.NoError(t, err)
 			require.Equal(t, int64(2), cnt)
 			return nil
@@ -237,7 +237,7 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 			retainedChildSP = child
 			row := item{Tenant: "t1", Label: "sp-child", SecretToken: "hidden-secret"}
 			require.NoError(t, tbl.Bind(child).Insert(spCtx, &row))
-			for got, err := range tbl.Bind(child).Iter(spCtx, nil, tabula.Listing{}) {
+			for got, err := range tbl.Bind(child).Iter(spCtx) {
 				require.NoError(t, err)
 				requireSessionBusy(t, func() error {
 					_, err := tbl.Bind(child).Get(spCtx, got.ID)
@@ -312,7 +312,7 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		checkVars(all, "", "unscoped")
 		checkVars(s2, "t2", "scoped")
 
-		for got, err := range tbl.Bind(s1).Iter(txCtx, nil, tabula.Listing{}) {
+		for got, err := range tbl.Bind(s1).Iter(txCtx) {
 			require.NoError(t, err)
 			requireSessionBusy(t, func() error {
 				_, err := tbl.Bind(sh.Unscoped()).Get(txCtx, got.ID)
@@ -346,9 +346,9 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rawRunner.WithinRaw(reqCtx, "t1", func(txCtx context.Context, rs *pgxdriver.RawSession[scope]) error {
 		require.NotNil(t, rs.Tx())
-		_, c1, err := tbl.Bind(rs).List(txCtx, nil, tabula.Listing{})
+		c1, err := tbl.Bind(rs).Count(txCtx)
 		require.NoError(t, err)
-		_, c2, err := tbl.Bind(rs.Session()).List(txCtx, nil, tabula.Listing{})
+		c2, err := tbl.Bind(rs.Session()).Count(txCtx)
 		require.NoError(t, err)
 		require.Equal(t, c1, c2)
 		return nil
@@ -364,7 +364,7 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = keyedDirect.Close() })
 	require.Equal(t, int32(3), keyedDirect.Stat().MaxConns())
-	_, c, err := tbl.Bind(keyedDirect.Session("t1")).List(ctx, nil, tabula.Listing{})
+	c, err := tbl.Bind(keyedDirect.Session("t1")).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), c)
 	var roOn bool
@@ -375,7 +375,7 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	unkeyedDirect, err := pgxdriver.Direct(ctx, dsn, pgxdriver.ScopePolicy[scope]{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = unkeyedDirect.Close() })
-	_, _, err = tbl.Bind(unkeyedDirect.Session("t1")).List(ctx, nil, tabula.Listing{})
+	_, err = tbl.Bind(unkeyedDirect.Session("t1")).Count(ctx)
 	require.ErrorIs(t, err, tabula.ErrForeignSession)
 
 	// 6. A7 WithinRetry retries and invalidates prior handle.

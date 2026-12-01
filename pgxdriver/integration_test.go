@@ -150,7 +150,7 @@ func TestPgxRunnerAndTabulaIntegration(t *testing.T) {
 		})
 		require.ErrorContains(t, spErr, "abort savepoint")
 
-		for item, err := range r.Iter(ctx, nil, tabula.Listing{}) {
+		for item, err := range r.Iter(ctx) {
 			require.NoError(t, err)
 			_, err = r.Get(ctx, item.ID)
 			require.ErrorIs(t, err, tabula.ErrSessionBusy)
@@ -174,7 +174,7 @@ func TestPgxRunnerAndTabulaIntegration(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int64(2), copied)
 
-		all, err := r.Find(ctx, nil, tabula.Listing{})
+		all, err := r.All(ctx)
 		require.NoError(t, err)
 		require.Len(t, all, 3)
 		require.Equal(t, []string{"core", "draft"}, all[1].Tags)

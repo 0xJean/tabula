@@ -105,25 +105,18 @@ func (g StatementGuard) checkWriteCTE(shape *planrt.CompiledShape) error {
 	}
 	var pendingBuf [8]tokenSpan
 	pending := append(pendingBuf[:0], tokenSpan{start: head, end: len(tokens)})
-	for len(pending) > 0 {
-		i := len(pending) - 1
-		body := pending[i]
-		pending = pending[:i]
-		bodyHead := statementHeadIndex(tokens, body.start, body.end)
-		var cmdStart, cmdEnd int
-		cmdStart, cmdEnd, pending = outerCommandSpan(tokens, bodyHead, body.end, pending)
-		cmd := tokens[cmdStart:cmdEnd]
+	return walkCTEBodies(tokens, pending, func(cmd []pgstmt.Token) error {
 		if len(cmd) == 0 {
 			return statementDenial("unsupported common table expression")
 		}
 		if readCommand(cmd[0].Text) && !hasClause(cmd, "into") {
-			continue
+			return nil
 		}
 		if !writeCommand(cmd[0].Text) || !g.write[cmd[0].Text] {
 			return statementDenial("registered write CTE uses a disallowed command")
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func signedWriteRoutines(shape *planrt.CompiledShape) bool {

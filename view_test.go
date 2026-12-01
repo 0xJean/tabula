@@ -1,7 +1,6 @@
 package tabula
 
 import (
-	"context"
 	"reflect"
 	"testing"
 
@@ -16,7 +15,7 @@ type projectionRow struct {
 	Extra string   `db:"-"`
 }
 
-func TestViewDefineColsAndSelect(t *testing.T) {
+func TestViewDefineColsAndValidation(t *testing.T) {
 	reg := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
 		ArrayColumn: func(ft reflect.Type) (func(any) any, error) {
@@ -25,11 +24,6 @@ func TestViewDefineColsAndSelect(t *testing.T) {
 	})
 	v := DefineView(reg, ViewSpec[projectionRow]{Name: "public.join_view"})
 	require.Equal(t, "id, code, note, tags", v.Cols())
-	require.Equal(t, "c.id, c.code, c.note, c.tags", v.ColsAs("c"))
-	require.Equal(t, "id, code, note, tags", v.ColsAs(""))
-
-	stmt := v.Statement("by_code", "SELECT "+v.ColsAs("c")+" FROM public.join_view c WHERE c.code = $1")
-	require.Equal(t, stmt, v.Definition().Statements["by_code"])
 	require.Len(t, reg.DefinedViews(), 1)
 	require.Empty(t, reg.Defined(), "views stay separate from table Defined()")
 
@@ -41,40 +35,9 @@ func TestViewDefineColsAndSelect(t *testing.T) {
 	}
 	_, err = TryDefineView(reg, ViewSpec[badRole]{Name: "v"})
 	require.EqualError(t, err, "tabula.DefineView v: column id: option key is not supported on a View")
-
-	// Verify Bind + One/Select/Scan dispatch SQL cleanly.
-	var scannedQuery string
-	rec := &recordingSession{
-		onScan: func(query string, _ []any, dest ...any) error {
-			scannedQuery = query
-			*dest[0].(*int64) = 9
-			*dest[1].(*string) = "ITEM-1"
-			require.NoError(t, dest[2].(*ZeroValue[string]).Scan(nil))
-			*dest[3].(*[]string) = []string{"r1"}
-			return nil
-		},
-		onEach: func(query string, _ []any, scan func(...any) error) error {
-			scannedQuery = query
-			return scan(func(dest ...any) error {
-				*dest[0].(*int64) = 7
-				*dest[1].(*string) = "ITEM-2"
-				require.NoError(t, dest[2].(*ZeroValue[string]).Scan("primary"))
-				*dest[3].(*[]string) = []string{"https://example.invalid"}
-				return nil
-			})
-		},
-	}
-	one, err := v.Bind(rec).One(t.Context(), stmt, "ITEM-1")
-	require.NoError(t, err)
-	require.Equal(t, stmt, scannedQuery)
-	require.Equal(t, &projectionRow{ID: 9, Code: "ITEM-1", Note: "", Tags: []string{"r1"}}, one)
-
-	list, err := v.Bind(rec).Select(t.Context(), stmt, "ITEM-2")
-	require.NoError(t, err)
-	require.Equal(t, []projectionRow{{ID: 7, Code: "ITEM-2", Note: "primary", Tags: []string{"https://example.invalid"}}}, list)
 }
 
-func TestLockByGetManyAndLockMany(t *testing.T) {
+func TestLockGetManyAndLockMany(t *testing.T) {
 	var wrappedSlices []any
 	reg := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
@@ -112,42 +75,26 @@ func TestLockByGetManyAndLockMany(t *testing.T) {
 	require.Nil(t, got)
 	require.Empty(t, sess.lastQuery)
 
-	// LockBy applies scope + LIMIT 1 FOR UPDATE and remembers once columns.
-	locked, err := rows.LockBy(t.Context(), "code = ?", "beta")
+	// Lock applies scope + FOR UPDATE and remembers once columns.
+	locked, err := rows.Lock(t.Context(), 10)
 	require.NoError(t, err)
 	require.Equal(t, int64(10), locked.ID)
-	require.Contains(t, sess.lastQuery, "AND (tenant_id = $1) AND (deleted_at IS NULL) AND (code = $2) ORDER BY id DESC LIMIT 1 FOR UPDATE")
+	require.Contains(t, sess.lastQuery, "WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL FOR UPDATE")
 	locked.CreatedBy = "tampered"
 	require.ErrorIs(t, rows.Save(t.Context(), *locked), ErrOnce)
 
-	// GetMany uses table order + ANY($n) through ArrayArg.
+	// GetMany uses table order + ANY($1) through ArrayArg.
 	got, err = rows.GetMany(t.Context(), []int64{20, 10})
 	require.NoError(t, err)
 	require.Len(t, got, 2)
-	require.Contains(t, sess.lastQuery, "AND (id = ANY($2)) ORDER BY id DESC")
+	require.Contains(t, sess.lastQuery, "WHERE id = ANY($1) AND tenant_id = $2 AND deleted_at IS NULL ORDER BY id DESC")
 	require.Equal(t, []int64{20, 10}, wrappedSlices[0])
 
 	// LockMany forces deterministic ORDER BY key ASC FOR UPDATE and remembers once columns.
 	lockedBatch, err := rows.LockMany(t.Context(), []int64{20, 10})
 	require.NoError(t, err)
 	require.Len(t, lockedBatch, 2)
-	require.Contains(t, sess.lastQuery, "AND (id = ANY($2)) ORDER BY id ASC FOR UPDATE")
+	require.Contains(t, sess.lastQuery, "WHERE id = ANY($1) AND tenant_id = $2 AND deleted_at IS NULL ORDER BY id ASC FOR UPDATE")
 	lockedBatch[1].CreatedBy = "tampered"
 	require.ErrorIs(t, rows.Save(t.Context(), lockedBatch[1]), ErrOnce)
-}
-
-type recordingSession struct {
-	fakeSession
-	onScan func(query string, args []any, dest ...any) error
-	onEach func(query string, args []any, fn func(...any) error) error
-}
-
-func (r *recordingSession) Scan(_ context.Context, query string, args []any, dest ...any) error {
-	return r.onScan(query, args, dest...)
-}
-
-func (r *recordingSession) Each(_ context.Context, query string, args []any, visit func(func(...any) error) error) error {
-	return r.onEach(query, args, func(fn ...any) error {
-		return visit(fn[0].(func(...any) error))
-	})
 }

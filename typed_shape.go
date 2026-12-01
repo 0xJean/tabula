@@ -126,7 +126,8 @@ func appendKeyRequirements(dst []KeyRequirement, values ...KeyRequirement) []Key
 	return dst
 }
 
-func cloneShape(s StatementShape) StatementShape {
+// Clone returns a deep copy of s.
+func (s StatementShape) Clone() StatementShape {
 	s.Inputs = slices.Clone(s.Inputs)
 	for i := range s.Inputs {
 		s.Inputs[i].AllowedTypes = slices.Clone(s.Inputs[i].AllowedTypes)
@@ -157,6 +158,8 @@ func cloneShape(s StatementShape) StatementShape {
 	cloneWriteRequirements(&s)
 	return s
 }
+
+func cloneShape(s StatementShape) StatementShape { return s.Clone() }
 
 func cloneShapeMap(m map[string]StatementShape) map[string]StatementShape {
 	out := maps.Clone(m)

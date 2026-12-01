@@ -2,6 +2,8 @@ package tabula
 
 import (
 	"context"
+
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
 // OperationSession provides a savepoint-scoped operation within an existing
@@ -81,7 +83,6 @@ const (
 	updateOp
 	insertReturningOp
 	deleteOp
-	rawOp
 )
 
 func (mode WriteMode) allows(op tableOperation) bool {
@@ -110,13 +111,8 @@ func (spec TableSpec[T, K]) validateWriteMode(fail func(string, ...any) error) e
 	default:
 		return fail("unknown WriteMode %d", spec.WriteMode)
 	}
-	if spec.WriteMode == WriteInsertOnly {
-		if spec.Order != "" || len(spec.GroupBy) > 0 {
-			return fail("WriteInsertOnly cannot declare Order or GroupBy")
-		}
-		for range spec.Aggregates.columns {
-			return fail("WriteInsertOnly cannot declare Aggregates")
-		}
+	if spec.WriteMode == WriteInsertOnly && spec.Order != "" {
+		return fail("WriteInsertOnly cannot declare Order")
 	}
 	if spec.UpdateColumns != nil && (spec.WriteMode != WriteUpdateOnly || len(spec.UpdateColumns) == 0) {
 		return fail("UpdateColumns requires WriteUpdateOnly and at least one column")
@@ -145,7 +141,9 @@ func (t *Table[T, K, S]) bindUpdateColumns(names []string, fail func(string, ...
 	return nil
 }
 
-func (c column[T]) updatable() bool { return c.role != keyRole && c.role != scopeRole && !c.once }
+func (c column[T]) updatable() bool {
+	return c.role != planrt.RoleKey && c.role != planrt.RoleScope && !c.once
+}
 
 func (t *Table[T, K, S]) permitsColumn(name string) bool {
 	return t.updateColumns == nil || t.updateColumns[name]
@@ -166,9 +164,6 @@ func (r *Rows[T, K, S]) checkOperation(op tableOperation) error {
 	}
 	if !r.t.mode.allows(op) {
 		return ErrOperationDenied
-	}
-	if op == rawOp {
-		return r.rejectDynamic()
 	}
 	return nil
 }

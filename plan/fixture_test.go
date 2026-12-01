@@ -43,7 +43,7 @@ func RLSReadFixture(table string) (tabula.Definition, tabula.SQLAuthority, func(
 	bind := func(s tabula.Session[struct{}], value int64) (tabula.AuthorizedStatement, error) {
 		return bindShapeCall(owner, shape, s, tabula.CallScan, []Binding{BindValue(input, value)}, false, false)
 	}
-	return tabula.Definition(out.Definition()), reg.SQLAuthority(), bind, nil
+	return out.Definition(), reg.SQLAuthority(), bind, nil
 }
 
 // ReturningRowsFixture builds the registered result stream used to exercise

@@ -153,13 +153,13 @@ type buildPackage struct {
 }
 
 // CollectSQL resolves Go types and constants using the installed Go toolchain,
-// including aliases and imported constants. It recognizes View.DefineQuery,
-// View.TryDefineQuery, and single-table aggregate calls (Max, Min, Sum, Avg,
-// CountBy, Exists) as static sites when their key or column is compile-time
-// constant, and collects typed call sites for CallTargets / AuditSecurityCalls.
-// Typed row declarations and executions are built-in sites. Indirect plan
-// handles can be resolved through SQLBinding.Definition and SQLBinding.Plan.
-// Raw SQL methods and additional call targets are optional.
+// including aliases and imported constants. It recognizes named SQL declarations
+// (DefineSQL, DefineSQLExec, DefineSQLReturning, DefineSQLList and their Try*
+// variants) and Rows.Exists as static sites when their declaration name is a
+// compile-time constant, and collects typed call sites for CallTargets /
+// AuditSecurityCalls. Typed row declarations and executions are built-in sites.
+// Indirect plan handles can be resolved through SQLBinding.Definition and
+// SQLBinding.Plan. Raw SQL methods and additional call targets are optional.
 func CollectSQL(ctx context.Context, cfg InventoryConfig) (SQLInventory, error) {
 	var out SQLInventory
 	methods, err := compileSQLMethods(cfg.Methods, cfg.RoutineMethods)

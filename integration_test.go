@@ -15,6 +15,7 @@ import (
 
 	"github.com/0xJean/tabula"
 	"github.com/0xJean/tabula/pqdriver"
+	"github.com/0xJean/tabula/stdsql"
 )
 
 type pgTxSession[S any] struct {
@@ -163,23 +164,12 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 		require.NoError(t, r.SaveReturning(ctx, &row, "amount", "version"))
 		require.Equal(t, 200, row.Amount)
 
-		// UpdateWhere: non-matching condition returns (false, nil).
-		row.Version = 3
-		matched, err := r.UpdateWhere(ctx, row, "amount = ?", 999)
-		require.NoError(t, err)
-		require.False(t, matched)
-
-		// UpdateWhere: matching condition returns (true, nil).
+		// Save updates with version CAS and maps stale version to ErrConflict.
 		row.Amount = 250
-		matched, err = r.UpdateWhere(ctx, row, "amount = ?", 200)
-		require.NoError(t, err)
-		require.True(t, matched)
-
-		// SetWhere: conditional partial update.
 		row.Note = "verified"
-		matched, err = r.SetWhere(ctx, row, []string{"note"}, "code = ?", "alpha")
-		require.NoError(t, err)
-		require.True(t, matched)
+		row.Version = 3
+		require.NoError(t, r.Save(ctx, row))
+		require.ErrorIs(t, r.Save(ctx, row), tabula.ErrConflict)
 
 		// Upsert DO NOTHING returns false on duplicate.
 		dup := itemRow{Tenant: "t1", Code: "alpha", Amount: 1, CreatedBy: "bob", Version: 1, CreatedAt: time.Now().UTC()}
@@ -205,7 +195,7 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			{Tenant: "t1", Code: "beta", Amount: 10, CreatedBy: "alice", Version: 1, CreatedAt: time.Now().UTC()},
 			{Tenant: "t1", Code: "gamma", Amount: 20, CreatedBy: "alice", Version: 1, CreatedAt: time.Now().UTC()},
 		}))
-		all, err := r.Find(ctx, nil, tabula.Listing{})
+		all, err := r.All(ctx)
 		require.NoError(t, err)
 		require.Len(t, all, 3)
 
@@ -311,58 +301,26 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 	})
 
 	t.Run("keyset_pagination_count_modes_and_nested_view_join", func(t *testing.T) {
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		sess := &pgTxSession[tenantScope]{tx: tx, scope: "tk"}
-
-		var parentID int64
-		require.NoError(t, tx.QueryRowContext(ctx, `INSERT INTO `+schema+`.parents (name) VALUES ('primary') RETURNING id`).Scan(&parentID))
-
-		r := items.Bind(sess)
-		now := time.Now().UTC()
-		require.NoError(t, r.InsertMany(ctx, []itemRow{
-			{Tenant: "tk", ParentID: &parentID, Code: "a1", Amount: 10, CreatedBy: "u", Version: 1, CreatedAt: now},
-			{Tenant: "tk", ParentID: &parentID, Code: "a2", Amount: 20, CreatedBy: "u", Version: 1, CreatedAt: now},
-			{Tenant: "tk", ParentID: &parentID, Code: "a3", Amount: 20, CreatedBy: "u", Version: 1, CreatedAt: now},
-			{Tenant: "tk", ParentID: &parentID, Code: "a4", Amount: 30, CreatedBy: "u", Version: 1, CreatedAt: now},
-		}))
-
-		// Keyset DESC on (amount, id): page 1 gets a4 (30) and a3 (20), HasMore=true.
-		p1, err := r.ListKeyset(ctx, nil, tabula.KeysetListing{SortColumn: "amount", Direction: "DESC", Limit: 2})
-		require.NoError(t, err)
-		require.True(t, p1.HasMore)
-		require.Len(t, p1.Items, 2)
-		require.Equal(t, "a4", p1.Items[0].Code)
-		require.Equal(t, "a3", p1.Items[1].Code)
-
-		// Page 2 resumes from last item's (amount, id) cursor without duplicates.
-		last := p1.Items[len(p1.Items)-1]
-		p2, err := r.ListKeyset(ctx, nil, tabula.KeysetListing{
-			SortColumn: "amount",
-			Direction:  "DESC",
-			After:      []any{last.Amount, last.ID},
-			Limit:      2,
+		type listFilterArgs struct {
+			Codes []string `db:"codes,array"`
+		}
+		itemsList := tabula.DefineSQLList[itemRow, listFilterArgs](reg, tabula.SQLListSpec{
+			Name:   schema + ".items_list",
+			Select: "SELECT " + items.Cols() + " FROM " + schema + ".items",
+			Where:  "deleted_at IS NULL",
+			Scope:  tabula.ScopeColumns("tenant_id"),
+			Filters: []tabula.SQLFilter{
+				{Name: "codes", SQL: "code = ANY(@codes)", When: "codes"},
+			},
+			Order: tabula.QueryOrderSpec{
+				Default:          "amount",
+				DefaultDirection: tabula.SortDesc,
+				Sorts:            []tabula.QuerySort{{Key: "amount", Expr: "amount", Column: "amount"}},
+				TieBreaker:       []tabula.QuerySortTerm{{Expr: "id", Column: "id"}},
+			},
+			MaxLimit: 10,
+			Keyset:   true,
 		})
-		require.NoError(t, err)
-		require.False(t, p2.HasMore)
-		require.Len(t, p2.Items, 2)
-		require.Equal(t, "a2", p2.Items[0].Code)
-		require.Equal(t, "a1", p2.Items[1].Code)
-
-		// CountNone and CountEstimate.
-		listNone, totalNone, err := r.List(ctx, func(f *tabula.Filter) {
-			f.In("code", "a1", "a4")
-		}, tabula.Listing{Count: tabula.CountNone})
-		require.NoError(t, err)
-		require.Equal(t, int64(-1), totalNone)
-		require.Len(t, listNone, 2)
-
-		_, totalEst, err := r.List(ctx, nil, tabula.Listing{Count: tabula.CountEstimate})
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, totalEst, int64(0))
-
-		// Nested struct prefix View over real SQL JOIN.
 		type itemPart struct {
 			Code   string `db:"code"`
 			Amount int    `db:"amount"`
@@ -374,14 +332,67 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			Item   itemPart   `db:"i_"`
 			Parent parentPart `db:"p_"`
 		}
-		joinView := tabula.DefineView(reg, tabula.ViewSpec[itemWithParent]{Name: schema + ".items_with_parent"})
-		sel := joinView.SelectAs(map[string]string{"i_": "i", "p_": "p"})
-		q := "SELECT " + sel + " FROM " + schema + ".items i JOIN " + schema + ".parents p ON p.id = i.parent_id WHERE i.tenant_id = $1 ORDER BY i.code ASC"
-		joined, err := joinView.Bind(sess).Select(ctx, q, "tk")
+		joinQuery := tabula.DefineSQL[itemWithParent, tabula.NoArgs](reg, tabula.SQLSpec{
+			Name:  schema + ".items_with_parent",
+			SQL:   "SELECT i.code AS i_code, i.amount AS i_amount, p.name AS p_name FROM " + schema + ".items i JOIN " + schema + ".parents p ON p.id = i.parent_id WHERE i.tenant_id = @tenant ORDER BY i.code ASC",
+			Scope: tabula.ScopeParam("tenant"),
+		})
+
+		runner, err := stdsql.NewRunner(db, stdsql.ScopePolicy[tenantScope]{}, stdsql.RunnerOptions{SQLAuthority: reg.SQLAuthority()})
 		require.NoError(t, err)
-		require.Len(t, joined, 4)
-		require.Equal(t, "a1", joined[0].Item.Code)
-		require.Equal(t, "primary", joined[0].Parent.Name)
+		err = runner.Within(ctx, "tk", func(txCtx context.Context, s *stdsql.Session[tenantScope]) error {
+			var parentID int64
+			require.NoError(t, s.Scan(txCtx, `INSERT INTO `+schema+`.parents (name) VALUES ('primary') RETURNING id`, nil, &parentID))
+
+			r := items.Bind(s)
+			now := time.Now().UTC()
+			require.NoError(t, r.InsertMany(txCtx, []itemRow{
+				{Tenant: "tk", ParentID: &parentID, Code: "a1", Amount: 10, CreatedBy: "u", Version: 1, CreatedAt: now},
+				{Tenant: "tk", ParentID: &parentID, Code: "a2", Amount: 20, CreatedBy: "u", Version: 1, CreatedAt: now},
+				{Tenant: "tk", ParentID: &parentID, Code: "a3", Amount: 20, CreatedBy: "u", Version: 1, CreatedAt: now},
+				{Tenant: "tk", ParentID: &parentID, Code: "a4", Amount: 30, CreatedBy: "u", Version: 1, CreatedAt: now},
+			}))
+
+			// Keyset DESC on (amount, id): page 1 gets a4 (30) and a3 (20), HasMore=true.
+			p1, err := itemsList.Bind(s).ListKeyset(txCtx, listFilterArgs{}, tabula.QueryKeyset{Sort: "amount", Direction: tabula.SortDesc, Limit: 2})
+			require.NoError(t, err)
+			require.True(t, p1.HasMore)
+			require.Len(t, p1.Items, 2)
+			require.Equal(t, "a4", p1.Items[0].Code)
+			require.Equal(t, "a3", p1.Items[1].Code)
+
+			// Page 2 resumes from Next cursor without duplicates.
+			p2, err := itemsList.Bind(s).ListKeyset(txCtx, listFilterArgs{}, tabula.QueryKeyset{
+				Sort:      "amount",
+				Direction: tabula.SortDesc,
+				After:     p1.Next,
+				Limit:     2,
+			})
+			require.NoError(t, err)
+			require.False(t, p2.HasMore)
+			require.Len(t, p2.Items, 2)
+			require.Equal(t, "a2", p2.Items[0].Code)
+			require.Equal(t, "a1", p2.Items[1].Code)
+
+			// CountNone and CountEstimate.
+			listNone, totalNone, err := itemsList.Bind(s).List(txCtx, listFilterArgs{Codes: []string{"a1", "a4"}}, tabula.QueryPage{Size: 10, Count: tabula.CountNone})
+			require.NoError(t, err)
+			require.Equal(t, int64(-1), totalNone)
+			require.Len(t, listNone, 2)
+
+			totalEst, err := r.CountEstimate(txCtx)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, totalEst, int64(0))
+
+			// Nested struct prefix Row over real SQL JOIN via DefineSQL.
+			joined, err := joinQuery.Bind(s).All(txCtx, tabula.NoArgs{})
+			require.NoError(t, err)
+			require.Len(t, joined, 4)
+			require.Equal(t, "a1", joined[0].Item.Code)
+			require.Equal(t, "primary", joined[0].Parent.Name)
+			return nil
+		})
+		require.NoError(t, err)
 	})
 
 	t.Run("physical_delete_and_readonly_table", func(t *testing.T) {
@@ -400,32 +411,40 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			Name:     schema + ".entries",
 			ReadOnly: true,
 		})
+		type delCodeArgs struct {
+			Code string `db:"code"`
+		}
+		delByCode := tabula.DefineSQLExec[delCodeArgs](reg, tabula.SQLSpec{
+			Name:  schema + ".delete_entries_by_code",
+			SQL:   "DELETE FROM " + schema + ".entries WHERE tenant_id = @tenant AND code = @code",
+			Scope: tabula.ScopeParam("tenant"),
+		})
 
-		tx, err := db.BeginTx(ctx, nil)
+		runner, err := stdsql.NewRunner(db, stdsql.ScopePolicy[tenantScope]{}, stdsql.RunnerOptions{SQLAuthority: reg.SQLAuthority()})
 		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		sess := &pgTxSession[tenantScope]{tx: tx, scope: "td"}
-		er := entryTbl.Bind(sess)
+		require.NoError(t, runner.Within(ctx, "td", func(txCtx context.Context, s *stdsql.Session[tenantScope]) error {
+			er := entryTbl.Bind(s)
+			e1 := entryRow{Tenant: "td", Code: "k1"}
+			e2 := entryRow{Tenant: "td", Code: "k2"}
+			e3 := entryRow{Tenant: "td", Code: "k2"}
+			require.NoError(t, er.Insert(txCtx, &e1))
+			require.NoError(t, er.Insert(txCtx, &e2))
+			require.NoError(t, er.Insert(txCtx, &e3))
 
-		e1 := entryRow{Tenant: "td", Code: "k1"}
-		e2 := entryRow{Tenant: "td", Code: "k2"}
-		e3 := entryRow{Tenant: "td", Code: "k2"}
-		require.NoError(t, er.Insert(ctx, &e1))
-		require.NoError(t, er.Insert(ctx, &e2))
-		require.NoError(t, er.Insert(ctx, &e3))
+			// ReadOnly table can read but refuses writes.
+			got, err := roTbl.Bind(s).Get(txCtx, e1.ID)
+			require.NoError(t, err)
+			require.Equal(t, "k1", got.Code)
+			require.ErrorIs(t, roTbl.Bind(s).Delete(txCtx, e1.ID), tabula.ErrReadOnly)
 
-		// ReadOnly table can read but refuses writes.
-		got, err := roTbl.Bind(sess).Get(ctx, e1.ID)
-		require.NoError(t, err)
-		require.Equal(t, "k1", got.Code)
-		require.ErrorIs(t, roTbl.Bind(sess).Delete(ctx, e1.ID), tabula.ErrReadOnly)
+			// Physical Delete by key and filtered delete via DefineSQLExec.
+			require.NoError(t, er.Delete(txCtx, e1.ID))
+			require.ErrorIs(t, er.Delete(txCtx, e1.ID), tabula.ErrConflict)
 
-		// Physical Delete by key and DeleteWhere.
-		require.NoError(t, er.Delete(ctx, e1.ID))
-		require.ErrorIs(t, er.Delete(ctx, e1.ID), tabula.ErrConflict)
-
-		deleted, err := er.DeleteWhere(ctx, "code = ?", "k2")
-		require.NoError(t, err)
-		require.Equal(t, int64(2), deleted)
+			deleted, err := delByCode.Bind(s).Exec(txCtx, delCodeArgs{Code: "k2"})
+			require.NoError(t, err)
+			require.Equal(t, int64(2), deleted)
+			return nil
+		}))
 	})
 }

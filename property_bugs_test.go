@@ -282,7 +282,6 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 		Code string `db:"code"`
 	}
 	reg := NewRegistry(RegistryConfig[struct{}]{})
-	v := DefineView(reg, ViewSpec[row]{Name: "items_view"})
 	rng := propRand(0x919d42f)
 
 	for trial := range 100 {
@@ -295,7 +294,8 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 			wantOp = "<"
 			wantOrder = "DESC"
 		}
-		q, err := v.TryDefineQuery(fmt.Sprintf("q_%d", trial), QuerySpec{
+		q, err := TryDefineSQLList[row, NoArgs](reg, SQLListSpec{
+			Name:   fmt.Sprintf("q_%d", trial),
 			Select: "SELECT id, code FROM public.items",
 			Scope:  ScopeGlobal(),
 			Order: QueryOrderSpec{
@@ -316,7 +316,7 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 			opposite = SortAsc
 		}
 		sess := &globalFakeSession{}
-		_, err = q.Bind(sess).ListKeyset(t.Context(), &QueryParams{}, QueryKeyset{
+		_, err = q.Bind(sess).ListKeyset(t.Context(), NoArgs{}, QueryKeyset{
 			Sort:      "code",
 			Direction: opposite,
 			After:     []any{"k", int64(trial + 1)},
@@ -326,10 +326,11 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 		require.Contains(t, sess.lastQuery, "(code, id) "+wantOp+" ($1, $2)", "trial %d", trial)
 		require.Contains(t, sess.lastQuery, "ORDER BY code "+wantOrder+", id "+wantOrder, "trial %d", trial)
 
-		// aba7c6e: raw $n placeholders in sort expressions must fail, while quoted/commented $n passes.
+		// aba7c6e: raw placeholders in sort expressions must fail, while quoted/commented placeholders pass.
 		slot := 1 + rng.IntN(9)
 		badExpr := fmt.Sprintf("coalesce(code, $%d)", slot)
-		_, err = v.TryDefineQuery(fmt.Sprintf("bad_%d", trial), QuerySpec{
+		_, err = TryDefineSQLList[row, NoArgs](reg, SQLListSpec{
+			Name:     fmt.Sprintf("bad_%d", trial),
 			Select:   "SELECT id, code FROM public.items",
 			Scope:    ScopeGlobal(),
 			Order:    QueryOrderSpec{Default: "c", Sorts: []QuerySort{{Key: "c", Expr: badExpr}}},
@@ -338,7 +339,8 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 		require.Error(t, err, "trial %d: %s", trial, badExpr)
 
 		okExpr := fmt.Sprintf("/* $%d */ coalesce(code, '$%d')", slot, slot)
-		_, err = v.TryDefineQuery(fmt.Sprintf("ok_%d", trial), QuerySpec{
+		_, err = TryDefineSQLList[row, NoArgs](reg, SQLListSpec{
+			Name:     fmt.Sprintf("ok_%d", trial),
 			Select:   "SELECT id, code FROM public.items",
 			Scope:    ScopeGlobal(),
 			Order:    QueryOrderSpec{Default: "c", Sorts: []QuerySort{{Key: "c", Expr: okExpr}}},
@@ -474,6 +476,16 @@ func (s *globalFakeSession) Exec(_ context.Context, q string, args ...any) (int6
 	s.lastQuery, s.lastArgs = q, args
 	return 1, nil
 }
+func (s *globalFakeSession) ExecAuthorized(ctx context.Context, call AuthorizedStatement) (int64, error) {
+	return s.Exec(ctx, call.shape.SQL, call.args...)
+}
+func (s *globalFakeSession) ScanAuthorized(ctx context.Context, call AuthorizedStatement, dest ...any) error {
+	return s.Scan(ctx, call.shape.SQL, call.args, dest...)
+}
+func (s *globalFakeSession) EachAuthorized(ctx context.Context, call AuthorizedStatement, dec func(func(...any) error) error) error {
+	return s.Each(ctx, call.shape.SQL, call.args, dec)
+}
+
 func (s *globalFakeSession) Scan(_ context.Context, q string, args []any, _ ...any) error {
 	s.lastQuery, s.lastArgs = q, args
 	return sql.ErrNoRows
@@ -594,7 +606,7 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 			continue
 		}
 		// Invariant of parseColumnTag: at most one role, no conflicting codecs, no role+codec combination.
-		if parsed.role != plain {
+		if parsed.role != planrt.RolePlain {
 			for _, forbid := range []string{"once", "json", "zero", "array", "secret"} {
 				require.False(t, parsed.options[forbid], "trial %d tag %q", trial, tag)
 			}
@@ -664,7 +676,7 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 func TestPropertyCounterexamples_C4_C5_C6(t *testing.T) {
 	rng := propRand(0xc4c5c6)
 
-	// C4: OrderSpec rejects SQL keyword injections and is immutable after MustOrderSpec.
+	// C4: ScopeColumns rejects SQL keyword injections and multi-dot expressions.
 	injected := []string{
 		"id ASC UNION SELECT 1",
 		"id DESC LIMIT 1",
@@ -674,29 +686,34 @@ func TestPropertyCounterexamples_C4_C5_C6(t *testing.T) {
 		"123bad",
 		"a.b.c.d",
 	}
-	for _, expr := range injected {
-		require.Panics(t, func() {
-			MustOrderSpec(OrderSpec{DefaultColumn: expr})
-		}, "safeOrderExpr must reject %q", expr)
-		require.Panics(t, func() {
-			MustOrderSpec(OrderSpec{DefaultColumn: "id", TieBreaker: expr})
-		}, "TieBreaker must reject %q", expr)
+	scopedReg := NewRegistry(RegistryConfig[customTenant]{})
+	type scopeRow struct {
+		ID int64 `db:"id"`
 	}
-	spec := MustOrderSpec(OrderSpec{
-		Columns:          map[string]string{"code": "t.code", "id": "t.id"},
-		DefaultColumn:    "t.created_at",
-		DefaultDirection: "DESC",
-		TieBreaker:       "t.id ASC NULLS LAST",
+	for i, expr := range injected {
+		_, err := TryDefineSQLList[scopeRow, NoArgs](scopedReg, SQLListSpec{
+			Name:     fmt.Sprintf("bad_scope_col_%d", i),
+			Select:   "SELECT id FROM items",
+			Scope:    ScopeColumns(expr),
+			Order:    QueryOrderSpec{Default: "id", Sorts: []QuerySort{{Key: "id", Expr: "id"}}},
+			MaxLimit: 10,
+		})
+		require.Error(t, err, "ScopeColumns must reject %q", expr)
+	}
+	validList := DefineSQLList[scopeRow, NoArgs](scopedReg, SQLListSpec{
+		Name:     "valid_scope_col",
+		Select:   "SELECT t.id FROM items t",
+		Scope:    ScopeColumns("t.tenant_id"),
+		Order:    QueryOrderSpec{Default: "id", Sorts: []QuerySort{{Key: "id", Expr: "t.id"}}},
+		MaxLimit: 10,
 	})
-	// Mutating exported Columns map after MustOrderSpec must not affect Resolve.
-	spec.Columns["code"] = "1; DROP TABLE items"
-	spec.Columns["evil"] = "1; DROP TABLE items"
-	for range 100 {
-		key := []string{"code", "id", "evil", randomIdent(rng)}[rng.IntN(4)]
-		dir := []string{"asc", "DESC", " ASC ", "bogus", ""}[rng.IntN(5)]
-		got := spec.Resolve(key, dir)
-		require.NotContains(t, got, "DROP")
-		require.NotContains(t, got, ";")
+	for range 50 {
+		badKey := randomIdent(rng)
+		if badKey == "id" {
+			continue
+		}
+		_, _, _, err := validList.resolveOrder(badKey, SortAsc)
+		require.Error(t, err)
 	}
 
 	// C5: bindSingleKeys with mixed valid/null sql.NullString keys never panics.

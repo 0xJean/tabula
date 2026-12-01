@@ -5,8 +5,6 @@ import (
 	"context"
 	"database/sql/driver"
 	"reflect"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -28,9 +26,6 @@ func (r *Rows[T, K, S]) checkWriteAccess(op tableOperation) error {
 	}
 	if !r.t.mode.allows(op) {
 		return ErrOperationDenied
-	}
-	if op == rawOp && r.authorized != nil {
-		return ErrLegacySQL
 	}
 	if r.t.reg != nil && r.t.reg.deny&DenyUnscopedWrites != 0 && r.s.Unscoped() {
 		return ErrCapabilityDenied
@@ -87,27 +82,6 @@ func (r *Rows[T, K, S]) checkRowScope(row *T) error {
 
 func (r *Rows[T, K, S]) rowScope(row *T) S {
 	return *r.t.cols[r.t.scope].field(row).(*S)
-}
-
-func (r *Rows[T, K, S]) where(row *T, addrs []any) (string, []any, []bool) {
-	args := make([]any, 0, len(r.t.keys)+1)
-	secret := make([]bool, 0, len(r.t.keys)+1)
-	parts := make([]string, len(r.t.keys))
-	for pos, keyIdx := range r.t.keys {
-		args = append(args, addrs[keyIdx])
-		secret = append(secret, r.t.cols[keyIdx].secret)
-		parts[pos] = r.name(keyIdx) + " = $" + strconv.Itoa(pos+1)
-	}
-	where := " WHERE " + strings.Join(parts, " AND ")
-	if r.t.scope >= 0 {
-		args = append(args, r.t.reg.scopeValue(r.rowScope(row)))
-		secret = append(secret, r.t.cols[r.t.scope].secret)
-		where += " AND " + r.name(r.t.scope) + " = $" + strconv.Itoa(len(args))
-	}
-	if r.t.deleted >= 0 {
-		where += " AND " + r.t.del.aliveSQL
-	}
-	return where, args, secret
 }
 
 func (r *Rows[T, K, S]) onceValues(row *T) ([]driver.Value, error) {

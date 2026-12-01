@@ -216,14 +216,21 @@ func (s inventorySource) definitionName(expr ast.Expr) string {
 			return ""
 		}
 		// A spec stored in a variable can have its fields mutated independently.
-		if spec, ok := ast.Unparen(e.Args[1]).(*ast.CompositeLit); ok {
-			for _, elt := range spec.Elts {
-				if kv, ok := elt.(*ast.KeyValueExpr); ok {
-					if field, ok := kv.Key.(*ast.Ident); ok && field.Name == "Name" {
-						name, _ := s.constantString(kv.Value)
-						return name
-					}
-				}
+		return s.specLiteralName(e.Args[1])
+	}
+	return ""
+}
+
+func (s inventorySource) specLiteralName(expr ast.Expr) string {
+	spec, ok := ast.Unparen(expr).(*ast.CompositeLit)
+	if !ok {
+		return ""
+	}
+	for _, elt := range spec.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if field, ok := kv.Key.(*ast.Ident); ok && field.Name == "Name" {
+				name, _ := s.constantString(kv.Value)
+				return name
 			}
 		}
 	}

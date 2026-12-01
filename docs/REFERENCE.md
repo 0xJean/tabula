@@ -109,10 +109,6 @@ const ErrUnobservedWrite staticError = "tabula: write failed after result consum
 
 FUNCTIONS
 
-func Avg[V, T, K, S any](ctx context.Context, rows *Rows[T, K, S], col string, where func(*Filter)) (V, bool, error)
-    Avg evaluates SELECT AVG(col) over live rows matching the session scope and
-    where filter. See Max for NULL semantics and result-type selection.
-
 func BindCallbackContext(ctx context.Context) (context.Context, func(context.Context) error)
     BindCallbackContext marks a new runner callback and returns a check for its
     context and descendants. The check returns ErrCallbackContext for unrelated
@@ -128,12 +124,6 @@ func ConstraintName(err error) string
     diagnostic selected by SQLState. It returns "" for a missing name or state.
     It recognizes ConstraintName() string and the exported driver diagnostic
     fields Constraint and ConstraintName. The database error text is untouched.
-
-func CountBy[V comparable, T, K, S any](ctx context.Context, rows *Rows[T, K, S], col string, where func(*Filter)) (map[V]int64, error)
-    CountBy evaluates SELECT col, count(*) ... GROUP BY col over live rows
-    matching the session scope and where filter. col must be declared on the
-    table and whitelisted in TableSpec.GroupBy. An empty result returns a
-    non-nil empty map. Grouping keys must be non-null.
 
 func GuardNoSessionEscape(query string) error
     GuardNoSessionEscape rejects role and session-authorization changes,
@@ -223,16 +213,6 @@ func MarkTransaction(ctx context.Context) context.Context
     nested runner entries (across both stdsql and pgxdriver) fail closed with
     ErrNested before BEGIN.
 
-func Max[V, T, K, S any](ctx context.Context, rows *Rows[T, K, S], col string, where func(*Filter)) (V, bool, error)
-    Max evaluates SELECT MAX(col) over live rows matching the session scope and
-    where filter. Choose V for PostgreSQL's result type; registered registry
-    codecs are reused automatically. SQL NULL (empty set or all NULL values)
-    returns (zero, false, nil); a genuine zero returns (zero, true, nil).
-
-func Min[V, T, K, S any](ctx context.Context, rows *Rows[T, K, S], col string, where func(*Filter)) (V, bool, error)
-    Min evaluates SELECT MIN(col) over live rows matching the session scope and
-    where filter. See Max for NULL semantics and result-type selection.
-
 func NewSessionGuard(cfg SessionGuardConfig) (func(string) error, error)
     NewSessionGuard compiles an application GuardQuery for trusted adapter SQL.
     RESET ALL, DISCARD ALL, and transaction-ending commands (COMMIT, END,
@@ -262,8 +242,8 @@ func Retry(ctx context.Context, cfg RetryConfig, fn func(context.Context) error)
 
 func SQLAction(query string) string
     SQLAction infers a low-cardinality verb label from query for inline SQL
-    telemetry ("select", "insert", "update", "delete", "merge", "with",
-    or "sql").
+    telemetry ("select", "insert", "update", "delete", "merge", "values",
+    "table", "with", or "sql").
 
 func SQLFingerprint(query string) string
     SQLFingerprint returns a stable 12-character hex fingerprint of normalized
@@ -276,10 +256,6 @@ func SQLState(err error) string
     or "" when the code is absent or contains anything other than five ASCII
     digits and uppercase letters.
 
-func Sum[V, T, K, S any](ctx context.Context, rows *Rows[T, K, S], col string, where func(*Filter)) (V, bool, error)
-    Sum evaluates SELECT SUM(col) over live rows matching the session scope and
-    where filter. See Max for NULL semantics and result-type selection.
-
 func TagSQL(query, key string) string
     TagSQL prefixes query with a sanitized `/* tabula:<key> */ ` comment.
 
@@ -288,10 +264,9 @@ func TryDefine[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, 
     it.
 
 func TryDefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
-    TryDefinePlanSource returns a registered source ready for FromTable
-    and RowsFrom. An invalid spec returns an error and leaves the registry
-    untouched. WriteMode, ReadOnly, AllowDelete and UpdateColumns constrain the
-    plans. Order, GroupBy and Aggregates belong on the individual plans.
+    TryDefinePlanSource returns a registered source ready for typed plans. An
+    invalid spec returns an error and leaves the registry untouched. WriteMode,
+    ReadOnly, AllowDelete and UpdateColumns constrain the plans.
 
 func TryDefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLQuery[Row, Args, S], error)
     TryDefineSQL validates and atomically registers a read-only named-parameter
@@ -310,7 +285,7 @@ func TryDefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQL
     statement on r, publishing nothing on error.
 
 func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], error)
-    TryDefineView validates v without recording it in r.
+    TryDefineView validates spec without recording it in r.
 
 func WithStatementMeta(ctx context.Context, meta StatementMeta) context.Context
     WithStatementMeta attaches descriptor statement metadata to ctx for a
@@ -332,17 +307,6 @@ func Zero[V any](p *V) any
 
 
 TYPES
-
-type Assignment struct {
-	// Has unexported fields.
-}
-    Assignment is an atomic update constructed by Add or SetNow.
-
-func Add[N number](column string, delta N) Assignment
-    Add adds a bound numeric value to a column in PostgreSQL.
-
-func SetNow(column string) Assignment
-    SetNow assigns PostgreSQL's transaction timestamp, now(), to a column.
 
 type AuthorizedSQL struct {
 	Query, Key string
@@ -407,6 +371,10 @@ func (b *BoundSQLList[Row, Args, S]) Count(ctx context.Context, args Args) (int6
 func (b *BoundSQLList[Row, Args, S]) Each(ctx context.Context, args Args, order QueryOrder, fn func(Row) error) error
     Each streams all matching rows in the selected order to fn.
 
+func (b *BoundSQLList[Row, Args, S]) Iter(ctx context.Context, args Args, order QueryOrder) iter.Seq2[Row, error]
+    Iter streams all matching rows in the selected order via range-over-func.
+    Breaking the range closes the cursor cleanly.
+
 func (b *BoundSQLList[Row, Args, S]) List(ctx context.Context, args Args, page QueryPage) ([]Row, int64, error)
     List reads one offset-paginated page plus optional exact total count.
     CountMode must be CountExact (default) or CountNone (total = -1).
@@ -434,6 +402,10 @@ func (b *BoundSQLQuery[Row, Args, S]) First(ctx context.Context, args Args) (Row
     First returns the first matching row and true, or (zero, false, nil) on 0
     rows.
 
+func (b *BoundSQLQuery[Row, Args, S]) Iter(ctx context.Context, args Args) iter.Seq2[Row, error]
+    Iter streams matching rows via range-over-func. Breaking the range closes
+    the cursor.
+
 func (b *BoundSQLQuery[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (Row, bool, error)
     MaybeOne returns the single matching row and true, (zero, false, nil) on 0
     rows, or ErrMultipleRows on >1 rows.
@@ -456,6 +428,9 @@ func (b *BoundSQLReturning[Row, Args, S]) All(ctx context.Context, args Args) ([
 
 func (b *BoundSQLReturning[Row, Args, S]) Each(ctx context.Context, args Args, fn func(Row) error) error
     Each executes the write and streams every returned row to fn.
+
+func (b *BoundSQLReturning[Row, Args, S]) Iter(ctx context.Context, args Args) iter.Seq2[Row, error]
+    Iter executes the write and streams returned rows via range-over-func.
 
 func (b *BoundSQLReturning[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (Row, bool, error)
     MaybeOne executes the write and returns the single returned row and true,
@@ -542,16 +517,13 @@ type ConflictRequirement struct {
     partial index predicate. DoUpdate requires a nondeferrable unique arbiter.
 
 type CountMode int
-    CountMode controls how Rows.List obtains the total row count.
+    CountMode controls how a paginated list obtains the total row count.
 
 const (
-	// CountExact runs SELECT count(*) with the active filter (default).
+	// CountExact runs SELECT count(*) with the active filters (default).
 	CountExact CountMode = iota
 	// CountNone skips the count query and returns -1 for total.
 	CountNone
-	// CountEstimate reads PostgreSQL's pg_class.reltuples estimate for the
-	// table instead of scanning rows with COUNT(*).
-	CountEstimate
 )
 type DefaultRequirement struct {
 	Relation string
@@ -595,13 +567,13 @@ type Definition struct {
 	// Privileges lists grants required by the descriptor itself. A plan
 	// source declares an empty slice, with each plan's grants in StatementShapes.
 	Privileges []DefinedPrivilege
-	// StatementQueries records the owner of each composed-query variant and
-	// registered scalar aggregate (for example, sum_rank belongs to sum:rank).
+	// StatementQueries records the owner of each registered SQL or plan variant.
 	StatementQueries map[string]string `json:",omitempty"`
-	// StatementShapes holds verification metadata for each typed variant.
+	// StatementShapes holds verification metadata for each typed or StructSQL variant.
 	StatementShapes map[string]StatementShape `json:",omitempty"`
 }
-    Definition is one defined table as Registry.Defined lists it.
+    Definition is one defined table or SQL declaration as Registry.Defined lists
+    it.
 
 type ErrorClass string
     ErrorClass is the fixed error classification string used in structured logs
@@ -632,52 +604,6 @@ type ErrorPolicy struct {
     ErrorPolicy maps execution and write-guard failures into the host's own
     error categories. Nil fields fall back to the package's default sentinels.
 
-type Filter struct {
-	// Has unexported fields.
-}
-    Filter accumulates optional predicates of one query over numbered bind
-    parameters ($1..$n). Every value is bound; clause text is static adapter
-    SQL.
-
-    And replaces each single "?" of its clause, in order, with the next
-    parameter. Write "??" to emit a literal "?" (for PostgreSQL JSONB operators
-    such as ?, ?|, ?&). A marker/value mismatch is not repaired so malformed
-    clauses fail loudly at prepare or execution.
-
-func NewFilter(fixed ...any) *Filter
-    NewFilter starts a filter whose fixed values occupy $1..$n.
-
-func (f *Filter) And(clause string, values ...any)
-    And appends one predicate; it is parenthesized when joined.
-
-func (f *Filter) AndIf(cond bool, clause string, values ...any)
-    AndIf appends clause with values only when cond is true.
-
-func (f *Filter) Arg(v any) string
-    Arg binds one value and returns its placeholder.
-
-func (f *Filter) Args() []any
-    Args returns a copy of the bound values in placeholder order.
-
-func (f *Filter) In(column string, values ...any)
-    In appends "<column> IN ($n, $n+1, ...)" for values. When values is empty,
-    it appends "FALSE" so an empty list safely matches zero rows without
-    producing invalid SQL. column must be a static SQL identifier.
-
-func (f *Filter) Joined() string
-    Joined returns the predicates joined by " AND " without leading connector.
-
-func (f *Filter) Page(limit, offset any) string
-    Page binds limit and offset and returns " LIMIT $a OFFSET $b".
-
-func (f *Filter) Range(column string, from, to any)
-    Range appends inclusive lower/upper bounds on column, omitting whichever
-    bound is nil (including typed nil pointers). column must be a static SQL
-    identifier.
-
-func (f *Filter) Where() string
-    Where returns the predicates as " AND (p1) AND (p2)", or "" when none.
-
 type JSONValue struct {
 	// Has unexported fields.
 }
@@ -696,25 +622,6 @@ type KeyRequirement struct {
     its descendants. Catalog verification rejects ordinary inheritance and
     accepts a valid parent-wide primary key on a partitioned relation.
 
-type KeysetListing struct {
-	// SortColumn optionally specifies a primary sort column (must be declared
-	// on the Table). When empty, pagination orders directly by the key columns.
-	SortColumn string
-	// Direction is "ASC" (default when empty) or "DESC".
-	Direction string
-	// After holds the cursor values from the last item of the previous page,
-	// matching the keyset tuple order: (SortColumn, key...) or (key...) when
-	// SortColumn is empty or already part of the key.
-	After []any
-	// Limit is the maximum number of items to return (must be > 0). The engine
-	// fetches Limit+1 rows to determine HasMore accurately.
-	Limit int
-	// Lock selects the row-lock clause and remembers locked rows for once checks.
-	Lock LockMode
-}
-    KeysetListing requests one cursor-paginated page ordered by (SortColumn,
-    key columns) without OFFSET scan degradation.
-
 type KeysetPage[T any] struct {
 	Items   []T
 	HasMore bool
@@ -724,26 +631,6 @@ type KeysetPage[T any] struct {
     When HasMore is true, Next carries the cursor values extracted from the last
     returned item in tuple order for the subsequent After call.
 
-type Listing struct {
-	Order        string
-	Size, Offset int
-	Lock         LockMode
-	Count        CountMode
-}
-    Listing is a List/Find page request: Order (table default when empty),
-    Size/Offset (all rows when Size <= 0), Lock (a PostgreSQL row-lock mode),
-    and Count (CountExact default, CountNone, or CountEstimate).
-
-type LockMode uint8
-    LockMode selects the PostgreSQL row-lock clause of a listing.
-
-const (
-	LockNone       LockMode = iota
-	LockUpdate              // FOR UPDATE
-	LockSkipLocked          // FOR UPDATE SKIP LOCKED
-	LockNoWait              // FOR UPDATE NOWAIT
-	LockShare               // FOR SHARE
-)
 type LogConfig struct {
 	Logger        *slog.Logger
 	Level         LogLevel
@@ -881,24 +768,6 @@ type OperationSession[S any] interface {
     test for this optional capability before I/O. Ordinary Session and
     AuthorizedSession implementations keep their existing method sets.
 
-type OrderSpec struct {
-	Columns          map[string]string
-	DefaultColumn    string
-	DefaultDirection string
-	TieBreaker       string
-	// Has unexported fields.
-}
-    OrderSpec resolves caller-supplied sort field and direction against a fixed
-    whitelist and returns a safe SQL ORDER BY expression for Listing.Order.
-
-func MustOrderSpec(spec OrderSpec) OrderSpec
-    MustOrderSpec validates spec and returns an immutable copy. Any malformed
-    specification panics at package initialization.
-
-func (s OrderSpec) Resolve(by, dir string) string
-    Resolve maps caller-provided sort key and direction to a safe SQL ORDER BY
-    expression (without leading "ORDER BY").
-
 type PGType[V any] struct {
 	// Has unexported fields.
 }
@@ -937,32 +806,13 @@ func (t PGType[V]) WithEncoder(encode func(V) (any, error)) PGType[V]
     encoder declaration unless RegistryConfig.ScopeID supplies the session's
     scope argument.
 
-type Query[T, S any] struct {
-	// Has unexported fields.
-}
-    Query is a validated, compiled composed query owned by a View.
-
-func (q *Query[T, S]) Bind(s Session[S]) *QueryRows[T, S]
-    Bind binds q to session s, applying the owning Registry's A4 SessionKey
-    check.
-
-type QueryFilter struct {
-	Name   string
-	SQL    string
-	Secret bool
-}
-    QueryFilter declares one named, optional WHERE fragment of a composed query.
-    Fragment parameters are numbered locally starting at $1 (independent of
-    Select/Where base parameters) and may be reused across multiple predicates
-    (for example "(o.code ILIKE $1 OR c.name ILIKE $1)").
-
 type QueryKeyset struct {
 	Sort      string
 	Direction SortDirection
 	Limit     int
 	After     []any
 }
-    QueryKeyset requests a cursor-paginated result from QueryRows.ListKeyset.
+    QueryKeyset requests a cursor-paginated result from BoundSQLList.ListKeyset.
     A fixed sort direction governs both the row order and the After comparison.
     Direction selects the order for sorts declared with SortDefault.
 
@@ -970,7 +820,7 @@ type QueryOrder struct {
 	Sort      string
 	Direction SortDirection
 }
-    QueryOrder selects sorting for unpaged QueryRows.Find and QueryRows.Iter.
+    QueryOrder selects sorting for unpaged BoundSQLList.All, Each, and Iter.
     Direction applies to sort terms declared with SortDefault. Fixed terms keep
     their direction.
 
@@ -981,7 +831,7 @@ type QueryOrderSpec struct {
 	TieBreaker       []QuerySortTerm
 }
     QueryOrderSpec declares the whitelisted sort choices and optional
-    tie-breaker terms of a composed query.
+    tie-breaker terms of a list query.
 
 type QueryPage struct {
 	Sort      string
@@ -990,86 +840,17 @@ type QueryPage struct {
 	Offset    int
 	Count     CountMode
 }
-    QueryPage requests an offset-paginated result from QueryRows.List.
-    Offset must be nonnegative and within any positive QuerySpec.MaxOffset.
+    QueryPage requests an offset-paginated result from BoundSQLList.List.
+    Offset must be nonnegative and within any positive SQLListSpec.MaxOffset.
     Direction applies to sort terms declared with SortDefault. Fixed terms keep
     their direction.
-
-type QueryParams struct {
-	// Has unexported fields.
-}
-    QueryParams holds base arguments and named filter arguments for a composed
-    Query. The zero value is directly usable (like strings.Builder and Filter)
-    for queries without base arguments:
-
-        var p tabula.QueryParams
-        if since != nil {
-            p.With("since", *since)
-        }
-        rows, total, err := q.Bind(sess).List(ctx, &p, page)
-
-    NewQueryParams and With/WithIf defensively copy their argument slices.
-    Errors such as unknown or duplicate filter names and arity mismatches
-    are reported by the bound query operation before any I/O. Once built,
-    a *QueryParams is read-only during execution and safe to reuse across
-    operations (such as Count followed by List), though it is not safe for
-    concurrent mutation.
-
-func NewQueryParams(baseArgs ...any) *QueryParams
-    NewQueryParams creates a *QueryParams seeded with baseArgs ($1..$k).
-
-func (p *QueryParams) With(name string, args ...any) *QueryParams
-    With enables the named filter with args (0, 1 or more values matching the
-    filter's fragment-local $1..$m placeholders) and returns p for chaining.
-    Calling With on a nil *QueryParams panics so conditional code never silently
-    drops a filter. A supplied nil (including a typed nil) binds SQL NULL.
-
-func (p *QueryParams) WithIf(cond bool, name string, args ...any) *QueryParams
-    WithIf calls With(name, args...) when cond is true and returns p unchanged
-    otherwise. Calling WithIf on a nil *QueryParams panics.
-
-    Caution: Go evaluates function arguments before entering WithIf. Never write
-    `p.WithIf(since != nil, "since", *since)` — dereferencing `*since` panics
-    when `since` is nil. Guard pointer dereferences with an ordinary `if` block:
-
-        if since != nil {
-            p.With("since", *since)
-        }
-
-type QueryRows[T, S any] struct {
-	readBinding[T, S]
-	// Has unexported fields.
-}
-    QueryRows is a compiled Query bound to one Session.
-
-func (r *QueryRows[T, S]) Count(ctx context.Context, params *QueryParams) (int64, error)
-    Count returns the exact number of matching rows before pagination.
-
-func (r *QueryRows[T, S]) Find(ctx context.Context, params *QueryParams, order QueryOrder) ([]T, error)
-    Find reads all matching rows in the selected order without running COUNT(*).
-
-func (r *QueryRows[T, S]) Iter(ctx context.Context, params *QueryParams, order QueryOrder) iter.Seq2[T, error]
-    Iter streams all matching rows in the selected order. Breaking the range
-    closes the cursor.
-
-func (r *QueryRows[T, S]) List(ctx context.Context, params *QueryParams, page QueryPage) ([]T, int64, error)
-    List reads one offset-paginated page plus optional exact total count.
-    CountMode must be CountExact (default) or CountNone (total = -1).
-
-func (r *QueryRows[T, S]) ListKeyset(ctx context.Context, params *QueryParams, page QueryKeyset) (KeysetPage[T], error)
-    ListKeyset reads one cursor-paginated page without OFFSET, fetching Limit+1
-    rows to set HasMore and populating Next from the last returned item.
-
-func (r *QueryRows[T, S]) WithLogger(logger *slog.Logger) *QueryRows[T, S]
-    WithLogger returns a handle with a per-binding logger override, retaining
-    any A4 rejection error.
 
 type QueryScope struct {
 	// Has unexported fields.
 }
-    QueryScope declares how a composed or named-parameter SQL query applies row
-    scope on a scoped Registry. On a scoped Registry (S != struct{}), leaving
-    Scope unset fails closed at registration time.
+    QueryScope declares how a named-parameter SQL query applies row scope on a
+    scoped Registry. On a scoped Registry (S != struct{}), leaving Scope unset
+    fails closed at registration time.
 
 func ScopeByRLS() QueryScope
     ScopeByRLS declares that row scope is enforced by PostgreSQL RLS policies
@@ -1078,9 +859,9 @@ func ScopeByRLS() QueryScope
 func ScopeColumns(cols ...string) QueryScope
     ScopeColumns injects outer WHERE predicates (<col> = $n) using the bound
     session's scope value on scoped sessions, omitting them on validated
-    unscoped sessions. All listed columns share one parameter slot. Applies to
-    driving and inner-joined tables; outer-joined tables must correlate in ON,
-    use a composite foreign key or rely on PostgreSQL RLS.
+    unscoped sessions in DefineSQLList. All listed columns share one parameter
+    slot. Applies to driving and inner-joined tables; outer-joined tables must
+    correlate in ON, use a composite foreign key or rely on PostgreSQL RLS.
 
 func ScopeGlobal() QueryScope
     ScopeGlobal declares a query over global lookup tables that have no row
@@ -1107,27 +888,7 @@ type QuerySortTerm struct {
 	Direction SortDirection
 }
     QuerySortTerm pairs a parameter-free SQL ordering expression with its
-    matching View column.
-
-type QuerySpec struct {
-	Select    string
-	Where     string
-	Tail      string
-	CountBase string
-	Scope     QueryScope
-	Filters   []QueryFilter
-	Order     QueryOrderSpec
-	MaxLimit  int
-	// MaxOffset is the largest permitted QueryPage.Offset, inclusive. Zero allows any nonnegative offset.
-	MaxOffset int
-	Keyset    bool
-}
-    QuerySpec declares a view-owned composed query using explicit Select, Where,
-    optional Tail (GROUP BY / HAVING) and optional optimized CountBase segments.
-
-    Base parameters ($1..$k) share one namespace across Select, Where, Tail and
-    CountBase. Filter fragments use fragment-local $1..$m numbering rebased at
-    compile time.
+    matching Row column.
 
 type Registry[S any] struct {
 	// Has unexported fields.
@@ -1148,7 +909,8 @@ func (r *Registry[S]) Defined() []Definition
     definitions are deep copies.
 
 func (r *Registry[S]) DefinedViews() []ViewDefinition
-    DefinedViews returns snapshots of all registered views in definition order.
+    DefinedViews returns snapshots of all registered views and SQL declarations
+    in definition order.
 
 func (r *Registry[S]) LogLevel() LogLevel
     LogLevel returns this Registry's active statement logging level.
@@ -1279,13 +1041,16 @@ type RoutineRequirement struct {
     requires STABLE or IMMUTABLE. SecurityDefiner must match the function.
 
 type Rows[T, K, S any] struct {
-	readBinding[T, S]
+	sessionBinding[S]
 
 	// Has unexported fields.
 }
-    Rows is a Table bound to one Session. Bind it once per transaction: it
-    remembers the once columns of rows it locked, and Save / UpdateWhere refuse
-    a locked row whose once columns changed.
+    Rows is a Table bound to one Session. Bind it once per transaction:
+    it remembers the once columns of rows it locked, and Save / SaveReturning
+    refuse a locked row whose once columns changed.
+
+func (r *Rows[T, K, S]) All(ctx context.Context) ([]T, error)
+    All reads all undeleted rows in the session's row scope in default Order.
 
 func (r *Rows[T, K, S]) Args(row T) []any
     Args returns bound values matching Table.Insert().
@@ -1300,37 +1065,23 @@ func (r *Rows[T, K, S]) CheckWrite(row *T) error
     unscoped-write policy and row scope for the supplied row. Driver adapters
     use it when sending rows through a bulk protocol such as COPY.
 
+func (r *Rows[T, K, S]) Count(ctx context.Context) (int64, error)
+    Count returns the exact number of undeleted rows in the session's row scope.
+
+func (r *Rows[T, K, S]) CountEstimate(ctx context.Context) (int64, error)
+    CountEstimate returns PostgreSQL's pg_class.reltuples row-count estimate for
+    the whole physical table without scanning rows.
+
 func (r *Rows[T, K, S]) Delete(ctx context.Context, key K) error
     Delete physically deletes the row identified by key within the session
     scope. Requires TableSpec.AllowDelete = true. Returns the conflict error
     when zero rows matched (missing or already deleted).
 
-func (r *Rows[T, K, S]) DeleteWhere(ctx context.Context, where string, values ...any) (int64, error)
-    DeleteWhere physically deletes rows matching the session scope and a
-    required non-empty static predicate over "?" placeholders. Requires
-    TableSpec.AllowDelete = true. Returns the affected row count; zero rows
-    matched is not an error.
-
-func (r *Rows[T, K, S]) Exec(ctx context.Context, want int64, query string, args ...any) error
-    Exec runs a hand-written write and confirms its row count (when want >= 0).
-
-func (r *Rows[T, K, S]) Exists(ctx context.Context, where func(*Filter)) (bool, error)
-    Exists reports whether any undeleted row in the session's row scope matches
-    where (a Filter builder callback; nil checks whether any live row exists).
-
-func (r *Rows[T, K, S]) ExistsBy(ctx context.Context, where string, values ...any) (bool, error)
-    ExistsBy reports whether any undeleted row in the session's row scope
-    matches where (a static predicate over bound "?" markers).
-
-func (r *Rows[T, K, S]) Find(ctx context.Context, where func(*Filter), l Listing) ([]T, error)
-    Find reads undeleted rows matching where without running COUNT(*).
+func (r *Rows[T, K, S]) Exists(ctx context.Context) (bool, error)
+    Exists reports whether any undeleted row exists in the session's row scope.
 
 func (r *Rows[T, K, S]) Get(ctx context.Context, key K) (*T, error)
     Get reads the undeleted row key without a lock; nil when missing.
-
-func (r *Rows[T, K, S]) GetBy(ctx context.Context, where string, values ...any) (*T, error)
-    GetBy reads the first undeleted row (in Order) matching where; nil when
-    missing. where is a static predicate over bound "?" markers.
 
 func (r *Rows[T, K, S]) GetMany(ctx context.Context, keys []K) ([]T, error)
     GetMany reads all undeleted rows whose key is in keys within the session
@@ -1350,27 +1101,12 @@ func (r *Rows[T, K, S]) InsertReturning(ctx context.Context, row *T, columns ...
     InsertReturning writes row and scans the named columns (or all table columns
     when columns is empty) back into row via RETURNING.
 
-func (r *Rows[T, K, S]) Iter(ctx context.Context, where func(*Filter), l Listing) iter.Seq2[T, error]
-    Iter streams a Find query, applying the same scope, ordering, paging
-    and lock mode. Breaking the range closes the cursor. Locked rows retain
-    once-column snapshots.
-
-func (r *Rows[T, K, S]) List(ctx context.Context, where func(*Filter), l Listing) ([]T, int64, error)
-    List reads undeleted rows matching where for the listing plus total
-    count according to l.Count (CountExact default, CountNone returns -1,
-    CountEstimate reads PostgreSQL pg_class.reltuples).
-
-func (r *Rows[T, K, S]) ListKeyset(ctx context.Context, where func(*Filter), l KeysetListing) (KeysetPage[T], error)
-    ListKeyset reads one cursor-paginated page of undeleted rows matching where
-    in deterministic (SortColumn, key...) order without OFFSET. Invalid listing
-    options return an error before the filter callback or database is used.
+func (r *Rows[T, K, S]) Iter(ctx context.Context) iter.Seq2[T, error]
+    Iter streams all undeleted rows in the session's row scope in default Order.
+    Breaking the range closes the cursor cleanly.
 
 func (r *Rows[T, K, S]) Lock(ctx context.Context, key K) (*T, error)
     Lock reads the undeleted row key FOR UPDATE; nil when missing.
-
-func (r *Rows[T, K, S]) LockBy(ctx context.Context, where string, values ...any) (*T, error)
-    LockBy reads and locks (FOR UPDATE) the first undeleted row (in Order)
-    matching where; nil when missing. The row's once columns are remembered.
 
 func (r *Rows[T, K, S]) LockMany(ctx context.Context, keys []K) ([]T, error)
     LockMany reads and locks (FOR UPDATE) all undeleted rows whose key is
@@ -1387,41 +1123,9 @@ func (r *Rows[T, K, S]) SaveReturning(ctx context.Context, row *T, columns ...st
     columns (or all columns when empty) back into row via RETURNING. No row
     matched returns the conflict error.
 
-func (r *Rows[T, K, S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
-    Scan runs a hand-written single-row SELECT.
-
-func (r *Rows[T, K, S]) Scope() *Filter
-    Scope starts a Filter seeded with the session scope predicate (none on an
-    unscoped session) and soft-delete predicate. A rejected binding yields a
-    FALSE predicate without consulting the session.
-
-func (r *Rows[T, K, S]) Select(ctx context.Context, query string, args ...any) ([]T, error)
-    Select scans every row of a hand-written SELECT over Table.Cols().
-
-func (r *Rows[T, K, S]) SelectIter(ctx context.Context, query string, args ...any) iter.Seq2[T, error]
-    SelectIter streams a hand-written SELECT over Table.Cols().
-
-func (r *Rows[T, K, S]) Set(ctx context.Context, row T, columns ...string) error
-    Set writes only the named columns of the undeleted row (no version check).
-
-func (r *Rows[T, K, S]) SetExpr(ctx context.Context, key K, assignments ...Assignment) error
-    SetExpr applies assignments to one live row by key within the session scope.
-    Like Set, it checks the affected row count and does not perform version CAS.
-    Key, scope, deleted, version and once columns cannot be expression targets.
-
-func (r *Rows[T, K, S]) SetWhere(ctx context.Context, row T, columns []string, where string, values ...any) (bool, error)
-    SetWhere writes only the named columns of the undeleted row matching key
-    (and scope when declared) plus an extra static SQL predicate over "?"
-    placeholders. Reports whether a row matched; zero rows is not an error.
-
 func (r *Rows[T, K, S]) SoftDelete(ctx context.Context, row T) error
     SoftDelete is a Save of a row whose deleted column is marked deleted
     (non-nil *time.Time, true bool, or configured DeletedValue).
-
-func (r *Rows[T, K, S]) UpdateWhere(ctx context.Context, row T, where string, values ...any) (bool, error)
-    UpdateWhere writes every updatable column of the undeleted row matching key
-    (and scope/version when declared) plus an extra static SQL predicate over
-    "?" placeholders. Reports whether a row matched; zero rows is not an error.
 
 func (r *Rows[T, K, S]) Upsert(ctx context.Context, plan *UpsertPlan[T, K, S], row *T) (bool, error)
     Upsert executes a pre-declared UpsertPlan for row. Returns (true, nil) when
@@ -1628,14 +1332,6 @@ type SQLSpec struct {
     read-scan no-ops so table structs declared for Define can be shared directly
     with DefineSQL*.
 
-type ScalarAggregates struct {
-	Max, Min, Sum, Avg []string
-}
-    ScalarAggregates declares the columns to verify for each PostgreSQL
-    aggregate. Only listed pairs enter the definition and SQL snapshot. Runtime
-    calls may still use any declared column compatible with the PostgreSQL
-    function.
-
 type Session[S any] interface {
 	Scope() S
 	Unscoped() bool
@@ -1753,7 +1449,7 @@ type SoftDelete struct {
     (is_deleted = FALSE).
 
 type SortDirection uint8
-    SortDirection selects the order of a composed query. SortDefault uses the
+    SortDirection selects the order of a list query. SortDefault uses the
     primary term's fixed direction when set, then the QueryOrderSpec's default.
 
 const (
@@ -1794,8 +1490,8 @@ type StatementMeta struct {
 	Logger     *slog.Logger
 	NoRowsOK   bool
 }
-    StatementMeta carries descriptor statement metadata from a Table, View or
-    Query binding down to a session-level Observer via context.
+    StatementMeta carries descriptor statement metadata from a Table or SQL
+    binding down to a session-level Observer via context.
 
 func StatementMetaFrom(ctx context.Context) (StatementMeta, bool)
     StatementMetaFrom extracts descriptor statement metadata previously attached
@@ -1878,6 +1574,9 @@ type StatementShape struct {
     StatementShape describes the inputs, results, effects and minimum grants for
     one SQL string in Definition.Statements under the same key.
 
+func (s StatementShape) Clone() StatementShape
+    Clone returns a deep copy of s.
+
 type Table[T, K, S any] struct {
 	descriptor[T, S]
 
@@ -1900,13 +1599,12 @@ func (t *Table[T, K, S]) AllowsDelete() bool
     AllowsDelete reports whether the table permits physical deletes.
 
 func (t *Table[T, K, S]) Bind(s Session[S]) *Rows[T, K, S]
-    Bind binds the table's fixed and legacy operations to a session. A table
-    registered with DefinePlanSource returns ErrOperationDenied from these
-    operations. Bind its typed plans directly to the session.
+    Bind binds the table's fixed CRUD and lifecycle operations to a session.
+    A table registered with DefinePlanSource returns ErrOperationDenied from
+    these operations. Bind its typed plans directly to the session.
 
 func (t *Table[T, K, S]) Cols() string
-    Cols is the select list, for hand-written statements scanned with
-    Rows.Select.
+    Cols is the comma-separated column list in struct field order.
 
 func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) *UpsertPlan[T, K, S]
     DefineUpsert validates spec against t, registers its SQL statement under key
@@ -1917,8 +1615,8 @@ func (d *Table) Definition() Definition
     Definition returns a deep copy of the current registry entry.
 
 func (t *Table[T, K, S]) Insert() string
-    Insert is the INSERT base without RETURNING, for hand-written variants.
-    WriteUpdateOnly has no INSERT base and returns an empty string.
+    Insert is the INSERT base without RETURNING. WriteUpdateOnly returns an
+    empty string.
 
 func (t *Table[T, K, S]) InsertColumns() []string
     InsertColumns returns the columns bound from each input row for INSERT and
@@ -1941,10 +1639,6 @@ func (t *Table[T, K, S]) RequiresFunction(signature string) *Table[T, K, S]
     RequiresFunction registers an additional privilege required by this
     descriptor.
 
-func (d *Table) Statement(key, query string, opts ...StatementOption) string
-    Statement registers hand-written SQL for verification and observation.
-    Keys are unique within a table or view.
-
 func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) (*UpsertPlan[T, K, S], error)
     TryDefineUpsert validates spec and builds an UpsertPlan without recording it
     in the Registry.
@@ -1960,23 +1654,18 @@ type TableSpec[T, K any] struct {
 	// ReadOnly restricts this table to read operations only: no INSERT/UPDATE/DELETE
 	// statements or write privileges are derived, and write methods return ErrReadOnly.
 	ReadOnly bool
-	// AllowDelete opts this table into physical DELETE statements (Delete / DeleteWhere)
+	// AllowDelete opts this table into physical DELETE statements (Delete)
 	// and derives the table-level DELETE privilege for sqlcheck. Cannot combine with ReadOnly.
 	AllowDelete bool
-	// GroupBy whitelists declared columns for CountBy aggregates and records
-	// per-column count_by_<col> statements in Definition for sqlcheck verification.
-	GroupBy []string
-	// Aggregates registers scalar function/column pairs for sqlcheck verification.
-	Aggregates ScalarAggregates
 	// WriteMode restricts derived SQL, privileges and bound operations. An explicit
-	// mode excludes ReadOnly and AllowDelete and rejects hand-written SQL on Rows.
+	// mode excludes ReadOnly and AllowDelete.
 	WriteMode WriteMode
 	// UpdateColumns limits WriteUpdateOnly to these columns, in descriptor order.
 	// Nil selects every updatable column. A version column must be included.
 	UpdateColumns []string
 }
-    TableSpec declares one table of rows T keyed by K: the qualified name,
-    the default order of List, optional SoftDelete config, and the row type's
+    TableSpec declares one table of rows T keyed by K: the qualified name, the
+    default order of All/Iter, optional SoftDelete config, and the row type's
     db tags, read once by Define. Tag options: key, serial, scope, deleted,
     version, once, json, zero, array, secret.
 
@@ -2064,29 +1753,18 @@ type View[T, S any] struct {
 	descriptor[T, S]
 	// Has unexported fields.
 }
-    View is the compiled row shape for a hand-written query.
+    View is a compiled named row projection registered on a Registry for typed
+    query plans (tabula/plan) and schema verification (sqlcheck).
 
 func DefineView[T, S any](r *Registry[S], spec ViewSpec[T]) *View[T, S]
-    DefineView validates v against r (panicking on declaration mistakes at
+    DefineView validates spec against r (panicking on declaration mistakes at
     package initialization) and records it in r.DefinedViews().
-
-func (v *View[T, S]) Bind(s Session[S]) *ViewRows[T, S]
-    Bind binds this projection to the scope of s.
 
 func (v *View[T, S]) Cols() string
     Cols returns the comma-separated select column list in struct field order.
 
-func (v *View[T, S]) ColsAs(alias string) string
-    ColsAs returns the select column list qualified with table alias (e.g.
-    "c.id, c.name").
-
-func (v *View[T, S]) DefineQuery(key string, spec QuerySpec, opts ...StatementOption) *Query[T, S]
-    DefineQuery validates spec against v, registers C3 verification variants
-    in v's ViewDefinition.Statements, and returns a compiled Query handle.
-    Panics on declaration mistakes at package initialization.
-
-func (v *View[T, S]) Definition() ViewDefinition
-    Definition returns a deep copy of the registered view metadata.
+func (d *View) Definition() Definition
+    Definition returns a deep copy of the current registry entry.
 
 func (d *View) Name() string
     Name returns the name supplied at definition time.
@@ -2102,50 +1780,19 @@ func (v *View[T, S]) RequiresFunction(signature string) *View[T, S]
     RequiresFunction registers an additional privilege required by this
     descriptor.
 
-func (v *View[T, S]) SelectAs(aliases map[string]string) string
-    SelectAs generates a JOIN SELECT list from prefix-to-table-alias mappings
-    (e.g. aliases{"o_": "o", "c_": "c"} produces "o.id AS o_id, ..., c.id AS
-    c_id"). Columns whose prefix is not in aliases are emitted as their plain
-    name.
-
-func (d *View) Statement(key, query string, opts ...StatementOption) string
-    Statement registers hand-written SQL for verification and observation.
-    Keys are unique within a table or view.
-
-func (v *View[T, S]) TryDefineQuery(key string, spec QuerySpec, opts ...StatementOption) (*Query[T, S], error)
-    TryDefineQuery validates and compiles spec against v without registering C3
-    variants in the registry.
-
-type ViewDefinition Definition
-    ViewDefinition describes a registered query projection.
-
-type ViewRows[T, S any] struct{ readBinding[T, S] }
-    ViewRows decodes hand-written SQL using the bound projection.
-
-func (r *ViewRows[T, S]) Iter(ctx context.Context, query string, args ...any) iter.Seq2[T, error]
-    Iter decodes rows as they arrive. Breaking the range releases the cursor.
-
-func (r *ViewRows[T, S]) One(ctx context.Context, query string, args ...any) (*T, error)
-    One reads at most one row. A missing row returns nil, nil.
-
-func (r *ViewRows[T, S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
-    Scan executes a scalar single-row query with the registry error policy.
-
-func (r *ViewRows[T, S]) Select(ctx context.Context, query string, args ...any) ([]T, error)
-    Select decodes all rows of query.
-
-func (r *ViewRows[T, S]) WithLogger(logger *slog.Logger) *ViewRows[T, S]
-    WithLogger returns a handle with a per-binding logger override.
+type ViewDefinition = Definition
+    ViewDefinition describes a registered query projection or SQL declaration.
 
 type ViewSpec[T any] struct {
 	Name    string
 	Columns []Column[T]
 }
     ViewSpec declares a read-only row projection T (such as a JOIN result,
-    summary, or auxiliary lookup table) without requiring a key, scope, deleted,
-    or version column. It reuses the Registry's db-tag codecs (UUID, JSON, Zero,
-    Array, custom Scanner/Valuer) and supports nested struct column prefixes
-    (e.g. `Job JobRow` tagged `db:"j_"` maps j_id, j_code, ...).
+    summary, PostgreSQL view, or typed-plan output shape) without requiring
+    a key, scope, deleted, or version column. It reuses the Registry's db-tag
+    codecs (UUID, JSON, Zero, Array, custom Scanner/Valuer) and supports nested
+    struct column prefixes (e.g. `Job JobRow` tagged `db:"j_"` maps j_id,
+    j_code, ...).
 
 type WriteMode uint8
     WriteMode selects the operations a table derives and accepts on bound Rows.
@@ -4806,7 +4453,10 @@ func VerifyStatementsUsing(ctx context.Context, verifier Verifier, defs []tabula
 
 func VerifyViewSchema(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, families map[string][]string) ([]string, error)
     VerifyViewSchema verifies column alignment for views (including PostgreSQL
-    regular views and materialized views) against db.
+    regular views and materialized views) against db. Named SQL declarations
+    (DefineSQL, DefineSQLExec, DefineSQLReturning, DefineSQLList) stored
+    alongside views in Registry.DefinedViews are skipped because they are
+    queries, not physical database views.
 
 func VerifyViewStatements(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, role string) ([]string, error)
     VerifyViewStatements prepares and explains every registered statement across
@@ -5207,15 +4857,15 @@ type SQLInventory struct {
     and reports unreviewed dynamic SQL and stale exceptions.
 
 func CollectSQL(ctx context.Context, cfg InventoryConfig) (SQLInventory, error)
-    CollectSQL resolves Go types and constants using the installed Go toolchain,
-    including aliases and imported constants. It recognizes View.DefineQuery,
-    View.TryDefineQuery, and single-table aggregate calls (Max, Min, Sum,
-    Avg, CountBy, Exists) as static sites when their key or column is
-    compile-time constant, and collects typed call sites for CallTargets /
-    AuditSecurityCalls. Typed row declarations and executions are built-in
-    sites. Indirect plan handles can be resolved through SQLBinding.Definition
-    and SQLBinding.Plan. Raw SQL methods and additional call targets are
-    optional.
+    CollectSQL resolves Go types and constants using the installed Go
+    toolchain, including aliases and imported constants. It recognizes
+    named SQL declarations (DefineSQL, DefineSQLExec, DefineSQLReturning,
+    DefineSQLList and their Try* variants) and Rows.Exists as static sites
+    when their declaration name is a compile-time constant, and collects typed
+    call sites for CallTargets / AuditSecurityCalls. Typed row declarations and
+    executions are built-in sites. Indirect plan handles can be resolved through
+    SQLBinding.Definition and SQLBinding.Plan. Raw SQL methods and additional
+    call targets are optional.
 
 func (inv SQLInventory) BindRoles(bindings map[string]SQLBinding) (RoleStatements, error)
     BindRoles produces a workload from the collected SQL. Missing and stale

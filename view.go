@@ -1,39 +1,34 @@
 package tabula
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"iter"
-	"log/slog"
 	"reflect"
 	"strings"
 	"time"
 )
 
-// ViewSpec declares a read-only row projection T (such as a JOIN result, summary,
-// or auxiliary lookup table) without requiring a key, scope, deleted, or
-// version column. It reuses the Registry's db-tag codecs (UUID, JSON, Zero,
-// Array, custom Scanner/Valuer) and supports nested struct column prefixes
-// (e.g. `Job JobRow` tagged `db:"j_"` maps j_id, j_code, ...).
+// ViewSpec declares a read-only row projection T (such as a JOIN result,
+// summary, PostgreSQL view, or typed-plan output shape) without requiring a
+// key, scope, deleted, or version column. It reuses the Registry's db-tag
+// codecs (UUID, JSON, Zero, Array, custom Scanner/Valuer) and supports nested
+// struct column prefixes (e.g. `Job JobRow` tagged `db:"j_"` maps j_id, j_code, ...).
 type ViewSpec[T any] struct {
 	Name    string
 	Columns []Column[T]
 }
 
-// View is the compiled row shape for a hand-written query.
+// View is a compiled named row projection registered on a Registry for
+// typed query plans (tabula/plan) and schema verification (sqlcheck).
 type View[T, S any] struct {
 	descriptor[T, S]
 	colList string
 }
 
-// ViewDefinition describes a registered query projection.
-type ViewDefinition Definition
+// ViewDefinition describes a registered query projection or SQL declaration.
+type ViewDefinition = Definition
 
-// Definition returns a deep copy of the registered view metadata.
-func (v *View[T, S]) Definition() ViewDefinition { return ViewDefinition(v.descriptor.Definition()) }
-
-// DefineView validates v against r (panicking on declaration mistakes at
+// DefineView validates spec against r (panicking on declaration mistakes at
 // package initialization) and records it in r.DefinedViews().
 func DefineView[T, S any](r *Registry[S], spec ViewSpec[T]) *View[T, S] {
 	d, err := TryDefineView(r, spec)
@@ -44,7 +39,7 @@ func DefineView[T, S any](r *Registry[S], spec ViewSpec[T]) *View[T, S] {
 	return d
 }
 
-// TryDefineView validates v without recording it in r.
+// TryDefineView validates spec without recording it in r.
 func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], error) {
 	if r == nil {
 		return nil, errors.New("tabula.DefineView: registry is required")
@@ -142,70 +137,3 @@ func (v *View[T, S]) tagged(f reflect.StructField, index []int, namePrefix, tag 
 
 // Cols returns the comma-separated select column list in struct field order.
 func (v *View[T, S]) Cols() string { return v.colList }
-
-// ColsAs returns the select column list qualified with table alias (e.g. "c.id, c.name").
-func (v *View[T, S]) ColsAs(alias string) string {
-	alias = strings.TrimSpace(alias)
-	if alias == "" {
-		return v.colList
-	}
-	out := make([]string, len(v.cols))
-	for i, c := range v.cols {
-		out[i] = alias + "." + c.name
-	}
-	return strings.Join(out, ", ")
-}
-
-// SelectAs generates a JOIN SELECT list from prefix-to-table-alias mappings
-// (e.g. aliases{"o_": "o", "c_": "c"} produces "o.id AS o_id, ..., c.id AS c_id").
-// Columns whose prefix is not in aliases are emitted as their plain name.
-func (v *View[T, S]) SelectAs(aliases map[string]string) string {
-	out := make([]string, len(v.cols))
-	for i, c := range v.cols {
-		if alias := strings.TrimSpace(aliases[c.prefix]); alias != "" {
-			if c.prefix != "" {
-				out[i] = alias + "." + strings.TrimPrefix(c.name, c.prefix) + " AS " + c.name
-			} else {
-				out[i] = alias + "." + c.name
-			}
-			continue
-		}
-		out[i] = c.name
-	}
-	return strings.Join(out, ", ")
-}
-
-// Bind binds this projection to the scope of s.
-func (v *View[T, S]) Bind(s Session[S]) *ViewRows[T, S] {
-	return &ViewRows[T, S]{readBinding: bindReader(&v.descriptor, s)}
-}
-
-// ViewRows decodes hand-written SQL using the bound projection.
-type ViewRows[T, S any] struct{ readBinding[T, S] }
-
-// WithLogger returns a handle with a per-binding logger override.
-func (r *ViewRows[T, S]) WithLogger(logger *slog.Logger) *ViewRows[T, S] {
-	clone := *r
-	clone.logger = logger
-	return &clone
-}
-
-// One reads at most one row. A missing row returns nil, nil.
-func (r *ViewRows[T, S]) One(ctx context.Context, query string, args ...any) (*T, error) {
-	return r.one(ctx, "view", r.d.lookupMeta(query, "view"), query, args)
-}
-
-// Select decodes all rows of query.
-func (r *ViewRows[T, S]) Select(ctx context.Context, query string, args ...any) ([]T, error) {
-	return r.selectOp(ctx, "view", r.d.lookupMeta(query, "view"), query, args)
-}
-
-// Iter decodes rows as they arrive. Breaking the range releases the cursor.
-func (r *ViewRows[T, S]) Iter(ctx context.Context, query string, args ...any) iter.Seq2[T, error] {
-	return r.stream(ctx, "view_iter", r.d.lookupMeta(query, "view_iter"), query, args)
-}
-
-// Scan executes a scalar single-row query with the registry error policy.
-func (r *ViewRows[T, S]) Scan(ctx context.Context, query string, args []any, dest ...any) error {
-	return r.scan(ctx, "scan", r.d.lookupMeta(query, "scan"), query, args, dest...)
-}

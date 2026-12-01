@@ -36,6 +36,22 @@ const (
 	RoleVersion
 )
 
+// String returns the canonical db tag role name, or empty string for RolePlain.
+func (r ColumnRole) String() string {
+	switch r {
+	case RoleKey:
+		return "key"
+	case RoleScope:
+		return "scope"
+	case RoleDeleted:
+		return "deleted"
+	case RoleVersion:
+		return "version"
+	default:
+		return ""
+	}
+}
+
 // DeleteKind mirrors tabula's soft-delete configuration kind.
 type DeleteKind uint8
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
 // UpsertSpec declares a controlled PostgreSQL INSERT ... ON CONFLICT statement.
@@ -44,7 +46,7 @@ func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...State
 	if err != nil {
 		panic(err)
 	}
-	t.registerStatement(key, plan.sql, "", opts)
+	t.registerStatement(key, plan.sql, "")
 	if t.reg.SQLAuthority().DeniesLegacySQL() {
 		method := CallExec
 		if len(plan.retIdx) > 0 {
@@ -126,7 +128,7 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 				return nil, fail("update column %s declared twice", col)
 			}
 			c := t.cols[idx]
-			if c.role == keyRole || c.role == scopeRole {
+			if c.role == planrt.RoleKey || c.role == planrt.RoleScope {
 				return nil, fail("column %s (%s) cannot be updated on conflict", col, c.role)
 			}
 			if c.once {

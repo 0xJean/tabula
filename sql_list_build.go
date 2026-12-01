@@ -108,12 +108,13 @@ func (l *SQLList[Row, Args, S]) resolveOrder(sortKey string, dir SortDirection) 
 }
 
 type listSlotTable[Args any] struct {
-	args   *compiledSQLArgs[Args]
-	scope  resolvedSQLScope
-	allSec bool
-	byName map[string]int
-	slots  []sqlParamSlot
-	inputs []ShapeInput
+	args         *compiledSQLArgs[Args]
+	scope        resolvedSQLScope
+	allSec       bool
+	byName       map[string]int
+	scopeColSlot int
+	slots        []sqlParamSlot
+	inputs       []ShapeInput
 }
 
 func newListSlotTable[Args any](args *compiledSQLArgs[Args], scope resolvedSQLScope, allSec bool) *listSlotTable[Args] {
@@ -123,6 +124,16 @@ func newListSlotTable[Args any](args *compiledSQLArgs[Args], scope resolvedSQLSc
 		allSec: allSec,
 		byName: make(map[string]int),
 	}
+}
+
+func (t *listSlotTable[Args]) allocScopeColumnSlot() int {
+	if t.scopeColSlot > 0 {
+		return t.scopeColSlot
+	}
+	t.slots = append(t.slots, sqlParamSlot{name: "scope", isScope: true, secret: t.allSec})
+	t.inputs = append(t.inputs, ShapeInput{Name: "scope", Scope: true, Secret: t.allSec, AllowedTypes: slices.Clone(t.scope.types)})
+	t.scopeColSlot = len(t.slots)
+	return t.scopeColSlot
 }
 
 func (t *listSlotTable[Args]) slotFor(name string, forceSecret bool) (int, error) {
@@ -160,7 +171,7 @@ func (t *listSlotTable[Args]) rewrite(frag namedFragment, forceSecret bool) (str
 	})
 }
 
-func (l *SQLList[Row, Args, S]) appendWhere(tbl *listSlotTable[Args], enabled []int) ([]string, error) {
+func (l *SQLList[Row, Args, S]) appendWhere(tbl *listSlotTable[Args], enabled []int, scoped bool) ([]string, error) {
 	var whereParts []string
 	if l.hasWhere {
 		wSQL, err := tbl.rewrite(l.whereFrag, false)
@@ -168,6 +179,13 @@ func (l *SQLList[Row, Args, S]) appendWhere(tbl *listSlotTable[Args], enabled []
 			return nil, err
 		}
 		whereParts = append(whereParts, "("+wSQL+")")
+	}
+	if l.scope.mode == scopeColumns && scoped {
+		slot := tbl.allocScopeColumnSlot()
+		holder := "$" + strconv.Itoa(slot)
+		for _, col := range l.scope.cols {
+			whereParts = append(whereParts, "("+col+" = "+holder+")")
+		}
 	}
 	for _, idx := range enabled {
 		f := l.filters[idx]
@@ -180,13 +198,13 @@ func (l *SQLList[Row, Args, S]) appendWhere(tbl *listSlotTable[Args], enabled []
 	return whereParts, nil
 }
 
-func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, sortKey string, dir SortDirection, withOffset, withKeysetLimit, withAfter bool) (builtSQLListVariant, error) {
+func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, scoped bool, sortKey string, dir SortDirection, withOffset, withKeysetLimit, withAfter bool) (builtSQLListVariant, error) {
 	tbl := newListSlotTable(l.args, l.scope, l.meta.secret)
 	selSQL, err := tbl.rewrite(l.selectFrag, false)
 	if err != nil {
 		return builtSQLListVariant{}, err
 	}
-	whereParts, err := l.appendWhere(tbl, enabled)
+	whereParts, err := l.appendWhere(tbl, enabled, scoped)
 	if err != nil {
 		return builtSQLListVariant{}, err
 	}
@@ -252,16 +270,17 @@ func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, sortKey string
 	return builtSQLListVariant{
 		sql: b.String(),
 		shape: StatementShape{
-			Inputs:    tbl.inputs,
-			Result:    l.resultFields,
-			Effects:   EffectRead,
-			StructSQL: true,
+			Inputs:       tbl.inputs,
+			Result:       l.resultFields,
+			Effects:      EffectRead,
+			UnscopedOnly: l.scope.mode == scopeColumns && !scoped,
+			StructSQL:    true,
 		},
 		slots: tbl.slots,
 	}, nil
 }
 
-func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int) (builtSQLListVariant, error) {
+func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int, scoped bool) (builtSQLListVariant, error) {
 	tbl := newListSlotTable(l.args, l.scope, l.meta.secret)
 	frag := l.selectFrag
 	if l.hasCountBase {
@@ -271,7 +290,7 @@ func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int) (builtSQLListVa
 	if err != nil {
 		return builtSQLListVariant{}, err
 	}
-	whereParts, err := l.appendWhere(tbl, enabled)
+	whereParts, err := l.appendWhere(tbl, enabled, scoped)
 	if err != nil {
 		return builtSQLListVariant{}, err
 	}
@@ -303,8 +322,9 @@ func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int) (builtSQLListVa
 				Name:         "count",
 				AllowedTypes: slices.Clone(intAllowedTypes),
 			}},
-			Effects:   EffectRead,
-			StructSQL: true,
+			Effects:      EffectRead,
+			UnscopedOnly: l.scope.mode == scopeColumns && !scoped,
+			StructSQL:    true,
 		},
 		slots: tbl.slots,
 	}, nil
@@ -340,63 +360,73 @@ func (l *SQLList[Row, Args, S]) buildVerificationDefinition() (Definition, error
 		}
 		def.Statements[key] = built.sql
 		def.StatementQueries[key] = l.name
-		def.StatementShapes[key] = cloneShape(built.shape)
+		def.StatementShapes[key] = built.shape.Clone()
 		return nil
 	}
-	addSel := func(key string, enabled []int, sortKey string, offset, ksLimit, after bool) error {
-		b, err := l.buildSelectVariant(enabled, sortKey, l.defaultDir, offset, ksLimit, after)
-		return add(key, b, err)
-	}
-	addCnt := func(key string, enabled []int) error {
-		b, err := l.buildCountVariant(enabled)
-		return add(key, b, err)
+	addFamily := func(prefix string, scoped bool) error {
+		addSel := func(key string, enabled []int, sortKey string, offset, ksLimit, after bool) error {
+			b, err := l.buildSelectVariant(enabled, scoped, sortKey, l.defaultDir, offset, ksLimit, after)
+			return add(prefix+key, b, err)
+		}
+		addCnt := func(key string, enabled []int) error {
+			b, err := l.buildCountVariant(enabled, scoped)
+			return add(prefix+key, b, err)
+		}
+		if err := addSel("find", nil, l.defaultSort, false, false, false); err != nil {
+			return err
+		}
+		if err := addSel("page", nil, l.defaultSort, true, false, false); err != nil {
+			return err
+		}
+		if err := addCnt("count", nil); err != nil {
+			return err
+		}
+		if len(l.filters) > 0 {
+			allIdx := make([]int, len(l.filters))
+			for i := range l.filters {
+				allIdx[i] = i
+			}
+			if err := addSel("all.page", allIdx, l.defaultSort, true, false, false); err != nil {
+				return err
+			}
+			if err := addCnt("all.count", allIdx); err != nil {
+				return err
+			}
+		}
+		for i, flt := range l.filters {
+			one := []int{i}
+			if err := addSel("filter."+flt.name+".page", one, l.defaultSort, true, false, false); err != nil {
+				return err
+			}
+			if err := addCnt("filter."+flt.name+".count", one); err != nil {
+				return err
+			}
+		}
+		for _, cs := range l.sorts {
+			if cs.key != l.defaultSort {
+				if err := addSel("sort."+cs.key+".page", nil, cs.key, true, false, false); err != nil {
+					return err
+				}
+			}
+			if l.keyset {
+				if err := addSel("keyset."+cs.key+".first", nil, cs.key, false, true, false); err != nil {
+					return err
+				}
+				if err := addSel("keyset."+cs.key+".after", nil, cs.key, false, true, true); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 
-	if err := addSel("find", nil, l.defaultSort, false, false, false); err != nil {
+	if err := addFamily("", l.scope.mode == scopeColumns); err != nil {
 		return Definition{}, err
 	}
-	if err := addSel("page", nil, l.defaultSort, true, false, false); err != nil {
-		return Definition{}, err
-	}
-	if err := addCnt("count", nil); err != nil {
-		return Definition{}, err
-	}
-	if len(l.filters) > 0 {
-		allIdx := make([]int, len(l.filters))
-		for i := range l.filters {
-			allIdx[i] = i
-		}
-		if err := addSel("all.page", allIdx, l.defaultSort, true, false, false); err != nil {
-			return Definition{}, err
-		}
-		if err := addCnt("all.count", allIdx); err != nil {
+	if l.scope.mode == scopeColumns {
+		if err := addFamily("unscoped.", false); err != nil {
 			return Definition{}, err
 		}
 	}
-	for i, flt := range l.filters {
-		one := []int{i}
-		if err := addSel("filter."+flt.name+".page", one, l.defaultSort, true, false, false); err != nil {
-			return Definition{}, err
-		}
-		if err := addCnt("filter."+flt.name+".count", one); err != nil {
-			return Definition{}, err
-		}
-	}
-	for _, cs := range l.sorts {
-		if cs.key != l.defaultSort {
-			if err := addSel("sort."+cs.key+".page", nil, cs.key, true, false, false); err != nil {
-				return Definition{}, err
-			}
-		}
-		if l.keyset {
-			if err := addSel("keyset."+cs.key+".first", nil, cs.key, false, true, false); err != nil {
-				return Definition{}, err
-			}
-			if err := addSel("keyset."+cs.key+".after", nil, cs.key, false, true, true); err != nil {
-				return Definition{}, err
-			}
-		}
-	}
-
 	return def, nil
 }

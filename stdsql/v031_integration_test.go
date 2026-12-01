@@ -212,7 +212,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 			_, closedErr := retained.Exec(bCtx, "SELECT 1")
 			require.ErrorIs(t, closedErr, tabula.ErrSessionClosed)
 			// Fresh handle is signed and works with sealed registry.
-			_, count, err := tbl.Bind(bs).List(bCtx, nil, tabula.Listing{})
+			count, err := tbl.Bind(bs).Count(bCtx)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), count)
 			return nil
@@ -264,7 +264,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		require.NoError(t, tbl.Bind(s).Insert(txCtx, &row))
 		require.NotZero(t, row.ID)
 
-		for got, err := range tbl.Bind(s).Iter(txCtx, nil, tabula.Listing{}) {
+		for got, err := range tbl.Bind(s).Iter(txCtx) {
 			require.NoError(t, err)
 			requireSessionBusy(t, func() error {
 				_, err := tbl.Bind(s).Get(txCtx, got.ID)
@@ -322,7 +322,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "abort before commit")
 	require.NoError(t, runner.WithinReadOnly(reqCtx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
-		_, n, err := tbl.Bind(s).List(txCtx, nil, tabula.Listing{})
+		n, err := tbl.Bind(s).Count(txCtx)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), n)
 		return nil
@@ -360,7 +360,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 
 		// Early break on Iter via unscoped handle cleanly closes cursor and leaves shared tx usable.
 		var seen int
-		for row, iterErr := range tbl.Bind(all).Iter(txCtx, nil, tabula.Listing{}) {
+		for row, iterErr := range tbl.Bind(all).Iter(txCtx) {
 			require.NoError(t, iterErr)
 			requireSessionBusy(t, func() error {
 				_, err := tbl.Bind(sh.Scoped("t1")).Get(txCtx, row.ID)
@@ -389,9 +389,9 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	require.NoError(t, rawRunner.WithinRaw(reqCtx, "t1", func(txCtx context.Context, rs *stdsql.RawSession[scope]) error {
 		require.NotNil(t, rs.Tx())
 		// Both *RawSession and rs.Session() carry valid proofs for sealed registry.
-		_, n1, err := tbl.Bind(rs).List(txCtx, nil, tabula.Listing{})
+		n1, err := tbl.Bind(rs).Count(txCtx)
 		require.NoError(t, err)
-		_, n2, err := tbl.Bind(rs.Session()).List(txCtx, nil, tabula.Listing{})
+		n2, err := tbl.Bind(rs.Session()).Count(txCtx)
 		require.NoError(t, err)
 		require.Equal(t, n1, n2)
 		return nil
@@ -401,7 +401,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	directPool, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[scope]{}, stdsql.DirectSessionKey(key))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = directPool.Close() })
-	_, n, err := tbl.Bind(directPool.Session("t1")).List(ctx, nil, tabula.Listing{})
+	n, err := tbl.Bind(directPool.Session("t1")).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
 
@@ -409,7 +409,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	unkeyedDirect, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[scope]{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = unkeyedDirect.Close() })
-	_, _, err = tbl.Bind(unkeyedDirect.Session("t1")).List(ctx, nil, tabula.Listing{})
+	_, err = tbl.Bind(unkeyedDirect.Session("t1")).Count(ctx)
 	require.ErrorIs(t, err, tabula.ErrForeignSession)
 
 	// 6. A7 WithinRetry retries retryable error and runs fresh session per attempt.
@@ -444,7 +444,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	_, err = panicSess.Exec(ctx, "SELECT 1")
 	require.ErrorIs(t, err, tabula.ErrSessionClosed)
 	require.NoError(t, runner.WithinReadOnly(reqCtx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
-		_, cnt, err := tbl.Bind(s).List(txCtx, nil, tabula.Listing{})
+		cnt, err := tbl.Bind(s).Count(txCtx)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), cnt)
 		return nil
@@ -453,7 +453,7 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	// 8. Early Iter break must not record an error in runnerTracer.
 	beforeCount := len(runnerTrace.snapshot())
 	require.NoError(t, runner.WithinReadOnly(reqCtx, "all", func(txCtx context.Context, s *stdsql.Session[scope]) error {
-		for _, err := range tbl.Bind(s).Iter(txCtx, nil, tabula.Listing{}) {
+		for _, err := range tbl.Bind(s).Iter(txCtx) {
 			require.NoError(t, err)
 			break
 		}
@@ -482,12 +482,16 @@ func TestBeforeCommitClosesBodyCursor(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
-	runner, err := stdsql.NewRunner(db, stdsql.NoScopePolicy(), stdsql.RunnerOptions{})
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	runner, err := stdsql.NewRunner(db, stdsql.NoScopePolicy(), stdsql.RunnerOptions{SQLAuthority: reg.SQLAuthority()})
 	require.NoError(t, err)
 	type row struct {
 		N int `db:"n"`
 	}
-	view := tabula.DefineView(tabula.NewRegistry(tabula.RegistryConfig[struct{}]{}), tabula.ViewSpec[row]{Name: "numbers"})
+	numbers := tabula.DefineSQL[row, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name: "numbers",
+		SQL:  "SELECT generate_series(1,2) AS n",
+	})
 	var old *stdsql.Session[struct{}]
 	opts := stdsql.RunOptions[struct{}]{BeforeCommit: func(ctx context.Context, fresh *stdsql.Session[struct{}]) error {
 		var n int
@@ -502,7 +506,7 @@ func TestBeforeCommitClosesBodyCursor(t *testing.T) {
 	go func() {
 		done <- runner.WithinWith(ctx, struct{}{}, opts, func(ctx context.Context, s *stdsql.Session[struct{}]) error {
 			old = s
-			next, stop := iter.Pull2(view.Bind(s).Iter(ctx, "SELECT generate_series(1,2)"))
+			next, stop := iter.Pull2(numbers.Bind(s).Iter(ctx, tabula.NoArgs{}))
 			_, err, _ := next()
 			t.Cleanup(stop)
 			return err

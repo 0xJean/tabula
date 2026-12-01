@@ -181,9 +181,31 @@ func VerifySchema(ctx context.Context, db *sql.DB, defs []tabula.Definition, fam
 }
 
 // VerifyViewSchema verifies column alignment for views (including PostgreSQL
-// regular views and materialized views) against db.
+// regular views and materialized views) against db. Named SQL declarations
+// (DefineSQL, DefineSQLExec, DefineSQLReturning, DefineSQLList) stored alongside
+// views in Registry.DefinedViews are skipped because they are queries, not
+// physical database views.
 func VerifyViewSchema(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, families map[string][]string) ([]string, error) {
-	return VerifySchema(ctx, db, ViewsToDefinitions(views), families)
+	physical := make([]tabula.Definition, 0, len(views))
+	for _, v := range views {
+		if isSQLDeclarationDef(v) {
+			continue
+		}
+		physical = append(physical, v)
+	}
+	return VerifySchema(ctx, db, physical, families)
+}
+
+func isSQLDeclarationDef(d tabula.Definition) bool {
+	if len(d.StatementShapes) == 0 {
+		return false
+	}
+	for _, shape := range d.StatementShapes {
+		if !shape.StructSQL {
+			return false
+		}
+	}
+	return true
 }
 
 func loadInstalledColumns(ctx context.Context, db *sql.DB, schema, relation string) (map[string]ColumnInfo, error) {

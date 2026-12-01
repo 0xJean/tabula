@@ -36,7 +36,7 @@ func (d *descriptor[T, S]) prefix() string {
 func (d *descriptor[T, S]) definedColumns() []DefinedColumn {
 	cols := make([]DefinedColumn, len(d.cols))
 	for i, c := range d.cols {
-		cols[i] = DefinedColumn{Name: c.name, GoType: c.goType.String(), Nullable: c.nullable, Role: string(c.role), Once: c.once, Secret: c.secret}
+		cols[i] = DefinedColumn{Name: c.name, GoType: c.goType.String(), Nullable: c.nullable, Role: c.role.String(), Once: c.once, Secret: c.secret}
 	}
 	return cols
 }
@@ -56,21 +56,8 @@ func (d *descriptor[T, S]) Definition() Definition {
 	return cloneDefinition(e.def)
 }
 
-// Statement registers hand-written SQL for verification and observation.
-// Keys are unique within a table or view.
-func (d *descriptor[T, S]) Statement(key, query string, opts ...StatementOption) string {
-	if d.plansOnly {
-		panic(ErrOperationDenied)
-	}
-	if d.reg != nil && d.reg.deny&DenyLegacySQL != 0 {
-		panic(ErrLegacySQL)
-	}
-	return d.registerStatement(key, query, "", opts)
-}
-
-func (d *descriptor[T, S]) registerStatement(key, query, queryKey string, opts []StatementOption) string {
+func (d *descriptor[T, S]) registerStatement(key, query, queryKey string) string {
 	e := d.registered()
-	meta := statementMeta(d.name+"."+key, opts)
 	d.reg.mu.Lock()
 	defer d.reg.mu.Unlock()
 	if queryKey != "" {
@@ -90,7 +77,6 @@ func (d *descriptor[T, S]) registerStatement(key, query, queryKey string, opts [
 		}
 		e.def.StatementQueries[key] = queryKey
 	}
-	e.bySQL[query] = meta
 	return query
 }
 
@@ -102,18 +88,6 @@ func statementMeta(key string, opts []StatementOption) stmtMeta {
 		}
 	}
 	return m
-}
-
-func (d *descriptor[T, S]) lookupMeta(query, action string) stmtMeta {
-	if d.entry != nil {
-		d.reg.mu.RLock()
-		m, ok := d.entry.bySQL[query]
-		d.reg.mu.RUnlock()
-		if ok {
-			return m
-		}
-	}
-	return stmtMeta{key: d.name + "." + action}
 }
 
 func (d *descriptor[T, S]) require(p DefinedPrivilege, err error) {

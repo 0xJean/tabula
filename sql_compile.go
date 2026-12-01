@@ -93,10 +93,10 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 		}
 		colName := prefix + parsed.name
 		options := parsed.options
-		if options["serial"] && (parsed.role != keyRole || !integer(f.Type)) {
+		if options["serial"] && (parsed.role != planrt.RoleKey || !integer(f.Type)) {
 			return fail("row column %s: serial requires an integer key column", colName)
 		}
-		if parsed.role == versionRole && !integer(f.Type) {
+		if parsed.role == planrt.RoleVersion && !integer(f.Type) {
 			return fail("row column %s: version column must be an integer", colName)
 		}
 		wrap, isRaw, err := r.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
@@ -487,14 +487,18 @@ func snapshotSliceValue(v reflect.Value) reflect.Value {
 type resolvedSQLScope struct {
 	mode  scopeMode
 	param string
+	cols  []string
 	types []string
 }
 
-func resolveSQLScope[S any](r *Registry[S], scope QueryScope, fail func(string, ...any) error) (resolvedSQLScope, error) {
+func resolveSQLScope[S any](r *Registry[S], scope QueryScope, allowColumns bool, fail func(string, ...any) error) (resolvedSQLScope, error) {
 	mode := scope.mode
 	unscopedRegistry := r.scopeType == reflect.TypeFor[struct{}]()
 	if mode == scopeUnset {
 		if !unscopedRegistry {
+			if allowColumns {
+				return resolvedSQLScope{}, fail("scoped registry requires explicit Scope (ScopeColumns, ScopeParam, ScopeByRLS or ScopeGlobal)")
+			}
 			return resolvedSQLScope{}, fail("scoped registry requires explicit Scope (ScopeByRLS, ScopeGlobal or ScopeParam)")
 		}
 		mode = scopeGlobal
@@ -503,7 +507,37 @@ func resolveSQLScope[S any](r *Registry[S], scope QueryScope, fail func(string, 
 	case scopeByRLS, scopeGlobal:
 		return resolvedSQLScope{mode: mode}, nil
 	case scopeColumns:
-		return resolvedSQLScope{}, fail("ScopeColumns is not supported on DefineSQL* (use ScopeParam, ScopeByRLS or ScopeGlobal)")
+		if !allowColumns {
+			return resolvedSQLScope{}, fail("ScopeColumns is only supported on DefineSQLList (use ScopeParam, ScopeByRLS or ScopeGlobal)")
+		}
+		if unscopedRegistry {
+			return resolvedSQLScope{}, fail("ScopeColumns requires a scoped registry (S != struct{})")
+		}
+		if len(scope.cols) == 0 {
+			return resolvedSQLScope{}, fail("ScopeColumns requires at least one column")
+		}
+		types, err := r.scopeAllowedTypes()
+		if err != nil {
+			return resolvedSQLScope{}, fail("ScopeColumns: %w", err)
+		}
+		seen := make(map[string]bool, len(scope.cols))
+		cols := make([]string, 0, len(scope.cols))
+		for _, rawCol := range scope.cols {
+			col := strings.TrimSpace(rawCol)
+			if col == "" {
+				return resolvedSQLScope{}, fail("invalid scope column %q", rawCol)
+			}
+			toks, err := pgstmt.ScanFragment(col)
+			if err != nil || !fixedRelationName(toks) {
+				return resolvedSQLScope{}, fail("invalid scope column %q", rawCol)
+			}
+			if seen[col] {
+				return resolvedSQLScope{}, fail("duplicate scope column %q", col)
+			}
+			seen[col] = true
+			cols = append(cols, col)
+		}
+		return resolvedSQLScope{mode: scopeColumns, cols: cols, types: types}, nil
 	case scopeParam:
 		if unscopedRegistry {
 			return resolvedSQLScope{}, fail("ScopeParam requires a scoped registry (S != struct{})")
@@ -542,7 +576,7 @@ func (r *Registry[S]) recordSQLDefinition(def Definition) (*registration, error)
 			return nil, fmt.Errorf("%s: SQL declaration %q already registered", r.prefix, def.Name)
 		}
 	}
-	e := &registration{id: new(planrt.EntryID), def: cloneDefinition(def), bySQL: make(map[string]stmtMeta)}
+	e := &registration{id: new(planrt.EntryID), def: cloneDefinition(def)}
 	r.views = append(r.views, e)
 	return e, nil
 }

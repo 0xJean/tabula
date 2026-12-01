@@ -151,10 +151,6 @@ func (r *Registry[S]) effectiveLogger(override *slog.Logger) *slog.Logger {
 	return r.log.logger
 }
 
-func (r *Registry[S]) logEmit(ctx context.Context, override *slog.Logger, scopeStr string, ev logEvent) {
-	emitLog(ctx, r.log, r.effectiveLogger(override), r.errors.Sanitize, scopeStr, "", ev)
-}
-
 func emitLog(ctx context.Context, ls *logState, logger *slog.Logger, sanitize func(error) string, scopeStr, role string, ev logEvent) {
 	if ls == nil || logger == nil {
 		return

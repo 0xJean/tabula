@@ -138,6 +138,18 @@ func (e *errSession) Scan(ctx context.Context, q string, args []any, dest ...any
 	}
 	return e.fakeSession.Scan(ctx, q, args, dest...)
 }
+func (e *errSession) ExecAuthorized(ctx context.Context, call AuthorizedStatement) (int64, error) {
+	return e.Exec(ctx, call.shape.SQL, call.args...)
+}
+func (e *errSession) ScanAuthorized(ctx context.Context, call AuthorizedStatement, dest ...any) error {
+	return e.Scan(ctx, call.shape.SQL, call.args, dest...)
+}
+func (e *errSession) EachAuthorized(ctx context.Context, call AuthorizedStatement, decode func(func(...any) error) error) error {
+	if e.scanErr != nil {
+		return e.scanErr
+	}
+	return e.Each(ctx, call.shape.SQL, call.args, decode)
+}
 
 func TestLoggingSpec(t *testing.T) {
 	// Deterministic clock: each call advances by step.
@@ -171,8 +183,16 @@ func TestLoggingSpec(t *testing.T) {
 		},
 	})
 	tbl := Define(reg, TableSpec[secretRow, int64]{Name: "public.accounts"})
-	quietStmt := tbl.Statement("heartbeat", "SELECT 1", Quiet())
-	secretStmt := tbl.Statement("verify_secret", "SELECT "+tbl.Cols()+" FROM public.accounts WHERE password_hash = $1", Secret())
+	type heartbeatRow struct {
+		One int `db:"one"`
+	}
+	type secretArgs struct {
+		Hash string `db:"hash"`
+	}
+	quietStmt := DefineSQL[heartbeatRow, NoArgs](reg, SQLSpec{
+		Name: "public.accounts.heartbeat", SQL: "SELECT 1 AS one", Scope: ScopeGlobal(), Observe: []StatementOption{Quiet()},
+	})
+	secretSQL := "SELECT " + tbl.Cols() + " FROM public.accounts WHERE password_hash = @hash"
 
 	sess := &errSession{fakeSession: fakeSession{tenant: "t-9", execRows: 1}}
 	rows := tbl.Bind(sess)
@@ -223,16 +243,18 @@ func TestLoggingSpec(t *testing.T) {
 
 	// Quiet() suppresses LogSlow and LogAll on success, but still logs failures.
 	handler.reset()
-	var one int
-	require.NoError(t, rows.Scan(t.Context(), quietStmt, nil, &one))
+	_, err := quietStmt.Bind(sess).All(t.Context(), NoArgs{})
+	require.NoError(t, err)
 	require.Empty(t, handler.snapshot())
 	levelVar.Set(LogAll)
-	require.NoError(t, rows.Scan(t.Context(), quietStmt, nil, &one))
+	_, err = quietStmt.Bind(sess).All(t.Context(), NoArgs{})
+	require.NoError(t, err)
 	require.Empty(t, handler.snapshot())
 	sess.scanErr = errors.New("db down")
-	require.Error(t, rows.Scan(t.Context(), quietStmt, nil, &one))
+	_, err = quietStmt.Bind(sess).All(t.Context(), NoArgs{})
+	require.Error(t, err)
 	require.Len(t, handler.snapshot(), 1)
-	require.Equal(t, "public.accounts.heartbeat", handler.snapshot()[0].attrs["tabula.key"])
+	require.Equal(t, "public.accounts.heartbeat.sql", handler.snapshot()[0].attrs["tabula.key"])
 	sess.scanErr = nil
 
 	// 4. ValuesAllowed: non-secret columns logged, secret column & Secret() stmt always "[redacted]".
@@ -249,7 +271,9 @@ func TestLoggingSpec(t *testing.T) {
 		},
 	})
 	tbl2 := Define(regAllowed, TableSpec[secretRow, int64]{Name: "public.accounts"})
-	secretStmt2 := tbl2.Statement("verify_secret", secretStmt, Secret())
+	secretStmt2 := DefineSQL[secretRow, secretArgs](regAllowed, SQLSpec{
+		Name: "public.accounts.verify_secret", SQL: secretSQL, Scope: ScopeGlobal(), Observe: []StatementOption{Secret()},
+	})
 	rows2 := tbl2.Bind(sess)
 
 	require.NoError(t, rows2.Insert(t.Context(), &secretRow{ID: 4, Tenant: "t-9", Username: "dave", PasswordHash: "NEVER_LEAK_ME"}))
@@ -261,11 +285,11 @@ func TestLoggingSpec(t *testing.T) {
 	require.Equal(t, []string{"4", "t-9", "dave", "[redacted]"}, argsVal)
 
 	handler.reset()
-	_, err := rows2.Select(t.Context(), secretStmt2, "MY_API_TOKEN")
+	_, err = secretStmt2.Bind(sess).All(t.Context(), secretArgs{Hash: "MY_API_TOKEN"})
 	require.NoError(t, err)
 	recs = handler.snapshot()
 	require.Len(t, recs, 1)
-	require.Equal(t, "public.accounts.verify_secret", recs[0].attrs["tabula.key"])
+	require.Equal(t, "public.accounts.verify_secret.sql", recs[0].attrs["tabula.key"])
 	require.Equal(t, []string{"[redacted]"}, recs[0].attrs["tabula.args"].([]string))
 
 	// 5. ValuesRedacted: logs only Go type and length.

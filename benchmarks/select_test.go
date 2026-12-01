@@ -65,8 +65,12 @@ func readGORM(ctx context.Context, db *gorm.DB, q string) ([]item, error) {
 	return out, err
 }
 
-func readTabula(ctx context.Context, r *tabula.ViewRows[item, struct{}], q string) ([]item, error) {
-	return r.Select(ctx, q, 1)
+type selectArgs struct {
+	MinID int64 `db:"min_id"`
+}
+
+func readTabula(ctx context.Context, q *tabula.BoundSQLQuery[item, selectArgs, struct{}]) ([]item, error) {
+	return q.All(ctx, selectArgs{MinID: 1})
 }
 
 func BenchmarkSelect100(b *testing.B) {
@@ -100,13 +104,16 @@ func BenchmarkSelect100(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	direct, err := stdsql.Direct("pgx", dsn, stdsql.NoScopePolicy())
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	direct, err := stdsql.Direct("pgx", dsn, stdsql.NoScopePolicy(), stdsql.DirectSQLAuthority(reg.SQLAuthority()))
 	if err != nil {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = direct.Close() })
-	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
-	view := tabula.DefineView(reg, tabula.ViewSpec[item]{Name: table}).Bind(direct.Session(struct{}{}))
+	tabulaQuery := tabula.DefineSQL[item, selectArgs](reg, tabula.SQLSpec{
+		Name: table,
+		SQL:  "SELECT id, code, amount FROM " + table + " WHERE id >= @min_id ORDER BY id",
+	}).Bind(direct.Session(struct{}{}))
 
 	for _, tc := range []struct {
 		name string
@@ -116,7 +123,7 @@ func BenchmarkSelect100(b *testing.B) {
 		{"pgx", func() ([]item, error) { return readPgx(ctx, pool, q) }},
 		{"sqlx", func() ([]item, error) { return readSQLX(ctx, xdb, q) }},
 		{"gorm", func() ([]item, error) { return readGORM(ctx, gdb, gq) }},
-		{"tabula", func() ([]item, error) { return readTabula(ctx, view, q) }},
+		{"tabula", func() ([]item, error) { return readTabula(ctx, tabulaQuery) }},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			want := make([]item, 100)

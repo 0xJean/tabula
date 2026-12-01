@@ -86,7 +86,7 @@ go test -race -count=1 ./...
 (cd oteltabula && go test -race -count=1 ./...)
 
 echo "==> Running fuzz targets (1s each)"
-for target in FuzzParseColumnTag FuzzFilterAnd FuzzOrderSpecResolve FuzzGuardNoSessionEscape FuzzCompileQueryFragment FuzzDefineSQL; do
+for target in FuzzParseColumnTag FuzzGuardNoSessionEscape FuzzCompileNamedFragment FuzzDefineSQL; do
   go test -run='^$' -fuzz="^${target}$" -fuzztime=1s .
 done
 go test -run='^$' -fuzz='^FuzzRewriteNamedSQL$' -fuzztime=1s ./internal/pgstmt

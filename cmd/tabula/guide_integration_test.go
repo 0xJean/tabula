@@ -129,14 +129,14 @@ func Add(ctx context.Context, tx *sql.Tx, id int) (sql.Result, error) {
 	require.NoError(t, json.Unmarshal(call("inventory", "inventory.json", 0), &items))
 	require.Len(t, items.Sites, 1)
 	site := items.Sites[0]
-	require.Equal(t, "CountBy", site.Method)
+	require.Equal(t, "Exists", site.Method)
 	require.Empty(t, site.Definition)
-	binding := bytes.ReplaceAll(template, []byte("<CountBy site ID>"), []byte(site.ID))
+	binding := bytes.ReplaceAll(template, []byte("<Exists site ID>"), []byte(site.ID))
 	require.NoError(t, os.WriteFile("bindings.json", binding, 0o600))
 	var work sqlcheck.RoleStatements
 	require.NoError(t, json.Unmarshal(call("inventory", "inventory.json", 0, "--bindings", "bindings.json", "--snapshot", "statements.sql"), &work))
 	require.Len(t, work["items_reader"], 1)
-	require.Equal(t, site.ID+"/public.items/count_by_kind", work["items_reader"][0].Name)
+	require.Equal(t, site.ID+"/public.items/exists", work["items_reader"][0].Name)
 	configs["bindings.json"] = true
 	for name, ran := range configs {
 		require.True(t, ran, "%s has no CLI example test", name)

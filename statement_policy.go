@@ -147,22 +147,30 @@ func (g StatementGuard) Check(method, query string) error {
 	if method == "Returning" && g.requireReturning && !hasClause(main, "returning") {
 		return statementDenial("Returning requires an outer RETURNING clause")
 	}
-	for len(bodies) > 0 {
-		last := len(bodies) - 1
-		body := bodies[last]
-		bodies = bodies[:last]
-		bodyHead := statementHeadIndex(tokens, body.start, body.end)
-		var cmdStart, cmdEnd int
-		cmdStart, cmdEnd, bodies = outerCommandSpan(tokens, bodyHead, body.end, bodies)
-		cmd := tokens[cmdStart:cmdEnd]
+	return walkCTEBodies(tokens, bodies, func(cmd []pgstmt.Token) error {
 		if len(cmd) == 0 {
 			return statementDenial("unsupported common table expression")
 		}
 		if readCommand(cmd[0].Text) && !hasClause(cmd, "into") {
-			continue
+			return nil
 		}
 		if !write || !writeCommand(cmd[0].Text) || !allowed[cmd[0].Text] {
 			return statementDenial("common table expression uses a disallowed command")
+		}
+		return nil
+	})
+}
+
+func walkCTEBodies(tokens []pgstmt.Token, pending []tokenSpan, visit func(cmd []pgstmt.Token) error) error {
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		body := pending[last]
+		pending = pending[:last]
+		bodyHead := statementHeadIndex(tokens, body.start, body.end)
+		var cmdStart, cmdEnd int
+		cmdStart, cmdEnd, pending = outerCommandSpan(tokens, bodyHead, body.end, pending)
+		if err := visit(tokens[cmdStart:cmdEnd]); err != nil {
+			return err
 		}
 	}
 	return nil

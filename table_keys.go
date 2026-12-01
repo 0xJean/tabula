@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
 // SoftDelete configures status-value soft deletion on a ",deleted" column.
@@ -20,17 +22,8 @@ type SoftDelete struct {
 	AliveValue any
 }
 
-type deleteKind int
-
-const (
-	deleteNone deleteKind = iota
-	deleteTimestamp
-	deleteBool
-	deleteStatus
-)
-
 type deleteSpec struct {
-	kind       deleteKind
+	kind       planrt.DeleteKind
 	aliveSQL   string
 	deletedVal reflect.Value
 	aliveVal   reflect.Value
@@ -150,7 +143,7 @@ func (t *Table[T, K, S]) bindSoftDelete(spec *SoftDelete, fail func(string, ...a
 			return fail("SoftDelete config is not used with *time.Time deleted column %s", col.name)
 		}
 		t.del = deleteSpec{
-			kind:       deleteTimestamp,
+			kind:       planrt.DeleteTimestamp,
 			aliveSQL:   col.name + " IS NULL",
 			excludeIns: true,
 		}
@@ -160,7 +153,7 @@ func (t *Table[T, K, S]) bindSoftDelete(spec *SoftDelete, fail func(string, ...a
 			return fail("SoftDelete config is not used with bool deleted column %s", col.name)
 		}
 		t.del = deleteSpec{
-			kind:     deleteBool,
+			kind:     planrt.DeleteBool,
 			aliveSQL: col.name + " = FALSE",
 		}
 		return nil
@@ -186,7 +179,7 @@ func (t *Table[T, K, S]) bindSoftDelete(spec *SoftDelete, fail func(string, ...a
 			aliveSQL = col.name + " = " + aliveLit
 		}
 		t.del = deleteSpec{
-			kind:       deleteStatus,
+			kind:       planrt.DeleteStatus,
 			aliveSQL:   aliveSQL,
 			deletedVal: delVal,
 			aliveVal:   aliveVal,
@@ -234,12 +227,12 @@ func (t *Table[T, K, S]) isRowDeleted(row *T) bool {
 	}
 	col := t.cols[t.deleted]
 	switch t.del.kind {
-	case deleteTimestamp:
+	case planrt.DeleteTimestamp:
 		at := col.field(row).(**time.Time)
 		return *at != nil
-	case deleteBool:
+	case planrt.DeleteBool:
 		return reflect.ValueOf(col.field(row)).Elem().Bool()
-	case deleteStatus:
+	case planrt.DeleteStatus:
 		got := reflect.ValueOf(col.field(row)).Elem().Interface()
 		return reflect.DeepEqual(got, t.del.deletedVal.Interface())
 	default:

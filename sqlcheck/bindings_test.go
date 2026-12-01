@@ -13,7 +13,7 @@ func TestInventoryDefinitionBinding(t *testing.T) {
 		StatementQueries: map[string]string{"list.find": "list", "list.page": "list"},
 	}
 	access := []PolicyAccess{{Table: "public.notes", Command: "SELECT"}}
-	base := SQLSite{ID: "view-site", Kind: "composed_query", QueryKey: "list", Definition: "notes"}
+	base := SQLSite{ID: "view-site", Kind: "sql_declaration", QueryKey: "list", Definition: "notes"}
 	bind := func(s SQLSite, b SQLBinding, defs ...tabula.Definition) (RoleStatements, error) {
 		t.Helper()
 		b.Roles = []string{"reader"}
@@ -40,10 +40,6 @@ func TestInventoryDefinitionBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, work["reader"], 2)
 
-	unregistered := base
-	unregistered.Method = "TryDefineQuery"
-	_, err = bind(unregistered, SQLBinding{}, view)
-	require.ErrorContains(t, err, "TryDefineQuery")
 	delete(view.Statements, "list.find")
 	_, err = bind(base, SQLBinding{}, view)
 	require.ErrorContains(t, err, "list.find")
@@ -53,11 +49,11 @@ func TestInventoryDefinitionBinding(t *testing.T) {
 }
 
 func TestInventoryAggregateCoverage(t *testing.T) {
-	const id = "group-site"
-	def := tabula.Definition{Name: "notes", Statements: map[string]string{"count_by_kind": "SELECT 1"}}
+	const id = "exists-site"
+	def := tabula.Definition{Name: "notes", Statements: map[string]string{"exists": "SELECT EXISTS(SELECT 1 FROM notes)"}}
 	inv := SQLInventory{Sites: []SQLSite{
 		{ID: "ping", SQL: "SELECT 1"},
-		{ID: id, Kind: "aggregate", QueryKey: "countby:kind", Definition: "other"},
+		{ID: id, Kind: "aggregate", QueryKey: "exists", Definition: "other"},
 	}}
 	bindings := map[string]SQLBinding{"ping": {Roles: []string{"reader"}}, id: {Roles: []string{"counter"}}}
 	work, err := inv.BindRolesWithDefinitions(bindings, []tabula.Definition{def}, nil)
@@ -66,10 +62,10 @@ func TestInventoryAggregateCoverage(t *testing.T) {
 	require.ErrorContains(t, err, "other")
 
 	inv.Sites[1].Definition = def.Name
-	inv.Sites[1].QueryKey = "countby:category"
 	work, err = inv.BindRolesWithDefinitions(bindings, []tabula.Definition{def}, nil)
-	require.Nil(t, work)
-	require.ErrorContains(t, err, "count_by_category")
+	require.NoError(t, err)
+	require.Len(t, work["counter"], 1)
+
 	inv.Sites[1].QueryKey = "max:rank"
 	_, err = inv.BindRolesWithDefinitions(bindings, []tabula.Definition{def}, nil)
 	require.ErrorContains(t, err, "named Variants")
@@ -86,7 +82,7 @@ func TestInventoryAggregateCoverage(t *testing.T) {
 func TestInventoryManualVariantAccess(t *testing.T) {
 	access := []PolicyAccess{{Table: "public.notes", Command: "SELECT"}}
 	for _, site := range []SQLSite{
-		{ID: "query", Kind: "composed_query"}, {ID: "aggregate", Kind: "aggregate"},
+		{ID: "query", Kind: "sql_declaration"}, {ID: "aggregate", Kind: "aggregate"},
 		{ID: "builder", Dynamic: true, Exception: "reviewed alternatives"},
 	} {
 		t.Run(site.ID, func(t *testing.T) {
@@ -108,39 +104,37 @@ func TestInventoryManualVariantAccess(t *testing.T) {
 	}
 }
 
-func TestRegisteredScalarAggregatesFromSnapshot(t *testing.T) {
+func TestRegisteredSQLListAndExistsFromSnapshot(t *testing.T) {
 	type row struct {
 		ID    int64  `db:"id,key"`
 		Scope string `db:"scope,scope"`
 	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[string]{})
-	tabula.Define(reg, tabula.TableSpec[row, int64]{Name: "records", Aggregates: tabula.ScalarAggregates{
-		Max: []string{"id"}, Min: []string{"id"}, Sum: []string{"id"}, Avg: []string{"id"},
-	}})
-	defs, err := ParseSnapshot(RenderSnapshot(reg.Defined()))
+	tabula.Define(reg, tabula.TableSpec[row, int64]{Name: "records"})
+	tabula.DefineSQLList[row, tabula.NoArgs](reg, tabula.SQLListSpec{
+		Name:     "records.search",
+		Select:   "SELECT id, scope FROM records",
+		Scope:    tabula.ScopeColumns("scope"),
+		Order:    tabula.QueryOrderSpec{Default: "id", Sorts: []tabula.QuerySort{{Key: "id", Expr: "id", Column: "id"}}},
+		MaxLimit: 50,
+	})
+	defs, err := ParseSnapshot(RenderAllSnapshot(reg.Defined(), reg.DefinedViews()))
 	require.NoError(t, err)
-	composed := SQLInventory{Sites: []SQLSite{{ID: "view", Kind: "composed_query", Definition: "records", QueryKey: "max:id"}}}
-	_, err = composed.BindRolesWithDefinitions(map[string]SQLBinding{"view": {Roles: []string{"reader"}}}, defs, nil)
-	require.ErrorContains(t, err, "no registered variants")
-	for _, op := range []string{"max", "min", "sum", "avg"} {
-		site := SQLSite{ID: "call", Kind: "aggregate", Definition: "records", QueryKey: op + ":id", NoFilter: true}
-		inv := SQLInventory{Sites: []SQLSite{site}}
-		bindings := map[string]SQLBinding{"call": {Roles: []string{"reader"}}}
-		work, err := inv.BindRolesWithDefinitions(bindings, defs, nil)
-		require.NoError(t, err)
-		require.Len(t, work["reader"], 2)
-		require.Equal(t, "call/records/"+op+"_id", work["reader"][0].Name)
-		require.Contains(t, work["reader"][0].SQL, "scope = $1")
-		require.Equal(t, "call/records/unscoped_"+op+"_id", work["reader"][1].Name)
-		require.NotContains(t, work["reader"][1].SQL, "scope")
-		inv.Sites[0].NoFilter = false
-		_, err = inv.BindRolesWithDefinitions(bindings, defs, nil)
-		require.ErrorContains(t, err, "filter callback")
-		inv.Sites[0].NoFilter = true
-		// A manually named statement, including one from an older snapshot,
-		// cannot stand in for the owned aggregate.
-		delete(defs[0].StatementQueries, op+"_id")
-		_, err = inv.BindRolesWithDefinitions(bindings, defs, nil)
-		require.ErrorContains(t, err, "named Variants")
+
+	existsInv := SQLInventory{Sites: []SQLSite{{ID: "call", Kind: "aggregate", Definition: "records", QueryKey: "exists"}}}
+	work, err := existsInv.BindRolesWithDefinitions(map[string]SQLBinding{"call": {Roles: []string{"reader"}}}, defs, nil)
+	require.NoError(t, err)
+	require.Len(t, work["reader"], 2)
+	require.Equal(t, "call/records/exists", work["reader"][0].Name)
+	require.Contains(t, work["reader"][0].SQL, "scope = $1")
+	require.Equal(t, "call/records/unscoped_exists", work["reader"][1].Name)
+	require.NotContains(t, work["reader"][1].SQL, "scope")
+
+	listInv := SQLInventory{Sites: []SQLSite{{ID: "list", Kind: "sql_declaration", Definition: "records.search", QueryKey: "records.search"}}}
+	listWork, err := listInv.BindRolesWithDefinitions(map[string]SQLBinding{"list": {Roles: []string{"reader"}, Prefix: "unscoped."}}, defs, nil)
+	require.NoError(t, err)
+	require.Len(t, listWork["reader"], 3)
+	for _, st := range listWork["reader"] {
+		require.NotContains(t, st.SQL, "scope = $1")
 	}
 }

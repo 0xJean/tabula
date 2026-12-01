@@ -219,33 +219,32 @@ func RegisterZero[S, V any](r *Registry[S]) {
 func (r *Registry[S]) Defined() []Definition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return snapshots[Definition](r.defs)
+	return snapshots(r.defs)
 }
 
-// DefinedViews returns snapshots of all registered views in definition order.
+// DefinedViews returns snapshots of all registered views and SQL declarations in definition order.
 func (r *Registry[S]) DefinedViews() []ViewDefinition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return snapshots[ViewDefinition](r.views)
+	return snapshots(r.views)
 }
 
-func snapshots[D Definition | ViewDefinition](entries []*registration) []D {
-	out := make([]D, len(entries))
+func snapshots(entries []*registration) []Definition {
+	out := make([]Definition, len(entries))
 	for i, e := range entries {
-		out[i] = D(cloneDefinition(e.def))
+		out[i] = cloneDefinition(e.def)
 	}
 	return out
 }
 
 // registration belongs to the Registry. All accesses use the registry mutex.
 type registration struct {
-	id    *planrt.EntryID
-	def   Definition
-	bySQL map[string]stmtMeta
+	id  *planrt.EntryID
+	def Definition
 }
 
 func (r *Registry[S]) record(def Definition, view bool) *registration {
-	e := &registration{id: new(planrt.EntryID), def: def, bySQL: make(map[string]stmtMeta)}
+	e := &registration{id: new(planrt.EntryID), def: def}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if view {

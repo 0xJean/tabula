@@ -77,10 +77,19 @@ func TestSharedReadRoleAndCursorLifetime(t *testing.T) {
 	policy := stdsql.ScopePolicy[string]{ManagedVars: []string{"demo.scope"},
 		ScopeVars:  func(s string) map[string]string { return map[string]string{"demo.scope": s} },
 		IsUnscoped: func(s string) bool { return s == "all" }}
+	type seriesRow struct {
+		N int `db:"n"`
+	}
+	sharedReg := tabula.NewRegistry(tabula.RegistryConfig[string]{})
+	seriesQ := tabula.DefineSQL[seriesRow, tabula.NoArgs](sharedReg, tabula.SQLSpec{
+		Name:  "series",
+		SQL:   "SELECT generate_series(1,3) AS n",
+		Scope: tabula.ScopeGlobal(),
+	})
 	trace := new(pgxTraceRec)
-	std, err := stdsql.NewRunner(db, policy, stdsql.RunnerOptions{Role: writer, Unscoped: stdsql.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace})
+	std, err := stdsql.NewRunner(db, policy, stdsql.RunnerOptions{Role: writer, Unscoped: stdsql.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace, SQLAuthority: sharedReg.SQLAuthority()})
 	require.NoError(t, err)
-	pg, err := pgxdriver.NewRunner(pool, policy, pgxdriver.RunnerOptions{Role: writer, Unscoped: pgxdriver.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace})
+	pg, err := pgxdriver.NewRunner(pool, policy, pgxdriver.RunnerOptions{Role: writer, Unscoped: pgxdriver.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace, SQLAuthority: sharedReg.SQLAuthority()})
 	require.NoError(t, err)
 	adapters := map[string]sharedAdapter{
 		"stdsql": {
@@ -217,12 +226,12 @@ func TestSharedReadRoleAndCursorLifetime(t *testing.T) {
 				})
 			})
 			for _, end := range []string{"canceled", "deadline"} {
-				t.Run(end, func(t *testing.T) { checkPullBoundary(t, a, end, false) })
+				t.Run(end, func(t *testing.T) { checkPullBoundary(t, a, seriesQ, end, false) })
 			}
 			for _, boundary := range []string{"transaction", "shared", "savepoint"} {
 				for _, rollback := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/rollback=%t", boundary, rollback), func(t *testing.T) {
-						checkPullBoundary(t, a, boundary, rollback)
+						checkPullBoundary(t, a, seriesQ, boundary, rollback)
 					})
 				}
 			}
@@ -230,13 +239,13 @@ func TestSharedReadRoleAndCursorLifetime(t *testing.T) {
 	}
 }
 
-func checkPullBoundary(t *testing.T, a sharedAdapter, boundary string, rollback bool) {
-	t.Helper()
-	type row struct {
+func checkPullBoundary[Row interface {
+	~struct {
 		N int `db:"n"`
 	}
-	view := tabula.DefineView(tabula.NewRegistry(tabula.RegistryConfig[string]{}), tabula.ViewSpec[row]{Name: "series"})
-	var next func() (row, error, bool)
+}](t *testing.T, a sharedAdapter, seriesQ *tabula.SQLQuery[Row, tabula.NoArgs, string], boundary string, rollback bool) {
+	t.Helper()
+	var next func() (Row, error, bool)
 	result := make(chan error, 1)
 	var want error
 	if rollback {
@@ -258,9 +267,11 @@ func checkPullBoundary(t *testing.T, a sharedAdapter, boundary string, rollback 
 	defer cancel()
 	body := func(ctx context.Context, s readSession) error {
 		var stop func()
-		next, stop = iter.Pull2(view.Bind(s).Iter(ctx, "SELECT generate_series(1,3) AS n"))
+		next, stop = iter.Pull2(seriesQ.Bind(s).Iter(ctx, tabula.NoArgs{}))
 		first, err, ok := next()
-		if err != nil || !ok || first.N != 1 {
+		if err != nil || !ok || (struct {
+			N int `db:"n"`
+		})(first).N != 1 {
 			stop()
 			return fmt.Errorf("first row %+v, ok %v, err %v", first, ok, err)
 		}

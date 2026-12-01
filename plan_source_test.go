@@ -6,11 +6,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPlanSourceRejectsLegacy(t *testing.T) {
+func TestPlanSourceRejectsTableOps(t *testing.T) {
 	reg := NewRegistry(RegistryConfig[customTenant]{})
 	table := DefinePlanSource(reg, TableSpec[modeItem, int64]{Name: "public.items", AllowDelete: true})
 	before := table.Definition()
-	require.PanicsWithValue(t, ErrOperationDenied, func() { table.Statement("raw", "SELECT 1") })
 	require.PanicsWithValue(t, ErrOperationDenied, func() { table.Requires("public.items", "SELECT", "id") })
 	require.PanicsWithValue(t, ErrOperationDenied, func() { table.RequiresFunction("public.lookup()") })
 	_, err := table.TryDefineUpsert("put", UpsertSpec{})
@@ -19,32 +18,29 @@ func TestPlanSourceRejectsLegacy(t *testing.T) {
 
 	s := &fakeSession{}
 	r, ctx := table.Bind(s), t.Context()
-	filter := func(*Filter) { t.Fatal("denied call evaluated filter") }
 	deny := func(err error) { t.Helper(); require.ErrorIs(t, err, ErrOperationDenied) }
 	_, err = r.Get(ctx, 1)
 	deny(err)
 	_, err = r.LockMany(ctx, nil)
 	deny(err)
-	_, _, err = r.List(ctx, filter, Listing{})
+	_, err = r.All(ctx)
 	deny(err)
-	_, err = collect(r.Iter(ctx, filter, Listing{}))
+	for _, iterErr := range r.Iter(ctx) {
+		deny(iterErr)
+	}
+	_, err = r.Count(ctx)
 	deny(err)
-	_, err = r.ListKeyset(ctx, filter, KeysetListing{})
+	_, err = r.CountEstimate(ctx)
 	deny(err)
-	_, _, err = Max[int64](ctx, r, "rank", filter)
+	_, err = r.Exists(ctx)
 	deny(err)
 	deny(r.CheckCopy())
 	deny(r.CheckWrite(nil))
 	deny(r.Insert(ctx, nil))
 	deny(r.InsertMany(ctx, nil))
 	deny(r.Save(ctx, modeItem{}))
-	deny(r.Set(ctx, modeItem{}, "rank"))
 	deny(r.Delete(ctx, 1))
 	_, err = r.UpsertMany(ctx, nil, nil)
-	deny(err)
-	deny(r.Exec(ctx, 0, "SELECT 1"))
-	deny(r.Scan(ctx, "SELECT 1", nil))
-	_, err = collect(r.SelectIter(ctx, "SELECT 1"))
 	deny(err)
 	require.Empty(t, s.lastQuery)
 }
@@ -55,8 +51,6 @@ func TestPlanSourceValidation(t *testing.T) {
 		{Name: "items", RelationScope: Global()}, {Name: "public.items"},
 		{Name: "public.items", RelationScope: ByScopeColumn()},
 		{Name: "public.items", RelationScope: Global(), Order: "id"},
-		{Name: "public.items", RelationScope: Global(), GroupBy: []string{"id"}},
-		{Name: "public.items", RelationScope: Global(), Aggregates: ScalarAggregates{Max: []string{"id"}}},
 		{Name: "public.items", RelationScope: Global(), AllowDelete: true, ReadOnly: true},
 		{Name: "public.items", RelationScope: Global(), WriteMode: WriteUpdateOnly, UpdateColumns: []string{"id"}},
 	} {
