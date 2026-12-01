@@ -12,6 +12,7 @@ import (
 // exact distinguishes one representation from an equality-class representative.
 type queryValueProof struct {
 	valid, exact bool
+	reason       string
 	keys         []tabula.KeyRequirement
 	comparisons  []tabula.ComparisonRequirement
 }
@@ -25,6 +26,9 @@ func (p queryValueProof) frozen() queryValueProof {
 func (p queryValueProof) combine(other queryValueProof) queryValueProof {
 	p.valid = p.valid && other.valid
 	p.exact = p.exact && other.exact
+	if p.reason == "" && !other.valid {
+		p.reason = other.reason
+	}
 	p.keys = appendKeyRequirements(p.keys, other.keys...)
 	p.comparisons = appendComparisonRequirements(p.comparisons, other.comparisons...)
 	return p
@@ -149,7 +153,10 @@ func queryProveFields(c *typedCompiler, q ReadSelect, fields []queryResultField)
 		f.proof = proveQueryValue(c, q, f.value.part)
 		f.proof.valid = f.proof.valid && f.stability == expressionImmutable && resultComparable(f.value.kind)
 		if len(groups) > 0 {
-			f.proof.valid = f.proof.valid && stableGroupValue(f.value.part, groups, false)
+			if f.proof.valid && !stableGroupValue(f.value.part, groups, false) {
+				f.proof.valid = false
+				f.proof.reason = "tabula: expression depends on the representation of equal GROUP BY values"
+			}
 			if slices.ContainsFunc(groups, func(g scalarOperand) bool { return sameExpression(g.part, f.value.part) }) {
 				f.proof.exact = f.proof.exact && readOrderDeterminesValue(f.value.kind)
 			}
@@ -318,6 +325,9 @@ func queryFinalResultProof(result statementResult, order []RowTerm) (queryValueP
 		for _, field := range result.fields {
 			if field.id == id {
 				if !field.proof.valid || field.stability != expressionImmutable {
+					if field.proof.reason != "" {
+						return queryValueProof{}, fmt.Errorf("%s", field.proof.reason)
+					}
 					return queryValueProof{}, fmt.Errorf("tabula: result cursor requires a proved repeatable value and representation")
 				}
 				proof = proof.combine(field.proof)

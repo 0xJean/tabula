@@ -159,7 +159,7 @@ func (s inventorySource) rowPlan(expr ast.Expr, depth int) (definition, key stri
 // builders and intermediate common tables acquire the final owner's inventory.
 func writePlanReceiver(receiver, method string) string {
 	switch receiver {
-	case planPkgPath:
+	case "", planPkgPath:
 		switch strings.TrimPrefix(method, "Try") {
 		case "DefineWrite":
 			return planPkgPath + ".BoundWritePlan"

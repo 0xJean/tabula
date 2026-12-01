@@ -144,7 +144,7 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 	}
 	aggQuery := tabula.DefineSQL[scalarAggRow, tabula.NoArgs](reg, tabula.SQLSpec{
 		Name:  schema + ".notes_agg",
-		SQL:   "SELECT min(amount) AS min_amount, sum(amount) FILTER (WHERE category = 'ops') AS sum_amount, max(rank) AS max_rank, avg(rank)::float8 FILTER (WHERE visible) AS avg_rank FROM " + schema + ".notes WHERE tenant_id = @tenant AND deleted_at IS NULL",
+		SQL:   "SELECT min(amount) AS min_amount, sum(amount) FILTER (WHERE category = 'ops') AS sum_amount, max(rank) AS max_rank, (avg(rank) FILTER (WHERE visible))::float8 AS avg_rank FROM " + schema + ".notes WHERE tenant_id = @tenant AND deleted_at IS NULL",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	countByCatQuery := tabula.DefineSQL[catCountRow, tabula.NoArgs](reg, tabula.SQLSpec{

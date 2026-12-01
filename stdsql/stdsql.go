@@ -149,10 +149,20 @@ type RawSession[S any] struct {
 }
 
 // Tx returns the underlying *sql.Tx. Only available on *RawSession[S].
-func (s *RawSession[S]) Tx() *sql.Tx { return s.sess.Tx().(sqlTx).tx }
+func (s *RawSession[S]) Tx() *sql.Tx {
+	if s == nil || s.sess == nil || s.sess.Tx() == nil {
+		return nil
+	}
+	return s.sess.Tx().(sqlTx).tx
+}
 
 // Session returns the underlying guarded *Session[S].
-func (s *RawSession[S]) Session() *Session[S] { return s.sess }
+func (s *RawSession[S]) Session() *Session[S] {
+	if s == nil {
+		return nil
+	}
+	return s.sess
+}
 
 // WithinOperation delegates to the guarded session handle.
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error {
@@ -164,6 +174,9 @@ func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Con
 
 // Savepoint runs fn inside a PostgreSQL SAVEPOINT on the underlying transaction.
 func (s *RawSession[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) error {
+	if s == nil || s.sess == nil {
+		return tabula.ErrSessionClosed
+	}
 	return s.sess.Savepoint(ctx, name, fn)
 }
 

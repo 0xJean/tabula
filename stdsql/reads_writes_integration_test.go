@@ -53,27 +53,27 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 	}
 	bumpJob := tabula.DefineSQLExec[bumpArgs](reg, tabula.SQLSpec{
 		Name:  name + ".bump",
-		SQL:   "UPDATE " + name + " SET attempts = attempts + @delta, updated = now() WHERE id = @id AND tenant_id = @tenant",
+		SQL:   "UPDATE " + name + " SET attempts = attempts + @delta, updated = now() WHERE id = @id AND tenant = @tenant",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	lockNext := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
 		Name:  name + ".lock_next",
-		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant_id = @tenant ORDER BY id LIMIT 1 FOR UPDATE",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR UPDATE",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	claimSkip := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
 		Name:  name + ".claim_skip",
-		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant_id = @tenant ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	claimNoWait := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
 		Name:  name + ".claim_nowait",
-		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant_id = @tenant ORDER BY id LIMIT 1 FOR UPDATE NOWAIT",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR UPDATE NOWAIT",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	lockShare := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
 		Name:  name + ".lock_share",
-		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant_id = @tenant ORDER BY id LIMIT 1 FOR SHARE",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR SHARE",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	type maxAttemptsRow struct {
@@ -81,7 +81,7 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 	}
 	maxAttemptsQ := tabula.DefineSQL[maxAttemptsRow, tabula.NoArgs](reg, tabula.SQLSpec{
 		Name:  name + ".max_attempts",
-		SQL:   "SELECT max(attempts) AS max_attempts FROM " + name + " WHERE tenant_id = @tenant",
+		SQL:   "SELECT max(attempts) AS max_attempts FROM " + name + " WHERE tenant = @tenant",
 		Scope: tabula.ScopeParam("tenant"),
 	})
 	require.NoError(t, router.Within(ctx, "a", func(ctx context.Context, s *stdsql.Session[tenant]) error {

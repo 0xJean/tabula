@@ -360,7 +360,7 @@ func compileReadList(q ReadSelect) (*readListPlan, error) {
 			if len(q.group) == 0 && !readHasAggregate(q) && hasAggregate(value.part) {
 				return nil, fmt.Errorf("tabula: list order cannot introduce aggregation")
 			}
-			if value.part == nil || !readComparable(value.kind) {
+			if value.part == nil || !groupOrderComparable(value) || (spec.Pages.Keyset && !readComparable(value.kind)) {
 				return nil, fmt.Errorf("tabula: order %q requires a supported comparable expression", order.Name)
 			}
 			for _, prior := range o.terms[:i] {
@@ -404,6 +404,35 @@ func (q ReadSelect) isSimpleBlock() bool {
 
 func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form string) (string, tabula.StatementShape, error) {
 	c := ctx.compiler
+	unordered := q
+	unordered.order = nil
+	orderAggregates := len(q.group) == 0 && readHasAggregate(q) && !readHasAggregate(unordered)
+
+	prepareSummary := func(q *ReadSelect) func() {
+		q.lock, q.locks = RowLock{}, nil
+		if q.set == nil && q.limit == nil && len(q.distinctOn) > 0 && (len(q.group) > 0 || !readHasAggregate(*q)) {
+			keys := q.distinctOn
+			q.distinct, q.distinctOn, q.order = true, nil, nil
+			q.project = make([]Projection, len(keys))
+			for i, value := range keys {
+				name := fmt.Sprintf("value_%d", i+1)
+				q.project[i] = Projection{
+					id:    new(queryFieldIdentity),
+					index: i,
+					field: tabula.ShapeField{Name: name, Type: value.kind.Qualified(), Nullable: value.nullable},
+					part:  value.part, compatible: true, kind: value.kind,
+				}
+			}
+			origOut, origIdx := ctx.output, ctx.indexes
+			ctx.output, ctx.indexes = nil, nil
+			return func() { ctx.output, ctx.indexes = origOut, origIdx }
+		}
+		if len(q.distinctOn) == 0 && !orderAggregates && q.limit == nil {
+			q.order = nil
+		}
+		return func() {}
+	}
+
 	if form == "list.count" {
 		if err := queryCountStability(q, make(map[*commonTableNode]bool)); err != nil {
 			return "", tabula.StatementShape{}, err
@@ -412,7 +441,8 @@ func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form str
 		if q.set == nil && len(q.tables) == 0 && q.limit == nil && !q.distinct && len(q.distinctOn) == 0 && len(q.having) == 0 && !q.hasRowLocks() {
 			return q.renderSimpleCount(ctx)
 		}
-		q.order, q.lock, q.locks = nil, RowLock{}, nil
+		restore := prepareSummary(&q)
+		defer restore()
 		result, err := q.renderStatement(ctx)
 		if err != nil {
 			return "", tabula.StatementShape{}, err
@@ -428,7 +458,8 @@ func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form str
 		if q.isSimpleBlock() && !q.hasRowLocks() {
 			return q.renderSimpleExists(ctx)
 		}
-		q.order, q.lock, q.locks = nil, RowLock{}, nil
+		restore := prepareSummary(&q)
+		defer restore()
 		result, err := q.renderStatement(ctx)
 		if err != nil {
 			return "", tabula.StatementShape{}, err
@@ -443,9 +474,6 @@ func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form str
 
 	data := p.data[form]
 	grouped := len(q.group) > 0 || readHasAggregate(q)
-	unordered := q
-	unordered.order = nil
-	orderAggregates := len(q.group) == 0 && readHasAggregate(q) && !readHasAggregate(unordered)
 	wrapped := q.set != nil || q.limit != nil ||
 		len(q.distinctOn) > 0 && data.order != nil ||
 		data.page == AfterPage && (grouped || q.distinct || q.hasWindows()) ||
@@ -480,7 +508,7 @@ func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form str
 		return result.sql, result.shape, nil
 	}
 
-	if len(q.distinctOn) == 0 && !orderAggregates {
+	if len(q.distinctOn) == 0 && !orderAggregates && q.limit == nil {
 		q.order = nil
 	}
 	result, err := q.renderStatement(ctx)

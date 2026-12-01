@@ -331,18 +331,26 @@ func checkReadResult(ctx context.Context, tx *sql.Tx, query string, params int, 
 	return rows.Err()
 }
 
-func checkReadResultAllowed(ctx context.Context, tx *sql.Tx, query string, params int, fields []tabula.ShapeField) error {
-	args := make([]any, params)
+func readResultColumnNames(ctx context.Context, tx *sql.Tx, query string, args []any) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT * FROM ("+query+"\n) AS result LIMIT 0", args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	cols, err := rows.Columns()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+func checkReadResultAllowed(ctx context.Context, tx *sql.Tx, query string, params int, fields []tabula.ShapeField) error {
+	args := make([]any, params)
+	cols, err := readResultColumnNames(ctx, tx, query, args)
+	if err != nil {
 		return err
 	}
 	if len(cols) != len(fields) {
