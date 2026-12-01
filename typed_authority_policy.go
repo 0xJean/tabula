@@ -22,10 +22,10 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 	}
 	shape := call.shape
 	if ShapeEffects(shape.Effects)&EffectWrite == 0 || method != CallExec && method != CallReturning && method != CallReturningEach {
-		if ok, err := g.authCache.lookup(uint8(method), shape.SQL); ok {
+		if ok, err := g.authCache.Lookup(uint8(method), shape.SQL); ok {
 			return err
 		}
-		return g.authCache.store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
+		return g.authCache.Store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
 	}
 	// A signed graph can reveal additional native commands, notably the UPDATE
 	// half of an upsert, that are not separate leading tokens in its SQL.
@@ -36,9 +36,9 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 			}
 		}
 	}
-	ok, err := g.authCache.lookup(uint8(method), shape.SQL)
+	ok, err := g.authCache.Lookup(uint8(method), shape.SQL)
 	if !ok {
-		err = g.authCache.store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
+		err = g.authCache.Store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
 	}
 	if err == nil {
 		return nil
@@ -48,10 +48,10 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 		return g.checkWriteCTE(shape)
 	}
 	if effects.WriteRoutine && g.allowWriteRoutine && signedWriteRoutines(shape) {
-		if rOK, rErr := g.authCache.lookup(authCacheWriteRoutineMethod, shape.SQL); rOK {
+		if rOK, rErr := g.authCache.Lookup(authCacheWriteRoutineMethod, shape.SQL); rOK {
 			return rErr
 		}
-		return g.authCache.store(authCacheWriteRoutineMethod, shape.SQL, checkWriteRoutineSQL(shape.SQL))
+		return g.authCache.Store(authCacheWriteRoutineMethod, shape.SQL, checkWriteRoutineSQL(shape.SQL))
 	}
 	return err
 }

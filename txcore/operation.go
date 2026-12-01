@@ -1,4 +1,4 @@
-package pgxdriver
+package txcore
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 		return err
 	}
 	if fn == nil {
-		return errors.New("pgxdriver: operation callback is required")
+		return errors.New(s.prefix() + ": operation callback is required")
 	}
 	if err := s.tryLock(); err != nil {
 		return err
@@ -43,7 +43,7 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 		s.mu.Unlock()
 		return err
 	}
-	if _, err := s.tx.Exec(ctx, "SAVEPOINT "+name); err != nil {
+	if _, err := s.tx.Exec(ctx, "SAVEPOINT "+name, nil); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -51,6 +51,12 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 	child := s.operationChild(lease)
 	childCtx, check := tabula.BindCallbackContext(ctx)
 	child.checkCallback = check
+	var childHandle tabula.Session[S] = child
+	if s.wrapChild != nil {
+		childHandle = s.wrapChild(child)
+	} else {
+		child.SealOwner(child)
+	}
 	s.mu.operation = lease
 	s.mu.Unlock()
 	succeeded := false
@@ -67,7 +73,7 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 			panic(recovered)
 		}
 	}()
-	err = fn(childCtx, child)
+	err = fn(childCtx, childHandle)
 	if err == nil {
 		completionErr = ctx.Err()
 		err = completionErr
@@ -80,17 +86,14 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 }
 
 func (s *Session[S]) operationChild(lease *operationLease) *Session[S] {
-	child := &Session[S]{
-		authority: s.authority, statements: s.statements,
+	return &Session[S]{
+		hooks: s.hooks, authority: s.authority, statements: s.statements,
 		builtInGuard: s.builtInGuard, userGuard: s.userGuard, guardCache: s.guardCache,
-		mu: s.mu,
-		tx: s.tx, scope: s.scope, unscoped: s.unscoped,
+		mu: s.mu, tx: s.tx, scope: s.scope, unscoped: s.unscoped,
 		readOnly: s.readOnly, readRole: s.readRole, denied: s.denied,
 		key: s.key, obs: s.obs, scopeLog: s.scopeLog, shared: s.shared,
-		readQueries: s.readQueries, operation: lease,
+		guard: s.guard, operation: lease, wrapChild: s.wrapChild,
 	}
-	child.proof = s.key.Sign(child)
-	return child
 }
 
 func (s *Session[S]) finishOperation(ctx context.Context, name string, lease *operationLease, success bool, fatal error) (err error) {
@@ -101,7 +104,7 @@ func (s *Session[S]) finishOperation(ctx context.Context, name string, lease *op
 		return tabula.ErrSessionClosed
 	}
 	if s.mu.operation != lease || s.mu.cursor != nil {
-		err = fmt.Errorf("pgxdriver: unfinished operation: %w", tabula.ErrSessionBusy)
+		err = fmt.Errorf("%s: unfinished operation: %w", s.prefix(), tabula.ErrSessionBusy)
 		success = false
 		for current := s.mu.operation; current != nil && current != lease; current = current.parent {
 			current.closed.Store(true)
@@ -110,14 +113,12 @@ func (s *Session[S]) finishOperation(ctx context.Context, name string, lease *op
 	}
 	defer func() {
 		s.mu.operation = lease.parent
-		// Publish failure before unlocking the parent handle. The completed
-		// callback may no longer have a result consumer to report it to.
 		s.mu.failOperation(errors.Join(fatal, err))
 	}()
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	execute := func(command string) error {
-		_, failure := s.tx.Exec(cleanup, command+name)
+		_, failure := s.tx.Exec(cleanup, command+name, nil)
 		return failure
 	}
 	if success {

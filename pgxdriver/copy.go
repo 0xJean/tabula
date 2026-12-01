@@ -10,16 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/0xJean/tabula"
+	"github.com/0xJean/tabula/txcore"
 )
 
 // CopyFrom bulk-inserts rows into tbl using PostgreSQL's binary COPY protocol
-// via pgx.Tx.CopyFrom. It checks session provenance (A4), permission to insert,
-// DenyCopy and DenyUnscopedWrites (A6), and closed-session state before any
-// empty-input shortcut or driver access, then checks each row's scope via
-// CheckWrite.
-//
-// An empty rows slice returns 0, nil after passing capability and session
-// checks without touching the database.
+// via pgx.Tx.CopyFrom.
 func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Table[T, K, S], rows []T) (int64, error) {
 	if sess == nil || tbl == nil {
 		return 0, errors.New("pgxdriver.CopyFrom: session and table are required")
@@ -28,13 +23,13 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	if err := bound.CheckCopy(); err != nil {
 		return 0, err
 	}
-	if err := sess.checkContext(ctx); err != nil {
+	if err := sess.CheckContext(ctx); err != nil {
 		return 0, err
 	}
-	if err := sess.tryLock(); err != nil {
+	if err := sess.TryLock(); err != nil {
 		return 0, err
 	}
-	defer sess.mu.Unlock()
+	defer sess.Unlock()
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -48,22 +43,22 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: table has no insertable columns", tbl.Name())
 	}
 	copySQL := "COPY " + tbl.Name()
-	if err := sess.readQueries.check(copySQL); err != nil {
+	if err := sess.CheckGuard(copySQL); err != nil {
 		return 0, err
 	}
-	if err := sess.applyScope(ctx); err != nil {
+	if err := sess.ApplyScope(ctx); err != nil {
 		return 0, err
 	}
 
 	opCtx := ctx
-	if sess.obs.Signals() != 0 {
+	if sess.TabulaObserved() != 0 {
 		opCtx = tabula.WithStatementMeta(opCtx, tabula.StatementMeta{
 			Key:    tbl.Name() + ".copy",
 			Table:  tbl.Name(),
 			Action: "copy",
 		})
 	}
-	opCtx, done := sess.obs.Start(opCtx, sess.scopeLabel(), copySQL, nil)
+	opCtx, done := sess.StartObserve(opCtx, copySQL, nil)
 
 	tableIdent := parseIdentifier(tbl.Name())
 	src := &copySource[T, K, S]{
@@ -71,9 +66,9 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := sess.tx.CopyFrom(opCtx, tableIdent, cols, src)
+	n, err := sess.Tx().(pgxTx).tx.CopyFrom(opCtx, tableIdent, cols, src)
 	if err != nil {
-		err = directReadError(err)
+		err = txcore.WrapReadOnlyErr(err)
 		done(n, err)
 		return n, err
 	}

@@ -1,12 +1,10 @@
-package pgxdriver
+package txcore
 
 import (
 	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/0xJean/tabula"
 )
@@ -23,7 +21,7 @@ type statementLock struct {
 }
 
 type rowCursor struct {
-	rows  pgx.Rows
+	rows  Rows
 	count int64
 	done  func(int64, error)
 }
@@ -41,13 +39,13 @@ func (m *statementLock) close() {
 func (m *statementLock) closeCursor(err error) {
 	if c := m.cursor; c != nil {
 		m.cursor = nil
-		c.rows.Close()
+		_ = c.rows.Close()
 		c.done(c.count, err)
 	}
 }
 
 // each enters and leaves with the lock held, including when decode panics.
-func (m *statementLock) each(rows pgx.Rows, decode func(func(...any) error) error, done func(int64, error)) (err error) {
+func (m *statementLock) each(rows Rows, decode func(func(...any) error) error, done func(int64, error)) (err error) {
 	c := &rowCursor{rows: rows, done: done}
 	m.cursor = c
 	defer func() {
@@ -77,16 +75,18 @@ func (m *statementLock) each(rows pgx.Rows, decode func(func(...any) error) erro
 		}
 		c.count++
 	}
-	return directReadError(rows.Err())
+	return WrapReadOnlyErr(rows.Err())
 }
 
 // An unbounded exact read stops on its second row. Closing the cursor can
 // receive a later PostgreSQL error for the same query.
-func callbackReadError(rows pgx.Rows, err error) error {
+func callbackReadError(rows Rows, err error) error {
 	if errors.Is(err, tabula.ErrMultipleRows) {
-		rows.Close()
+		if closeErr := rows.Close(); closeErr != nil {
+			return WrapReadOnlyErr(closeErr)
+		}
 		if final := rows.Err(); final != nil {
-			return directReadError(final)
+			return WrapReadOnlyErr(final)
 		}
 	}
 	return err

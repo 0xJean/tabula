@@ -162,7 +162,7 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 	require.True(t, hasCall("github.com/0xJean/tabula.Registry.Seal", false))
 	require.True(t, hasCall("github.com/0xJean/tabula.SessionKey.Sign", true), "escaped method value must be flagged")
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.NewRunner", false))
-	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.RunnerOptions.ExposeTx", false))
+	require.True(t, hasCall("github.com/0xJean/tabula/txcore.RunnerOptions.ExposeTx", false))
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.Runner.WithinRaw", false))
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.RawSession.Tx", false))
 	require.True(t, hasCall("github.com/0xJean/tabula.WithoutTransaction", false))

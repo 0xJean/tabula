@@ -12,6 +12,7 @@ This reference belongs to the same revision as the code. Start with the [integra
 - [pqdriver](#pqdriver)
 - [sqlcheck](#sqlcheck)
 - [stdsql](#stdsql)
+- [txcore](#txcore)
 - [CLI commands and flags](#cli)
 
 ## tabula
@@ -2336,6 +2337,16 @@ Package pgxdriver integrates github.com/jackc/pgx/v5 with tabula: PostgreSQL
 array column converters, role-bound transaction Runners, guarded Sessions,
 savepoints, binary COPY, and read-only Direct pools.
 
+CONSTANTS
+
+const (
+	UnscopedDenied    = txcore.UnscopedDenied
+	UnscopedReadOnly  = txcore.UnscopedReadOnly
+	UnscopedReadWrite = txcore.UnscopedReadWrite
+)
+    Unscoped mode constants.
+
+
 FUNCTIONS
 
 func ArrayColumn(ft reflect.Type) (func(any) any, error)
@@ -2345,13 +2356,7 @@ func ArrayColumn(ft reflect.Type) (func(any) any, error)
 
 func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Table[T, K, S], rows []T) (int64, error)
     CopyFrom bulk-inserts rows into tbl using PostgreSQL's binary COPY protocol
-    via pgx.Tx.CopyFrom. It checks session provenance (A4), permission to
-    insert, DenyCopy and DenyUnscopedWrites (A6), and closed-session state
-    before any empty-input shortcut or driver access, then checks each row's
-    scope via CheckWrite.
-
-    An empty rows slice returns 0, nil after passing capability and session
-    checks without touching the database.
+    via pgx.Tx.CopyFrom.
 
 func SQLVerifier(pool *pgxpool.Pool) sqlcheck.Verifier
     SQLVerifier supplies non-executing PostgreSQL statement descriptions to
@@ -2369,8 +2374,6 @@ func SetLocalRole(ctx context.Context, tx pgx.Tx, role string) error
 TYPES
 
 type DirectConfig struct {
-	// SQLAuthority accepts calls issued by one registry. A strict credential
-	// also rejects direct SQL text on sessions of this pool.
 	SQLAuthority tabula.SQLAuthority
 	SessionKey   tabula.SessionKey
 	Observer     *tabula.Observer
@@ -2390,9 +2393,7 @@ type DirectPool[S any] struct {
 
 func Direct[S any](ctx context.Context, dsn string, policy ScopePolicy[S], opts ...DirectOption) (*DirectPool[S], error)
     Direct opens a dedicated pool with read-only mode in the startup parameters
-    of every physical connection. Session binds each request without SQL.
-    Managed transaction-local variables require a Runner. Call Close at
-    shutdown.
+    of every physical connection.
 
 func DirectWithConfig[S any](ctx context.Context, dsn string, policy ScopePolicy[S], dcfg DirectConfig, opts ...DirectOption) (*DirectPool[S], error)
     DirectWithConfig is Direct with A4 SessionKey signing and optional B1/B3
@@ -2403,287 +2404,101 @@ func (p *DirectPool[S]) Close() error
     Close releases the underlying connection pool.
 
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S]
-    Session binds the scope without opening a transaction or checking out a
+    Session binds scope without opening a transaction or checking out a
     connection.
 
 func (p *DirectPool[S]) Stat() *pgxpool.Stat
     Stat returns the current pgxpool statistics.
 
 type RawSession[S any] struct {
+	*txcore.RawSession[S]
 	// Has unexported fields.
 }
     RawSession wraps a *Session[S] with explicit raw pgx.Tx escape access. It is
     constructed only when RunnerOptions.ExposeTx is true via Runner.WithinRaw.
 
-func (s *RawSession[S]) Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error
-    Each streams all rows of query through decode.
-
-func (s *RawSession[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error
-    EachAuthorized verifies a registered streaming call for this instance.
-
-func (s *RawSession[S]) Exec(ctx context.Context, query string, args ...any) (int64, error)
-    Exec executes query and returns the affected row count.
-
-func (s *RawSession[S]) ExecAuthorized(ctx context.Context, call tabula.AuthorizedStatement) (int64, error)
-    ExecAuthorized verifies a registered mutation for this raw-session instance.
-
-func (s *RawSession[S]) ReadOnly() bool
-    ReadOnly reports whether this handle permits only reads.
-
-func (s *RawSession[S]) Returning(ctx context.Context, query string, args []any, dest ...any) error
-    Returning executes a write with RETURNING and maps pgx.ErrNoRows to
-    sql.ErrNoRows.
-
-func (s *RawSession[S]) SQLAuthority() tabula.SQLAuthority
-    SQLAuthority returns the credential of the underlying session.
-
 func (s *RawSession[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) error
     Savepoint runs fn inside a nested pgx transaction (PostgreSQL SAVEPOINT).
-
-func (s *RawSession[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
-    Scan executes a single-row query and maps pgx.ErrNoRows to sql.ErrNoRows.
-
-func (s *RawSession[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error
-    ScanAuthorized verifies a registered single-row call for this instance.
-
-func (s *RawSession[S]) Scope() S
-    Scope returns the session's bound scope value.
 
 func (s *RawSession[S]) Session() *Session[S]
     Session returns the underlying guarded *Session[S].
 
-func (s *RawSession[S]) SessionProof() tabula.SessionProof
-    SessionProof returns the instance-bound proof for this *RawSession[S].
-
-func (s *RawSession[S]) TabulaObserved() tabula.ObserveMask
-    TabulaObserved reports which observability signals this session owns.
-
 func (s *RawSession[S]) Tx() pgx.Tx
     Tx returns the underlying pgx.Tx. Only available on *RawSession[S].
 
-func (s *RawSession[S]) Unscoped() bool
-    Unscoped reports whether this session bypasses row-level scope predicates.
-
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
-    WithinOperation delegates to the guarded transaction handle. The operation
-    callback receives a guarded child without a raw transaction escape.
+    WithinOperation delegates to the guarded session handle.
 
-type RunOptions[S any] struct {
-	TxOptions    pgx.TxOptions
-	BeforeCommit func(context.Context, *Session[S]) error
-}
-    RunOptions customizes a single runner transaction invocation, including an
-    optional BeforeCommit step executed on a fresh handle after the body handle
-    closes.
+type RunOptions[S any] = txcore.RunOptions[pgx.TxOptions, *Session[S]]
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from pgxdriver.
 
 type Runner[S any] struct {
-	// Has unexported fields.
+	*txcore.Runner[S, pgx.TxOptions, *Session[S], *RawSession[S]]
 }
-    Runner opens role-bound, guarded PostgreSQL transactions on a *pgxpool.Pool.
+    Runner opens role-bound, guarded PostgreSQL transactions on a *pgxpool.Pool
+    and binds them to Session[S] handles.
 
 func NewRunner[S any](pool *pgxpool.Pool, policy ScopePolicy[S], opts RunnerOptions) (*Runner[S], error)
     NewRunner validates policy and opts and creates a guarded Runner backed by
     pool.
 
-func (r *Runner[S]) Within(ctx context.Context, scope S, fn func(context.Context, *Session[S]) error) error
-    Within runs fn in a read-write transaction. On a ReadOnly runner, Within
-    fails closed with tabula.ErrReadOnly before BEGIN. A top-level commit error
-    matches tabula.ErrCommit and wraps its driver cause.
-
 func (r *Runner[S]) WithinRaw(ctx context.Context, scope S, fn func(context.Context, *RawSession[S]) error) error
-    WithinRaw runs fn with a *RawSession[S] exposing Tx() pgx.Tx. Requires
-    RunnerOptions.ExposeTx == true; otherwise returns tabula.ErrCapabilityDenied
-    before BEGIN.
+    WithinRaw runs fn with a *RawSession[S] exposing Tx() pgx.Tx.
 
-func (r *Runner[S]) WithinRawTxOptions(ctx context.Context, scope S, opts pgx.TxOptions, fn func(context.Context, *RawSession[S]) error) error
+func (r *Runner[S]) WithinRawTxOptions(ctx context.Context, scope S, txOpts pgx.TxOptions, fn func(context.Context, *RawSession[S]) error) error
     WithinRawTxOptions runs fn with a *RawSession[S] under explicit
     pgx.TxOptions.
 
-func (r *Runner[S]) WithinReadOnly(ctx context.Context, scope S, fn func(context.Context, *Session[S]) error) error
-    WithinReadOnly runs fn in a READ ONLY transaction. The runner establishes
-    the first PostgreSQL snapshot before calling fn, even with an empty policy.
+func (r *Runner[S]) WithinSharedOptions(ctx context.Context, txOpts pgx.TxOptions, fn func(context.Context, *Shared[S]) error) error
+    WithinSharedOptions is WithinShared with explicit pgx.TxOptions.
 
-func (r *Runner[S]) WithinRetry(ctx context.Context, scope S, cfg tabula.RetryConfig, fn func(context.Context, *Session[S]) error) error
-    WithinRetry runs the full transaction attempt up to cfg.MaxAttempts times
-    via tabula.Retry whenever the attempt fails with a retryable error.
-    The callback must be idempotent apart from database writes.
+func (r *Runner[S]) WithinTxOptions(ctx context.Context, scope S, txOpts pgx.TxOptions, fn func(context.Context, *Session[S]) error) error
+    WithinTxOptions runs fn inside a transaction started with txOpts.
 
-func (r *Runner[S]) WithinRetryWith(ctx context.Context, scope S, cfg tabula.RetryConfig, runOpts RunOptions[S], fn func(context.Context, *Session[S]) error) error
-    WithinRetryWith is WithinRetry with explicit RunOptions (isolation,
-    read-only, BeforeCommit). Each retry that completes fn runs BeforeCommit
-    once.
+type RunnerOptions = txcore.RunnerOptions
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from pgxdriver.
 
-func (r *Runner[S]) WithinShared(ctx context.Context, fn func(context.Context, *Shared[S]) error) error
-    WithinShared opens one transaction that can switch between scoped and
-    unscoped handles via Shared.Scoped and Shared.Unscoped.
-
-func (r *Runner[S]) WithinSharedOptions(ctx context.Context, opts pgx.TxOptions, fn func(context.Context, *Shared[S]) error) error
-    WithinSharedOptions is WithinShared with explicit pgx.TxOptions. With
-    UnscopedReadRole configured, the runner restores Role before COMMIT.
-
-func (r *Runner[S]) WithinTxOptions(ctx context.Context, scope S, opts pgx.TxOptions, fn func(context.Context, *Session[S]) error) error
-    WithinTxOptions runs fn inside a transaction opened with opts.
-
-func (r *Runner[S]) WithinWith(ctx context.Context, scope S, runOpts RunOptions[S], fn func(context.Context, *Session[S]) error) error
-    WithinWith runs fn inside a transaction configured with runOpts, including
-    an optional BeforeCommit step executed on a fresh handle before COMMIT.
-
-type RunnerOptions struct {
-	// RequireCallbackContext restricts live sessions to the runner callback's
-	// context and its descendants. The default accepts any context.
-	RequireCallbackContext bool
-	// SingleStatement restricts session SQL to one data statement before driver I/O.
-	SingleStatement bool
-	// Statements restricts commands by method and implies SingleStatement when configured.
-	Statements  tabula.StatementPolicy
-	Role        string
-	RequireRole bool
-	ReadOnly    bool
-	Unscoped    UnscopedMode
-	// UnscopedReadRole enables read-only unscoped handles within WithinShared.
-	// Requires UnscopedReadOnly and a distinct scoped Role. Migrations must grant
-	// this role read access only, including through functions and inherited grants.
-	// An empty value keeps unscoped access restricted to READ ONLY transactions.
-	UnscopedReadRole string
-	Timeouts         Timeouts
-	// SQLAuthority verifies descriptor calls from one registry. Its DenyLegacySQL
-	// policy also disables raw session methods and raw transaction access.
-	SQLAuthority tabula.SQLAuthority
-	SessionKey   tabula.SessionKey
-	ExposeTx     bool
-	Tracer       tabula.Tracer
-	Metrics      tabula.Metrics
-	Log          tabula.LogConfig
-	// RawErrorDiagnostics passes original errors to the statement tracer. Driver
-	// messages can contain bound values. The default traces the class and SQLSTATE.
-	RawErrorDiagnostics bool
-	// Sanitize supplies reviewed log text for errors. The default is the error class.
-	Sanitize      func(error) string
-	TagStatements bool
-}
-    RunnerOptions configures a role-bound, guarded pgxdriver.Runner.
-
-type ScopePolicy[S any] struct {
-	ManagedVars  []string
-	ScopeVars    func(S) map[string]string
-	ContextVars  func(context.Context) map[string]string
-	IsUnscoped   func(S) bool
-	UnscopedVars map[string]string
-	InactiveVars map[string]string
-	GuardQuery   func(query string) error
-	ScopeLog     func(S) string
-}
-    ScopePolicy configures transaction-local scope variables, context-derived
-    variables, unscoped mode detection and SQL guards for a pgx Runner.
+type ScopePolicy[S any] = txcore.ScopePolicy[S]
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from pgxdriver.
 
 func NoScopePolicy() ScopePolicy[struct{}]
-    NoScopePolicy returns an empty ScopePolicy for applications without
+    NoScopePolicy returns an empty ScopePolicy for applications that do not use
     row-level scoping.
 
 type Session[S any] struct {
-	// Has unexported fields.
+	*txcore.Session[S]
 }
-    Session implements tabula.Session[S] over one pgx.Tx without exposing
-    the raw transaction. Overlapping statements or savepoint requests on the
-    transaction return tabula.ErrSessionBusy, including inside Each or a binary
-    COPY.
+    Session implements tabula.Session[S] over one pgx.Tx without exposing the
+    raw transaction.
 
 func NewSession[S any](tx pgx.Tx, scope S, policy ScopePolicy[S]) *Session[S]
     NewSession wraps an existing pgx.Tx with scope and policy as an unsealed
     migration handle. Keyed registries require a Runner or keyed DirectPool.
 
-func (s *Session[S]) Each(ctx context.Context, query string, args []any, visit func(func(...any) error) error) error
-    Each streams rows on a runner that allows SQL text. The runner closes an
-    unfinished cursor at transaction or savepoint exit.
-
-func (s *Session[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error
-    EachAuthorized streams a registered read or multirow write. A returning
-    write uses the write policy and holds the cursor until iteration ends.
-
-func (s *Session[S]) Exec(ctx context.Context, query string, args ...any) (int64, error)
-    Exec executes SQL text on a runner that allows it.
-
-func (s *Session[S]) ExecAuthorized(ctx context.Context, call tabula.AuthorizedStatement) (int64, error)
-    ExecAuthorized executes a registered mutation and returns its affected-row
-    count.
-
-func (s *Session[S]) ReadOnly() bool
-    ReadOnly reports whether this handle permits only reads.
-
-func (s *Session[S]) Returning(ctx context.Context, query string, args []any, dest ...any) error
-    Returning reads one row from a write on a runner that allows SQL text.
-
-func (s *Session[S]) SQLAuthority() tabula.SQLAuthority
-    SQLAuthority returns the registry credential configured on the runner.
-
-func (s *Session[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) (err error)
+func (s *Session[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) error
     Savepoint runs fn inside a nested pgx transaction (PostgreSQL SAVEPOINT).
     The child *Session[S] receives a fresh instance-bound SessionProof and is
     closed when Savepoint returns.
 
-func (s *Session[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
-    Scan reads a single row on a runner that allows SQL text.
+func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
+    WithinOperation delegates to the embedded txcore.Session with nil-receiver
+    safety.
 
-func (s *Session[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error
-    ScanAuthorized decodes one result of a registered read or write. A write
-    follows the runner's Returning policy.
+type Shared[S any] = txcore.Shared[S, *Session[S]]
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from pgxdriver.
 
-func (s *Session[S]) Scope() S
-    Scope returns the session's bound scope value.
+type Timeouts = txcore.Timeouts
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from pgxdriver.
 
-func (s *Session[S]) SessionProof() tabula.SessionProof
-    SessionProof returns the instance-bound proof for A4 sealed registries.
+type UnscopedMode = txcore.UnscopedMode
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from pgxdriver.
 
-func (s *Session[S]) TabulaObserved() tabula.ObserveMask
-    TabulaObserved reports which observability signals this session owns.
-
-func (s *Session[S]) Unscoped() bool
-    Unscoped reports whether this session bypasses row-level scope predicates.
-
-func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) (err error)
-    WithinOperation runs fn in an operation savepoint. Its sealed child is
-    the only usable handle until fn returns. Errors and panics roll back the
-    operation; cleanup failure or cancellation discovered after a successful
-    callback prevents the enclosing runner from committing.
-
-type Shared[S any] struct {
-	// Has unexported fields.
-}
-    Shared exposes scoped and unscoped Session handles sharing a single pgx
-    transaction. Before every user statement on a child handle, the complete
-    managed GUC state is reapplied in one batch. With UnscopedReadRole the
-    runner also selects the handle's database role before each statement.
-
-func (s *Shared[S]) Scoped(scope S) *Session[S]
-    Scoped returns a scoped Session handle sharing this transaction.
-
-func (s *Shared[S]) Unscoped() *Session[S]
-    Unscoped returns an unscoped Session handle sharing this transaction.
-    UnscopedReadOnly requires a READ ONLY transaction unless UnscopedReadRole is
-    configured. That role permits Scan and Each while scoped handles use Role.
-    UnscopedDenied rejects all operations with tabula.ErrCapabilityDenied.
-
-type Timeouts struct {
-	Lock              time.Duration
-	Statement         time.Duration
-	IdleInTransaction time.Duration
-	Transaction       time.Duration
-}
-    Timeouts configures per-runner PostgreSQL transaction-local timeouts and an
-    optional Go context deadline covering the entire attempt.
-
-type UnscopedMode uint8
-    UnscopedMode controls whether a Runner permits unscoped sessions.
-
-const (
-	// UnscopedDenied rejects every unscoped transaction before BEGIN (default).
-	UnscopedDenied UnscopedMode = iota
-	// UnscopedReadOnly permits unscoped reads in READ ONLY transactions or via
-	// an explicitly configured UnscopedReadRole in WithinShared.
-	UnscopedReadOnly
-	// UnscopedReadWrite permits unscoped sessions in read-only and read-write transactions.
-	UnscopedReadWrite
-)
 ```
 
 ## plan
@@ -5509,6 +5324,16 @@ Package stdsql provides role-bound database/sql transaction runners, guarded
 sessions, scope/RLS policies, savepoints, and read-only Direct pools for tabula.
 It depends only on the Go standard library and github.com/0xJean/tabula.
 
+CONSTANTS
+
+const (
+	UnscopedDenied    = txcore.UnscopedDenied
+	UnscopedReadOnly  = txcore.UnscopedReadOnly
+	UnscopedReadWrite = txcore.UnscopedReadWrite
+)
+    Unscoped mode constants.
+
+
 FUNCTIONS
 
 func SetLocalConfig(ctx context.Context, tx *sql.Tx, key, value string) error
@@ -5529,12 +5354,9 @@ func DirectObserver(obs *tabula.Observer) DirectOption
 
 func DirectSQLAuthority(a tabula.SQLAuthority) DirectOption
     DirectSQLAuthority binds the pool to registered calls issued by a registry.
-    A strict credential also rejects direct SQL text on every session of the
-    pool.
 
 func DirectSessionKey(key tabula.SessionKey) DirectOption
-    DirectSessionKey binds a SessionKey to a DirectPool so every pointer
-    returned by DirectPool.Session carries a valid SessionProof for A4 sealed
+    DirectSessionKey binds a SessionKey to a DirectPool for A4 sealed
     registries.
 
 type DirectPool[S any] struct {
@@ -5544,15 +5366,13 @@ type DirectPool[S any] struct {
 
 func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts ...DirectOption) (*DirectPool[S], error)
     Direct opens a dedicated read-only pool from a PostgreSQL URL and a
-    registered database/sql driver (for example "postgres"). Call Session to
-    bind each request and Close at shutdown. Managed transaction-local variables
-    require a Runner.
+    registered database/sql driver (for example "postgres").
 
 func (p *DirectPool[S]) Close() error
     Close releases the underlying connection pool.
 
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S]
-    Session binds the scope without opening a transaction or checking out a
+    Session binds scope without opening a transaction or checking out a
     connection.
 
 func (p *DirectPool[S]) SetConnMaxIdleTime(d time.Duration)
@@ -5572,11 +5392,189 @@ func (p *DirectPool[S]) Stats() sql.DBStats
     Stats returns database/sql pool statistics.
 
 type RawSession[S any] struct {
+	*txcore.RawSession[S]
 	// Has unexported fields.
 }
     RawSession wraps a *Session[S] with explicit raw *sql.Tx escape access.
     It is constructed only when RunnerOptions.ExposeTx is true via
     Runner.WithinRaw.
+
+func (s *RawSession[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) error
+    Savepoint runs fn inside a PostgreSQL SAVEPOINT on the underlying
+    transaction.
+
+func (s *RawSession[S]) Session() *Session[S]
+    Session returns the underlying guarded *Session[S].
+
+func (s *RawSession[S]) Tx() *sql.Tx
+    Tx returns the underlying *sql.Tx. Only available on *RawSession[S].
+
+func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
+    WithinOperation delegates to the guarded session handle.
+
+type RunOptions[S any] = txcore.RunOptions[*sql.TxOptions, *Session[S]]
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from stdsql.
+
+type Runner[S any] struct {
+	*txcore.Runner[S, *sql.TxOptions, *Session[S], *RawSession[S]]
+}
+    Runner opens role-bound, guarded PostgreSQL transactions on a *sql.DB and
+    binds them to Session[S] handles.
+
+func NewRunner[S any](db *sql.DB, policy ScopePolicy[S], opts RunnerOptions) (*Runner[S], error)
+    NewRunner validates policy and opts and creates a guarded Runner backed by
+    db.
+
+func (r *Runner[S]) WithinIsolation(ctx context.Context, scope S, level sql.IsolationLevel, fn func(context.Context, *Session[S]) error) error
+    WithinIsolation runs fn in a read-write transaction with the requested
+    isolation level.
+
+func (r *Runner[S]) WithinOptions(ctx context.Context, scope S, opts *sql.TxOptions, fn func(context.Context, *Session[S]) error) error
+    WithinOptions runs fn inside a transaction started with opts.
+
+func (r *Runner[S]) WithinRaw(ctx context.Context, scope S, fn func(context.Context, *RawSession[S]) error) error
+    WithinRaw runs fn with a *RawSession[S] exposing Tx() *sql.Tx.
+
+func (r *Runner[S]) WithinRawOptions(ctx context.Context, scope S, opts *sql.TxOptions, fn func(context.Context, *RawSession[S]) error) error
+    WithinRawOptions runs fn with a *RawSession[S] under explicit sql.TxOptions.
+
+func (r *Runner[S]) WithinSharedOptions(ctx context.Context, opts *sql.TxOptions, fn func(context.Context, *Shared[S]) error) error
+    WithinSharedOptions is WithinShared with explicit sql.TxOptions.
+
+type RunnerOptions = txcore.RunnerOptions
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from stdsql.
+
+type ScopePolicy[S any] = txcore.ScopePolicy[S]
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from stdsql.
+
+func NoScopePolicy() ScopePolicy[struct{}]
+    NoScopePolicy returns an empty ScopePolicy for applications that do not use
+    row-level scoping.
+
+type Session[S any] struct {
+	*txcore.Session[S]
+}
+    Session implements tabula.Session[S] over one database/sql *sql.Tx without
+    exposing the raw transaction.
+
+func NewSession[S any](tx *sql.Tx, scope S, policy ScopePolicy[S]) *Session[S]
+    NewSession wraps an existing *sql.Tx with scope and policy as an unsealed
+    migration handle. Keyed registries require a Runner or keyed DirectPool.
+
+func (s *Session[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) error
+    Savepoint runs fn inside a PostgreSQL SAVEPOINT.
+
+func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
+    WithinOperation delegates to the embedded txcore.Session with nil-receiver
+    safety.
+
+type Shared[S any] = txcore.Shared[S, *Session[S]]
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from stdsql.
+
+type Timeouts = txcore.Timeouts
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from stdsql.
+
+type UnscopedMode = txcore.UnscopedMode
+    Type aliases expose txcore's driver-neutral policy and option types directly
+    from stdsql.
+
+```
+
+## txcore
+
+```text
+package txcore // import "github.com/0xJean/tabula/txcore"
+
+Package txcore provides the shared standard-library-only transaction runner,
+guarded session, savepoint/operation lease, and read-only direct-pool engine
+used by tabula driver packages such as stdsql and pgxdriver.
+
+FUNCTIONS
+
+func DirectGuard(user func(string) error) func(string) error
+    DirectGuard composes tabula.GuardReadOnly with an optional user guard.
+
+func QuoteIdent(ident string) string
+    QuoteIdent quotes a PostgreSQL identifier with doubled double-quotes.
+
+func SetLocalConfig(ctx context.Context, prefix string, tx Tx, key, value string) error
+    SetLocalConfig sets a PostgreSQL transaction-local GUC via set_config(...,
+    true).
+
+func SetLocalRole(ctx context.Context, prefix string, tx Tx, role string) error
+    SetLocalRole switches the PostgreSQL role for the duration of tx.
+
+func WrapReadOnlyErr(err error) error
+    WrapReadOnlyErr joins tabula.ErrReadOnly when err carries PostgreSQL
+    SQLSTATE 25006.
+
+
+TYPES
+
+type Beginner[O any] interface {
+	BeginTx(ctx context.Context, opts O) (Tx, error)
+	IsReadOnly(opts O) bool
+	ReadOnlyOptions() O
+}
+    Beginner starts transactions with driver-specific transaction options O.
+
+type DirectPool[S any] struct {
+	// Has unexported fields.
+}
+    DirectPool binds request scopes onto a read-only pool Queryer without
+    opening a transaction per request.
+
+func NewDirectPool[S any](cfg DirectPoolConfig[S]) *DirectPool[S]
+    NewDirectPool creates a read-only DirectPool wrapping cfg.Reader.
+
+func (p *DirectPool[S]) Close() error
+    Close releases the underlying connection pool.
+
+func (p *DirectPool[S]) Session(scope S) tabula.Session[S]
+    Session binds scope without opening a transaction or checking out a
+    connection.
+
+type DirectPoolConfig[S any] struct {
+	Reader       Queryer
+	Guard        func(string) error
+	Hooks        DriverHooks
+	IsUnscoped   func(S) bool
+	ScopeLog     func(S) string
+	SessionKey   tabula.SessionKey
+	SQLAuthority tabula.SQLAuthority
+	Observer     *tabula.Observer
+	Close        func() error
+}
+    DirectPoolConfig configures a DirectPool created by NewDirectPool.
+
+type DriverHooks struct {
+	Prefix              string
+	CheckRawArgs        func(args []any) error
+	CheckAuthorizedArgs func(args []any) error
+}
+    DriverHooks supplies driver-specific prefixing and bind-argument validation.
+
+type Queryer interface {
+	QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error
+	Query(ctx context.Context, query string, args []any) (Rows, error)
+}
+    Queryer executes read-only queries against a connection or pool.
+    QueryRowScan must map driver-specific no-rows errors to sql.ErrNoRows.
+
+type RawSession[S any] struct {
+	// Has unexported fields.
+}
+    RawSession wraps a *Session[S] with instance-bound authority and proof for a
+    driver's raw-transaction escape handle.
+
+func NewRawSession[S any](sess *Session[S], outer any) *RawSession[S]
+    NewRawSession creates a RawSession backed by sess and binds its SessionProof
+    and SQLAuthority owner identity to outer.
 
 func (s *RawSession[S]) Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error
     Each streams all rows of query through decode.
@@ -5600,10 +5598,6 @@ func (s *RawSession[S]) Returning(ctx context.Context, query string, args []any,
 func (s *RawSession[S]) SQLAuthority() tabula.SQLAuthority
     SQLAuthority returns the credential of the underlying session.
 
-func (s *RawSession[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) error
-    Savepoint runs fn inside a PostgreSQL SAVEPOINT on the underlying
-    transaction.
-
 func (s *RawSession[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
     Scan executes a single-row query and scans into dest.
 
@@ -5613,17 +5607,11 @@ func (s *RawSession[S]) ScanAuthorized(ctx context.Context, call tabula.Authoriz
 func (s *RawSession[S]) Scope() S
     Scope returns the session's bound scope value.
 
-func (s *RawSession[S]) Session() *Session[S]
-    Session returns the underlying guarded *Session[S].
-
 func (s *RawSession[S]) SessionProof() tabula.SessionProof
-    SessionProof returns the instance-bound proof for this *RawSession[S].
+    SessionProof returns the instance-bound proof for this RawSession.
 
 func (s *RawSession[S]) TabulaObserved() tabula.ObserveMask
     TabulaObserved reports which observability signals this session owns.
-
-func (s *RawSession[S]) Tx() *sql.Tx
-    Tx returns the underlying *sql.Tx. Only available on *RawSession[S].
 
 func (s *RawSession[S]) Unscoped() bool
     Unscoped reports whether this session bypasses row-level scope predicates.
@@ -5632,144 +5620,98 @@ func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Con
     WithinOperation delegates to the guarded transaction handle. The operation
     callback receives a guarded child without a raw transaction escape.
 
-type RunOptions[S any] struct {
-	TxOptions    *sql.TxOptions
-	BeforeCommit func(context.Context, *Session[S]) error
+type Rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+	Close() error
+}
+    Rows is the driver-neutral streaming cursor contract. *sql.Rows satisfies
+    Rows natively without a wrapper.
+
+type RunOptions[O, Sess any] struct {
+	TxOptions    O
+	BeforeCommit func(context.Context, Sess) error
 }
     RunOptions customizes a single runner transaction invocation, including an
     optional BeforeCommit step that receives a fresh session handle after the
     body handle is closed.
 
-type Runner[S any] struct {
+type Runner[S, O any, Sess tabula.Session[S], Raw any] struct {
 	// Has unexported fields.
 }
-    Runner opens role-bound, guarded PostgreSQL transactions on a *sql.DB and
-    binds them to Session[S] handles.
+    Runner opens role-bound, guarded PostgreSQL transactions via Beginner[O] and
+    wraps each txcore.Session[S] into driver-specific Sess and Raw handles.
 
-func NewRunner[S any](db *sql.DB, policy ScopePolicy[S], opts RunnerOptions) (*Runner[S], error)
-    NewRunner validates policy and opts and creates a guarded Runner backed by
-    db.
+func NewRunner[S, O any, Sess tabula.Session[S], Raw any](
+	beginner Beginner[O],
+	hooks DriverHooks,
+	policy ScopePolicy[S],
+	opts RunnerOptions,
+	wrapSess func(*Session[S]) Sess,
+	wrapRaw func(*RawSession[S], Sess) Raw,
+) (*Runner[S, O, Sess, Raw], error)
+    NewRunner validates policy and opts and creates a guarded Runner.
 
-func (r *Runner[S]) Within(ctx context.Context, scope S, fn func(context.Context, *Session[S]) error) error
-    Within runs fn in a read-write transaction with the database default
-    isolation. A top-level commit error matches tabula.ErrCommit and wraps its
-    driver cause. On a ReadOnly runner, Within returns tabula.ErrReadOnly before
-    BEGIN.
+func (r *Runner[S, O, Sess, Raw]) Within(ctx context.Context, scope S, fn func(context.Context, Sess) error) error
+    Within runs fn in a read-write transaction with default options.
 
-func (r *Runner[S]) WithinIsolation(ctx context.Context, scope S, level sql.IsolationLevel, fn func(context.Context, *Session[S]) error) error
-    WithinIsolation runs fn in a read-write transaction with the requested
-    isolation level.
+func (r *Runner[S, O, Sess, Raw]) WithinRawWith(ctx context.Context, scope S, opts O, fn func(context.Context, Raw) error) error
+    WithinRawWith runs fn with a raw escape handle under explicit TxOptions O.
 
-func (r *Runner[S]) WithinOptions(ctx context.Context, scope S, opts *sql.TxOptions, fn func(context.Context, *Session[S]) error) error
-    WithinOptions runs fn inside a transaction started with opts.
+func (r *Runner[S, O, Sess, Raw]) WithinReadOnly(ctx context.Context, scope S, fn func(context.Context, Sess) error) error
+    WithinReadOnly runs fn in a READ ONLY transaction with the first snapshot
+    established before calling fn.
 
-func (r *Runner[S]) WithinRaw(ctx context.Context, scope S, fn func(context.Context, *RawSession[S]) error) error
-    WithinRaw runs fn with a *RawSession[S] exposing Tx() *sql.Tx. Requires
-    RunnerOptions.ExposeTx == true; otherwise returns tabula.ErrCapabilityDenied
-    before BEGIN.
-
-func (r *Runner[S]) WithinRawOptions(ctx context.Context, scope S, opts *sql.TxOptions, fn func(context.Context, *RawSession[S]) error) error
-    WithinRawOptions runs fn with a *RawSession[S] under explicit sql.TxOptions.
-
-func (r *Runner[S]) WithinReadOnly(ctx context.Context, scope S, fn func(context.Context, *Session[S]) error) error
-    WithinReadOnly runs fn in a READ ONLY transaction. The runner establishes
-    the first PostgreSQL snapshot before calling fn, even with an empty policy.
-
-func (r *Runner[S]) WithinRetry(ctx context.Context, scope S, cfg tabula.RetryConfig, fn func(context.Context, *Session[S]) error) error
+func (r *Runner[S, O, Sess, Raw]) WithinRetry(ctx context.Context, scope S, cfg tabula.RetryConfig, fn func(context.Context, Sess) error) error
     WithinRetry runs the full transaction attempt up to cfg.MaxAttempts times
-    via tabula.Retry whenever the attempt fails with a retryable error.
-    The callback must be idempotent apart from database writes.
+    via tabula.Retry.
 
-func (r *Runner[S]) WithinRetryWith(ctx context.Context, scope S, cfg tabula.RetryConfig, runOpts RunOptions[S], fn func(context.Context, *Session[S]) error) error
-    WithinRetryWith is WithinRetry with explicit RunOptions (isolation,
-    read-only, BeforeCommit). Each retry that completes fn runs BeforeCommit
-    once.
+func (r *Runner[S, O, Sess, Raw]) WithinRetryWith(ctx context.Context, scope S, cfg tabula.RetryConfig, runOpts RunOptions[O, Sess], fn func(context.Context, Sess) error) error
+    WithinRetryWith is WithinRetry with explicit RunOptions.
 
-func (r *Runner[S]) WithinShared(ctx context.Context, fn func(context.Context, *Shared[S]) error) error
-    WithinShared opens one transaction (read-write unless the runner is ReadOnly
-    or opts specifies ReadOnly) that can switch between scoped and unscoped
-    sessions via Shared.Scoped and Shared.Unscoped.
+func (r *Runner[S, O, Sess, Raw]) WithinShared(ctx context.Context, fn func(context.Context, *Shared[S, Sess]) error) error
+    WithinShared opens one transaction that can switch between scoped and
+    unscoped handles via Shared.Scoped and Shared.Unscoped.
 
-func (r *Runner[S]) WithinSharedOptions(ctx context.Context, opts *sql.TxOptions, fn func(context.Context, *Shared[S]) error) error
-    WithinSharedOptions is WithinShared with explicit sql.TxOptions. With
-    UnscopedReadRole configured, the runner restores Role before COMMIT.
+func (r *Runner[S, O, Sess, Raw]) WithinSharedWith(ctx context.Context, opts O, fn func(context.Context, *Shared[S, Sess]) error) error
+    WithinSharedWith is WithinShared with explicit driver TxOptions O.
 
-func (r *Runner[S]) WithinWith(ctx context.Context, scope S, runOpts RunOptions[S], fn func(context.Context, *Session[S]) error) error
+func (r *Runner[S, O, Sess, Raw]) WithinWith(ctx context.Context, scope S, runOpts RunOptions[O, Sess], fn func(context.Context, Sess) error) error
     WithinWith runs fn inside a transaction configured with runOpts, including
     an optional BeforeCommit step executed on a fresh handle before COMMIT.
 
 type RunnerOptions struct {
-	// RequireCallbackContext restricts live sessions to the runner callback's
-	// context and its descendants. The default accepts any context.
 	RequireCallbackContext bool
-	// SingleStatement restricts session SQL to one data statement before driver I/O.
-	SingleStatement bool
-	// Statements restricts commands by method and implies SingleStatement when configured.
-	Statements tabula.StatementPolicy
-	// Role selects the transaction-local PostgreSQL role during setup when non-empty.
-	Role string
-	// RequireRole fails NewRunner when Role is empty.
-	RequireRole bool
-	// ReadOnly restricts this runner to READ ONLY transactions; read-write
-	// requests fail closed with tabula.ErrReadOnly before BEGIN.
-	ReadOnly bool
-	// Unscoped controls whether unscoped sessions are denied, read-only, or
-	// read-write.
-	Unscoped UnscopedMode
-	// UnscopedReadRole enables read-only unscoped handles within WithinShared.
-	// Requires UnscopedReadOnly and a distinct scoped Role. Migrations must grant
-	// this role read access only, including through functions and inherited grants.
-	// An empty value keeps unscoped access restricted to READ ONLY transactions.
-	UnscopedReadRole string
-	// Timeouts bounds lock waits, statement duration, idle-in-transaction duration
-	// and whole-attempt Go context duration.
-	Timeouts Timeouts
-	// SQLAuthority verifies descriptor calls from one registry. Its DenyLegacySQL
-	// policy also disables raw session methods and raw transaction access.
-	SQLAuthority tabula.SQLAuthority
-	// SessionKey signs every Session created by this runner for A4 sealed
-	// registries.
-	SessionKey tabula.SessionKey
-	// ExposeTx enables WithinRaw / WithinRawOptions returning *RawSession[S]
-	// with Tx() *sql.Tx access. Default false removes raw transaction escape.
-	ExposeTx bool
-	// Tracer, Metrics, Log, Sanitize and TagStatements configure session-level
-	// observability (B1/B3) for both descriptor and hand-written SQL.
-	Tracer  tabula.Tracer
-	Metrics tabula.Metrics
-	Log     tabula.LogConfig
-	// RawErrorDiagnostics passes original errors to the statement tracer. Driver
-	// messages can contain bound values. The default traces the class and SQLSTATE.
-	RawErrorDiagnostics bool
-	// Sanitize supplies reviewed log text for errors. The default is the error class.
-	Sanitize      func(error) string
-	TagStatements bool
+	SingleStatement        bool
+	Statements             tabula.StatementPolicy
+	Role                   string
+	RequireRole            bool
+	ReadOnly               bool
+	Unscoped               UnscopedMode
+	UnscopedReadRole       string
+	Timeouts               Timeouts
+	SQLAuthority           tabula.SQLAuthority
+	SessionKey             tabula.SessionKey
+	ExposeTx               bool
+	Tracer                 tabula.Tracer
+	Metrics                tabula.Metrics
+	Log                    tabula.LogConfig
+	RawErrorDiagnostics    bool
+	Sanitize               func(error) string
+	TagStatements          bool
 }
-    RunnerOptions configures a role-bound, guarded stdsql.Runner.
+    RunnerOptions configures a role-bound, guarded Runner.
 
 type ScopePolicy[S any] struct {
-	// ManagedVars declares the complete set of custom dotted GUC names managed by
-	// this policy (for example "example.scope", "example.scope_mode",
-	// "example.request_id"). All names are validated at construction and
-	// protected automatically by the built-in session guard.
-	ManagedVars []string
-	// ScopeVars produces managed GUC key/value pairs for a scoped transaction.
-	ScopeVars func(S) map[string]string
-	// ContextVars produces managed GUC key/value pairs derived from ctx.
-	ContextVars func(context.Context) map[string]string
-	// IsUnscoped reports whether scope represents an unscoped call.
-	IsUnscoped func(S) bool
-	// UnscopedVars holds managed GUC key/value pairs applied in unscoped mode.
+	ManagedVars  []string
+	ScopeVars    func(S) map[string]string
+	ContextVars  func(context.Context) map[string]string
+	IsUnscoped   func(S) bool
 	UnscopedVars map[string]string
-	// InactiveVars optionally specifies the inactive value written for managed
-	// variables belonging to the opposite mode when switching inside WithinShared.
-	// Unspecified managed variables default to "".
 	InactiveVars map[string]string
-	// GuardQuery optionally inspects every user SQL string before execution; it
-	// composes with the runner's built-in session guard.
-	GuardQuery func(query string) error
-	// ScopeLog optionally formats scope values for session-level telemetry.
-	ScopeLog func(S) string
+	GuardQuery   func(query string) error
+	ScopeLog     func(S) string
 }
     ScopePolicy configures transaction-local scope variables, context-derived
     variables, unscoped mode detection and SQL guards for a Runner.
@@ -5781,21 +5723,29 @@ func NoScopePolicy() ScopePolicy[struct{}]
 type Session[S any] struct {
 	// Has unexported fields.
 }
-    Session implements tabula.Session[S] over one database/sql *sql.Tx without
-    exposing the raw transaction. Overlapping statements or savepoint requests
-    on the transaction return tabula.ErrSessionBusy, including inside Each.
+    Session implements tabula.Session[S], tabula.AuthorizedSession,
+    and tabula.OperationSession[S] over one driver Tx without exposing the raw
+    transaction.
 
-func NewSession[S any](tx *sql.Tx, scope S, policy ScopePolicy[S]) *Session[S]
-    NewSession wraps an existing *sql.Tx with scope and policy as an unsealed
-    migration handle. Keyed registries require a Runner or keyed DirectPool.
+func NewSession[S any](tx Tx, scope S, policy ScopePolicy[S], hooks DriverHooks, wrapChild func(*Session[S]) tabula.Session[S]) *Session[S]
+    NewSession wraps an existing driver Tx with scope and policy as an unsealed
+    migration handle. Pass outer (the driver wrapper pointer) to bind owner
+    identity.
+
+func (s *Session[S]) ApplyScope(ctx context.Context) error
+    ApplyScope reapplies shared-transaction GUCs/role when running under Shared.
+
+func (s *Session[S]) CheckContext(ctx context.Context) error
+    CheckContext validates handle liveness and callback-context ancestry.
+
+func (s *Session[S]) CheckGuard(query string) error
+    CheckGuard evaluates the session's configured query guard on query.
 
 func (s *Session[S]) Each(ctx context.Context, query string, args []any, visit func(func(...any) error) error) error
-    Each streams rows on a runner that allows SQL text. The runner closes an
-    unfinished cursor at transaction or savepoint exit.
+    Each streams rows on a runner that allows SQL text.
 
 func (s *Session[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error
-    EachAuthorized streams a registered read or multirow write. A returning
-    write uses the write policy and holds the cursor until iteration ends.
+    EachAuthorized streams a registered read or multirow write.
 
 func (s *Session[S]) Exec(ctx context.Context, query string, args ...any) (int64, error)
     Exec executes SQL text on a runner that allows it.
@@ -5813,26 +5763,44 @@ func (s *Session[S]) Returning(ctx context.Context, query string, args []any, de
 func (s *Session[S]) SQLAuthority() tabula.SQLAuthority
     SQLAuthority returns the registry credential configured on the runner.
 
-func (s *Session[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) (err error)
-    Savepoint runs fn inside a PostgreSQL SAVEPOINT. On error or panic, changes
-    made inside fn are rolled back to the savepoint while keeping the enclosing
-    transaction usable; on success the savepoint is released.
+func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Context) (Tx, error), fn func(context.Context, *Session[S]) error) (err error)
+    SavepointNested runs fn inside a driver-managed nested transaction (e.g.
+    pgx.Tx.Begin). The child *Session[S] preserves all guards and caches and is
+    closed on return.
+
+func (s *Session[S]) SavepointSQL(ctx context.Context, name string, fn func(context.Context) error) (err error)
+    SavepointSQL runs fn inside a named PostgreSQL SAVEPOINT on the same Tx.
 
 func (s *Session[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
     Scan reads a single row on a runner that allows SQL text.
 
 func (s *Session[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error
-    ScanAuthorized decodes one result of a registered read or write. A write
-    follows the runner's Returning policy.
+    ScanAuthorized decodes one result of a registered read or write.
 
 func (s *Session[S]) Scope() S
     Scope returns the session's bound scope value.
 
+func (s *Session[S]) SealOwner(outer any)
+    SealOwner binds this session's owner identity and A4 SessionProof to outer.
+
 func (s *Session[S]) SessionProof() tabula.SessionProof
     SessionProof returns the instance-bound proof for A4 sealed registries.
 
+func (s *Session[S]) StartObserve(ctx context.Context, query string, args []any) (context.Context, func(int64, error))
+    StartObserve starts a session-level observation span for a driver operation.
+
 func (s *Session[S]) TabulaObserved() tabula.ObserveMask
     TabulaObserved reports which observability signals this session owns.
+
+func (s *Session[S]) TryLock() error
+    TryLock reserves the underlying transaction lock for a driver-specific
+    operation such as binary COPY. Call Unlock when done.
+
+func (s *Session[S]) Tx() Tx
+    Tx returns the underlying driver Tx adapter for driver packages.
+
+func (s *Session[S]) Unlock()
+    Unlock releases the lock acquired by TryLock.
 
 func (s *Session[S]) Unscoped() bool
     Unscoped reports whether this session bypasses row-level scope predicates.
@@ -5843,38 +5811,33 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
     operation; cleanup failure or cancellation discovered after a successful
     callback prevents the enclosing runner from committing.
 
-type Shared[S any] struct {
+type Shared[S any, Sess tabula.Session[S]] struct {
 	// Has unexported fields.
 }
-    Shared exposes scoped and unscoped Session handles sharing a single
-    transaction. Before every user statement on a child handle, the complete
-    managed GUC state is reapplied in one batch (resetting the opposite mode's
-    variables to their declared inactive value). This adds one round trip when
-    variables are configured. UnscopedReadRole adds a separate SET LOCAL ROLE
-    before each statement to select the handle's database role.
+    Shared exposes scoped and unscoped session handles sharing one transaction.
 
-func (s *Shared[S]) Scoped(scope S) *Session[S]
-    Scoped returns a scoped Session handle sharing this transaction.
+func (s *Shared[S, Sess]) Scoped(scope S) Sess
+    Scoped returns a scoped session handle sharing this transaction.
 
-func (s *Shared[S]) Unscoped() *Session[S]
-    Unscoped returns an unscoped Session handle sharing this transaction.
-    UnscopedReadOnly requires a READ ONLY transaction unless UnscopedReadRole is
-    configured. That role permits Scan and Each while scoped handles use Role.
-    UnscopedDenied rejects all operations with tabula.ErrCapabilityDenied.
+func (s *Shared[S, Sess]) Unscoped() Sess
+    Unscoped returns an unscoped session handle sharing this transaction.
 
 type Timeouts struct {
-	// Lock maps to PostgreSQL lock_timeout via set_config(..., true).
-	Lock time.Duration
-	// Statement maps to PostgreSQL statement_timeout via set_config(..., true).
-	Statement time.Duration
-	// IdleInTransaction maps to PostgreSQL idle_in_transaction_session_timeout.
+	Lock              time.Duration
+	Statement         time.Duration
 	IdleInTransaction time.Duration
-	// Transaction sets a Go context deadline before BEGIN for the whole attempt.
-	// Zero inherits the caller's context; an earlier caller deadline wins.
-	Transaction time.Duration
+	Transaction       time.Duration
 }
     Timeouts configures per-runner PostgreSQL transaction-local timeouts and an
     optional Go context deadline covering the entire attempt.
+
+type Tx interface {
+	Queryer
+	Exec(ctx context.Context, query string, args []any) (int64, error)
+	Commit(ctx context.Context) error
+	Rollback(ctx context.Context) error
+}
+    Tx is the driver-neutral transaction contract.
 
 type UnscopedMode uint8
     UnscopedMode controls whether a Runner permits unscoped sessions.

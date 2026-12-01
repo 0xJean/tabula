@@ -1,4 +1,4 @@
-package stdsql
+package txcore
 
 import (
 	"errors"
@@ -31,7 +31,7 @@ func TestPropertyBug_C3_CaseInsensitiveManagedVars(t *testing.T) {
 	for trial := range 100 {
 		base := "demo.scope_" + string(rune('a'+rng.IntN(26)))
 		variant := flipCase(base)
-		_, err := compilePolicy(ScopePolicy[string]{
+		_, err := compilePolicy("txcore", ScopePolicy[string]{
 			ManagedVars: []string{base, variant},
 		}, RunnerOptions{})
 		require.Error(t, err, "trial %d: case-colliding ManagedVars (%q, %q) must be rejected", trial, base, variant)
@@ -45,21 +45,15 @@ func TestPropertyBug_919d42f_396fe6d_SessionLockStateMachine(t *testing.T) {
 		rootLock := new(statementLock)
 		parent := &Session[struct{}]{mu: rootLock}
 
-		// Open operation lease child.
 		lease := &operationLease{parent: nil}
 		child := &Session[struct{}]{mu: rootLock, operation: lease}
 		rootLock.operation = lease
 
-		// While child lease is active, parent must ALWAYS see ErrSessionBusy.
 		require.ErrorIs(t, parent.tryLock(), tabula.ErrSessionBusy, "trial %d", trial)
-
-		// Child can acquire and release lock cleanly when no cursor or failure exists.
 		require.NoError(t, child.tryLock(), "trial %d", trial)
-		// Overlapping lock while held returns ErrSessionBusy.
 		require.ErrorIs(t, child.tryLock(), tabula.ErrSessionBusy, "trial %d", trial)
 		rootLock.Unlock()
 
-		// Simulate either unobserved write failure or random abandonment/close.
 		switch rng.IntN(3) {
 		case 0:
 			rootLock.failOperation(tabula.ErrUnobservedWrite)

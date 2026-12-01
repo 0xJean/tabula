@@ -1,4 +1,4 @@
-package stdsql
+package txcore
 
 import (
 	"context"
@@ -24,7 +24,7 @@ LIMIT 50`,
 		Scope: tabula.ScopeGlobal(),
 	})
 
-	compiled, err := compilePolicy(ScopePolicy[struct{}]{
+	compiled, err := compilePolicy("stdsql", ScopePolicy[struct{}]{
 		ManagedVars: []string{"demo.scope", "demo.mode"},
 	}, RunnerOptions{
 		Role:            "scope_reader",
@@ -48,12 +48,12 @@ LIMIT 50`,
 		builtInGuard: compiled.builtInGuard,
 		userGuard:    compiled.userGuard,
 		guardCache:   compiled.guardCache,
-		readQueries:  readQueries{guard: compiled.guard},
+		guard:        compiled.guard,
 	}
 
-	// Capture an AuthorizedStatement once by executing through a capturing wrapper.
 	var captured tabula.AuthorizedStatement
 	capSess := &captureAuthSession{Session: sess, onEach: func(c tabula.AuthorizedStatement) { captured = c }}
+	sess.SealOwner(capSess)
 	_, _ = q.Bind(capSess).All(b.Context(), tabula.NoArgs{})
 	if captured.Method() == 0 {
 		b.Fatal("failed to capture AuthorizedStatement")

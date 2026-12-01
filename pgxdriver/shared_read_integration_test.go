@@ -80,7 +80,7 @@ func TestSharedReadRoleAndCursorLifetime(t *testing.T) {
 	trace := new(pgxTraceRec)
 	std, err := stdsql.NewRunner(db, policy, stdsql.RunnerOptions{Role: writer, Unscoped: stdsql.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace})
 	require.NoError(t, err)
-	pg, err := pgxdriver.NewRunner(pool, pgxdriver.ScopePolicy[string](policy), pgxdriver.RunnerOptions{Role: writer, Unscoped: pgxdriver.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace})
+	pg, err := pgxdriver.NewRunner(pool, policy, pgxdriver.RunnerOptions{Role: writer, Unscoped: pgxdriver.UnscopedReadOnly, UnscopedReadRole: reader, Tracer: trace})
 	require.NoError(t, err)
 	adapters := map[string]sharedAdapter{
 		"stdsql": {

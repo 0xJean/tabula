@@ -3,11 +3,9 @@ package tabula
 import (
 	"fmt"
 	"strings"
-	"sync"
-	"sync/atomic"
-	"unsafe"
 
 	"github.com/0xJean/tabula/internal/pgstmt"
+	"github.com/0xJean/tabula/internal/sqlcache"
 )
 
 // StatementPolicy lists the PostgreSQL commands accepted by session methods.
@@ -37,105 +35,7 @@ type StatementGuard struct {
 	read, write                      map[string]bool
 	requireReturning                 bool
 	allowWriteCTE, allowWriteRoutine bool
-	authCache                        *authDecisionCache
-}
-
-type authCacheEntry struct {
-	data   *byte
-	length int
-	method uint8
-	sql    string
-	err    error
-}
-
-type authCacheSnap struct {
-	slots []authCacheEntry
-	mask  uintptr
-	count int
-}
-
-type authDecisionCache struct {
-	snap atomic.Pointer[authCacheSnap]
-	mu   sync.Mutex
-}
-
-const maxAuthCacheEntries = 4096
-
-func authCacheHash(data *byte, length int, method uint8) uintptr {
-	h := (uintptr(unsafe.Pointer(data)) >> 4) ^ (uintptr(length) * 0x9e3779b9) ^ (uintptr(method) * 0x517cc1b7)
-	return h ^ (h >> 16)
-}
-
-func (s *authCacheSnap) find(data *byte, n int, method uint8, sql string) (bool, error) {
-	idx := authCacheHash(data, n, method) & s.mask
-	for {
-		e := &s.slots[idx]
-		if e.data == data && e.length == n && e.method == method && e.sql == sql {
-			return true, e.err
-		}
-		if e.data == nil {
-			return false, nil
-		}
-		idx = (idx + 1) & s.mask
-	}
-}
-
-func (c *authDecisionCache) lookup(method uint8, sql string) (bool, error) {
-	if c == nil {
-		return false, nil
-	}
-	snap, data := c.snap.Load(), unsafe.StringData(sql)
-	if snap == nil || data == nil {
-		return false, nil
-	}
-	return snap.find(data, len(sql), method, sql)
-}
-
-func (c *authDecisionCache) store(method uint8, sql string, err error) error {
-	data := unsafe.StringData(sql)
-	if c == nil || data == nil {
-		return err
-	}
-	n := len(sql)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	cur := c.snap.Load()
-	if cur != nil {
-		if ok, prev := cur.find(data, n, method, sql); ok {
-			return prev
-		}
-		if cur.count >= maxAuthCacheEntries {
-			return err
-		}
-	}
-	size := 16
-	if cur != nil {
-		size = len(cur.slots)
-		if (cur.count+1)*2 >= size {
-			size *= 2
-		}
-	}
-	mask := uintptr(size - 1)
-	slots := make([]authCacheEntry, size)
-	insert := func(entry authCacheEntry) {
-		idx := authCacheHash(entry.data, entry.length, entry.method) & mask
-		for slots[idx].data != nil {
-			idx = (idx + 1) & mask
-		}
-		slots[idx] = entry
-	}
-	count := 0
-	if cur != nil {
-		for _, old := range cur.slots {
-			if old.data != nil {
-				insert(old)
-				count++
-			}
-		}
-	}
-	insert(authCacheEntry{data: data, length: n, method: method, sql: sql, err: err})
-	c.snap.Store(&authCacheSnap{slots: slots, mask: mask, count: count + 1})
-	return err
+	authCache                        *sqlcache.Cache
 }
 
 // Enabled reports whether the guard enforces statement boundaries.
@@ -149,7 +49,7 @@ func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error) {
 		if !singleStatement {
 			return StatementGuard{}, nil
 		}
-		return StatementGuard{single: true, authCache: new(authDecisionCache)}, nil
+		return StatementGuard{single: true, authCache: new(sqlcache.Cache)}, nil
 	}
 	verbs := func(names []string, allowed func(string) bool) (map[string]bool, error) {
 		set := make(map[string]bool, len(names))
@@ -183,7 +83,7 @@ func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error) {
 		requireReturning:  p.RequireReturning,
 		allowWriteCTE:     p.AllowAuthorizedWriteCTE,
 		allowWriteRoutine: p.AllowAuthorizedWriteRoutine,
-		authCache:         new(authDecisionCache),
+		authCache:         new(sqlcache.Cache),
 	}, nil
 }
 

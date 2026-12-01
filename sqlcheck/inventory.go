@@ -14,6 +14,7 @@ import (
 const (
 	tabulaPkgPath    = "github.com/0xJean/tabula"
 	planPkgPath      = "github.com/0xJean/tabula/plan"
+	txcorePkgPath    = "github.com/0xJean/tabula/txcore"
 	stdsqlPkgPath    = "github.com/0xJean/tabula/stdsql"
 	pgxdriverPkgPath = "github.com/0xJean/tabula/pgxdriver"
 )
@@ -75,6 +76,9 @@ func DefaultSecurityCallTargets() []CallTarget {
 		{Package: tabulaPkgPath, Name: "WithoutTransaction", Category: "tx_escape"},
 		{Package: tabulaPkgPath, Name: "MarkTransaction", Category: "tx_marker"},
 		{Package: tabulaPkgPath, Name: "InTransaction", Category: "tx_marker"},
+		{Package: txcorePkgPath, Name: "NewSession", Category: "unsealed_session"},
+		{Package: txcorePkgPath, Receiver: txcorePkgPath + ".Runner", Name: "WithinRawWith", Category: "raw_tx"},
+		{Package: txcorePkgPath, Receiver: txcorePkgPath + ".RunnerOptions", Name: "ExposeTx", Field: true, Category: "raw_tx"},
 		{Package: stdsqlPkgPath, Name: "NewRunner", Category: "runner_factory"},
 		{Package: stdsqlPkgPath, Name: "DirectSessionKey", Category: "direct_factory"},
 		{Package: stdsqlPkgPath, Name: "NewSession", Category: "unsealed_session"},
