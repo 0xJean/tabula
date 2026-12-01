@@ -12,7 +12,7 @@ func SignedPolicyFixture(name string) (tabula.SQLAuthority, func(tabula.Session[
 	rel := FromTable(table, "i", tabula.Global())
 	out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	owner := planView(out)
-	c, err := newTypedCompiler(true, rel.source)
+	c, err := newTestCompiler(true, rel.source)
 	if err != nil {
 		return tabula.SQLAuthority{}, nil, err
 	}

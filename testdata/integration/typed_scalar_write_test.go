@@ -57,7 +57,7 @@ INSERT INTO ` + tableName + ` VALUES (1,10,0,now(),gen_random_uuid(),'{"x":1}',A
 			values := tplan.MappedColumn[[]int32](layout, "members").On(src.Rel())
 			which, value, key := tplan.Input("id", pg.Int8()), tplan.Input("value", pg.Int4()), tplan.Input("key", pg.Text())
 			fallback := tplan.Coalesce(source.Expr(), value.Expr())
-			plan := tplan.DefineUpdateMany(src, "change", tplan.MutationSpec{RowFilter: tplan.RowFilter{Where: tplan.Eq(id.Expr(), which.Expr())}},
+			plan := tplan.DefineWrite(src, "change", tplan.UpdateOf(src).Where(tplan.Eq(id.Expr(), which.Expr())).Sets(
 				tplan.RowSet{Name: "slot", Assignments: []tplan.RowAssignment{tplan.Assign(target, value.Expr())}},
 				tplan.RowSet{Name: "conditional", Assignments: []tplan.RowAssignment{tplan.Assign(target, tplan.Case(tplan.When(tplan.IsNull(source.Expr()), value.Expr())).Else(fallback))}},
 				tplan.RowSet{Name: "delta", Assignments: []tplan.RowAssignment{tplan.Assign(target, tplan.Plus(fallback, value.Expr()))}},
@@ -65,9 +65,9 @@ INSERT INTO ` + tableName + ` VALUES (1,10,0,now(),gen_random_uuid(),'{"x":1}',A
 				tplan.RowSet{Name: "uuid", Assignments: []tplan.RowAssignment{tplan.Assign(uid, tplan.GenRandomUUID())}},
 				tplan.RowSet{Name: "json", Assignments: []tplan.RowAssignment{tplan.Assign(doc, tplan.JSONBDeleteKey(doc.Expr(), key.Expr()))}},
 				tplan.RowSet{Name: "array", Assignments: []tplan.RowAssignment{tplan.Assign(values, tplan.ArrayRemove(values.Expr(), value.Expr()))}},
-			)
+			))
 			defs := reg.Defined()
-			inv := sqlcheck.SQLInventory{Sites: []sqlcheck.SQLSite{{ID: "change", Method: "DefineUpdateMany", Kind: "typed_rows", Definition: tableName, QueryKey: "change"}}}
+			inv := sqlcheck.SQLInventory{Sites: []sqlcheck.SQLSite{{ID: "change", Method: "DefineWrite", Kind: "typed_rows", Definition: tableName, QueryKey: "change"}}}
 			work, err := inv.BindRolesWithDefinitions(map[string]sqlcheck.SQLBinding{"change": {Roles: []string{role}}}, defs, nil)
 			require.NoError(t, err)
 			needs, err := work.Readiness(role)
@@ -88,10 +88,10 @@ INSERT INTO ` + tableName + ` VALUES (1,10,0,now(),gen_random_uuid(),'{"x":1}',A
 				}
 			}
 			run := authorizedEffectRunner(t, driver, db, pool, role, reg.SQLAuthority(), q.StatementPolicy{}, nil, false)
-			generate := tplan.DefineUpdateMany(src, "generate", tplan.MutationSpec{RowFilter: tplan.RowFilter{Where: tplan.Ge(id.Expr(), which.Expr())}},
-				tplan.RowSet{Name: "uuid", Assignments: []tplan.RowAssignment{tplan.Assign(uid, tplan.NullIf(tplan.GenRandomUUID(), tplan.TypedNull(pg.UUID[string]())))}})
+			generate := tplan.DefineWrite(src, "generate", tplan.UpdateOf(src).Where(tplan.Ge(id.Expr(), which.Expr())).Sets(
+				tplan.RowSet{Name: "uuid", Assignments: []tplan.RowAssignment{tplan.Assign(uid, tplan.NullIf(tplan.GenRandomUUID(), tplan.TypedNull(pg.UUID[string]())))}}))
 			require.NoError(t, run(ctx, func(ctx context.Context, s session) error {
-				n, err := generate.Bind(s).UpdateMany(ctx, "uuid", nil, tplan.BindValue(which, int64(1)))
+				n, err := generate.Bind(s).ExecFor(ctx, tplan.WriteChoice{Set: "uuid"}, tplan.BindValue(which, int64(1)))
 				require.NoError(t, err)
 				require.EqualValues(t, 2, n)
 				return nil
@@ -101,7 +101,7 @@ INSERT INTO ` + tableName + ` VALUES (1,10,0,now(),gen_random_uuid(),'{"x":1}',A
 			require.Equal(t, 2, distinctUUIDs)
 			change := func(set string, bindings ...tplan.Binding) error {
 				return run(ctx, func(ctx context.Context, s session) error {
-					n, err := plan.Bind(s).UpdateMany(ctx, set, nil, bindings...)
+					n, err := plan.Bind(s).ExecFor(ctx, tplan.WriteChoice{Set: set}, bindings...)
 					if err == nil {
 						require.EqualValues(t, 1, n)
 					}
@@ -137,11 +137,11 @@ INSERT INTO ` + tableName + ` VALUES (1,10,0,now(),gen_random_uuid(),'{"x":1}',A
 			exec("GRANT UPDATE(target) ON " + tableName + " TO " + role)
 			ro := authorizedEffectRunner(t, driver, db, pool, role, reg.SQLAuthority(), q.StatementPolicy{}, nil, true)
 			err = ro(ctx, func(ctx context.Context, s session) error {
-				_, err := plan.Bind(s).UpdateMany(ctx, "uuid", nil, tplan.BindValue(which, int64(1)))
+				_, err := plan.Bind(s).ExecFor(ctx, tplan.WriteChoice{Set: "uuid"}, tplan.BindValue(which, int64(1)))
 				return err
 			})
 			require.ErrorIs(t, err, q.ErrReadOnly)
-			_, err = plan.Bind(effectDirect(t, driver, reg.SQLAuthority())).UpdateMany(ctx, "uuid", nil, tplan.BindValue(which, int64(1)))
+			_, err = plan.Bind(effectDirect(t, driver, reg.SQLAuthority())).ExecFor(ctx, tplan.WriteChoice{Set: "uuid"}, tplan.BindValue(which, int64(1)))
 			require.ErrorIs(t, err, q.ErrReadOnly)
 		})
 	}

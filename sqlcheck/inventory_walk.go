@@ -258,8 +258,8 @@ func (p buildPackage) inventory(
 						if call := identCalls[node]; call != nil {
 							site.Definition, site.QueryKey = source.rowPlan(call, 0)
 							expr = call
-							if _, keyArg := planOwnerArguments(fnName); len(call.Args) > keyArg {
-								expr = call.Args[keyArg]
+							if len(call.Args) > 1 {
+								expr = call.Args[1]
 							}
 						}
 						addSite(owner, site, expr)

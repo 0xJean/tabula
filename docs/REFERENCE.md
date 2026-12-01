@@ -2266,57 +2266,30 @@ func (b *BoundExistsPlan[S]) Exists(ctx context.Context, filters []string, value
     Exists reports whether a visible row matches the selected filters. Supply
     only the bindings used by those filters.
 
-type BoundMutationPlan[T, S any] struct {
-	rowExecution[T, S]
-	// Has unexported fields.
-}
-    BoundMutationPlan executes one declared mutation family on an authorized
-    session.
-
-func (b *BoundMutationPlan[T, S]) DeleteMany(ctx context.Context, filters []string, values ...Binding) (int64, error)
-    DeleteMany physically deletes matching live rows and returns the exact
-    affected count.
-
-func (b *BoundMutationPlan[T, S]) UpdateMany(ctx context.Context, set string, filters []string, values ...Binding) (int64, error)
-    UpdateMany selects a complete named assignment set and returns the exact
-    affected row count, including zero. The filter list selects optional
-    predicates.
-
-type BoundMutationReturningPlan[T, S any] struct {
-	// Has unexported fields.
-}
-    BoundMutationReturningPlan executes the permitted set/filter choices.
-
-func (b *BoundMutationReturningPlan[T, S]) DeleteIter(ctx context.Context, filters []string, values ...Binding) iter.Seq2[T, error]
-    DeleteIter streams old rows from the selected physical DELETE.
-
-func (b *BoundMutationReturningPlan[T, S]) DeleteMany(ctx context.Context, filters []string, values ...Binding) ([]T, error)
-    DeleteMany returns the old rows deleted by the selected filter choice.
-
-func (b *BoundMutationReturningPlan[T, S]) UpdateIter(ctx context.Context, set string, filters []string, values ...Binding) iter.Seq2[T, error]
-    UpdateIter streams new rows from the selected UPDATE with operation cleanup.
-
-func (b *BoundMutationReturningPlan[T, S]) UpdateMany(ctx context.Context, set string, filters []string, values ...Binding) ([]T, error)
-    UpdateMany returns the new rows from the selected assignment/filter choice.
-
 type BoundReadPlan[T, S any] struct {
 	rowExecution[T, S]
 
 	// Has unexported fields.
 }
-    BoundReadPlan runs an explicit SELECT through the registry-authorized
-    session.
+    BoundReadPlan executes registered read shapes on one authorized session.
 
 func (b *BoundReadPlan[T, S]) Count(ctx context.Context, filters []string, values ...Binding) (int64, error)
     Count returns the exact filtered unpaged result cardinality. Bind only
     inputs retained by the summary. It requires WithList with ExactCount.
 
+func (b *BoundReadPlan[T, S]) Exists(ctx context.Context, filters []string, values ...Binding) (bool, error)
+    Exists reports whether a visible row satisfies the selected list filters.
+    It requires WithList with WithExists.
+
 func (b *BoundReadPlan[T, S]) Find(ctx context.Context, values ...Binding) ([]T, error)
-    Find decodes all matching result rows. Each caller input must be bound once.
+    Find executes the fixed SELECT and returns all decoded rows.
 
 func (b *BoundReadPlan[T, S]) First(ctx context.Context, values ...Binding) (T, error)
-    First returns the first result under the declared first-row policy, or
-    tabula.ErrNotFound on an empty result. PostgreSQL returns at most one row.
+    First returns the first result under the declared first-row policy.
+
+func (b *BoundReadPlan[T, S]) FirstFor(ctx context.Context, choice RowChoice, values ...Binding) (T, error)
+    FirstFor returns the first row matching the list choice under the first-row
+    policy.
 
 func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values ...Binding) ([]T, int64, error)
     List returns a page and exact unpaged cardinality, or no partial result
@@ -2325,18 +2298,26 @@ func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values
     one state.
 
 func (b *BoundReadPlan[T, S]) MaybeFirst(ctx context.Context, values ...Binding) (T, bool, error)
-    MaybeFirst returns the first result and true under the declared first-row
-    policy. An empty result returns the zero T, false and nil.
+    MaybeFirst returns the first result and true, or zero, false, nil when
+    empty.
+
+func (b *BoundReadPlan[T, S]) MaybeFirstFor(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error)
+    MaybeFirstFor returns the first row matching the list choice, or zero,
+    false, nil.
 
 func (b *BoundReadPlan[T, S]) MaybeOne(ctx context.Context, values ...Binding) (T, bool, error)
-    MaybeOne returns the only result row and true. An empty result returns the
-    zero T, false and nil. A second match returns tabula.ErrMultipleRows.
+    MaybeOne returns the only result row and true, or zero, false, nil when
+    empty.
+
+func (b *BoundReadPlan[T, S]) MaybeOneFor(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error)
+    MaybeOneFor returns the only row matching the list choice, or zero, false,
+    nil.
 
 func (b *BoundReadPlan[T, S]) One(ctx context.Context, values ...Binding) (T, error)
-    One returns the only result row of the SELECT. It returns tabula.ErrNotFound
-    on an empty result and tabula.ErrMultipleRows on a second match. An unlocked
-    SELECT can reuse its data statement. WithForms can register a server limit
-    of two.
+    One returns the only result row of the fixed SELECT.
+
+func (b *BoundReadPlan[T, S]) OneFor(ctx context.Context, choice RowChoice, values ...Binding) (T, error)
+    OneFor returns the only row matching the selected list filters and order.
 
 func (b *BoundReadPlan[T, S]) Page(ctx context.Context, choice RowChoice, values ...Binding) ([]T, error)
     Page executes one registered list data shape. Find retains the fixed read.
@@ -2355,9 +2336,15 @@ func (b *BoundReturningPlan[T, S]) All(ctx context.Context, values ...Binding) (
 func (b *BoundReturningPlan[T, S]) AllBatch(ctx context.Context, rows [][]Binding, values ...Binding) ([]T, error)
     AllBatch returns every batch result with all-or-error rollback.
 
+func (b *BoundReturningPlan[T, S]) AllFor(ctx context.Context, choice WriteChoice, values ...Binding) ([]T, error)
+    AllFor executes the selected set/filter write and returns all decoded rows.
+
 func (b *BoundReturningPlan[T, S]) Iter(ctx context.Context, values ...Binding) iter.Seq2[T, error]
-    Iter streams the one write result. Early break stops decoding and yielding,
+    Iter streams the write result. Early break stops decoding and yielding,
     then drains the statement to observe completion or failure.
+
+func (b *BoundReturningPlan[T, S]) IterFor(ctx context.Context, choice WriteChoice, values ...Binding) iter.Seq2[T, error]
+    IterFor streams the selected set/filter write result with operation cleanup.
 
 type BoundRoutinePlan[T, S any] struct {
 	// Has unexported fields.
@@ -2370,56 +2357,15 @@ func (b *BoundRoutinePlan[T, S]) All(ctx context.Context, args ...Binding) ([]T,
 func (b *BoundRoutinePlan[T, S]) One(ctx context.Context, args ...Binding) (T, error)
     One decodes the single value of a RoutineOne call into the registered view.
 
-type BoundRowsPlan[T, S any] struct {
-	rowExecution[T, S]
-	// Has unexported fields.
-}
-    BoundRowsPlan executes registered statements on one authorized session.
-
-func (b *BoundRowsPlan[T, S]) Count(ctx context.Context, filters []string, values ...Binding) (int64, error)
-    Count counts unpaged result rows, including one row per group. Supply the
-    bindings used by the selected predicates and group keys. A locking plan
-    returns tabula.ErrOperationDenied.
-
-func (b *BoundRowsPlan[T, S]) Exists(ctx context.Context, filters []string, values ...Binding) (bool, error)
-    Exists reports whether a visible row satisfies the selected filter. Declare
-    WithExists to enable it. It ignores data-page ordering and bounds.
-
-func (b *BoundRowsPlan[T, S]) Find(ctx context.Context, choice RowChoice, values ...Binding) ([]T, error)
-    Find returns the selected data page. It executes one registered statement.
-
-func (b *BoundRowsPlan[T, S]) First(ctx context.Context, choice RowChoice, values ...Binding) (T, error)
-    First returns the first row under the declared first-row policy. PostgreSQL
-    returns at most one row. An empty result returns tabula.ErrNotFound.
-
-func (b *BoundRowsPlan[T, S]) List(ctx context.Context, choice RowChoice, values ...Binding) ([]T, int64, error)
-    List returns a data page and the exact count before pagination.
-    The two statements bind the inputs they need from the supplied values.
-    Both are validated before the first execution. A locking plan returns
-    tabula.ErrOperationDenied.
-
-func (b *BoundRowsPlan[T, S]) MaybeFirst(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error)
-    MaybeFirst returns the first row and true under the declared first-row
-    policy. An empty result returns the zero T, false and nil.
-
-func (b *BoundRowsPlan[T, S]) MaybeOne(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error)
-    MaybeOne returns the only matching row and true. An empty result returns the
-    zero T, false and nil. A second match returns tabula.ErrMultipleRows.
-
-func (b *BoundRowsPlan[T, S]) One(ctx context.Context, choice RowChoice, values ...Binding) (T, error)
-    One returns the only matching row. It returns tabula.ErrNotFound on an empty
-    result and tabula.ErrMultipleRows on a second match. Declare Exact to limit
-    PostgreSQL to two rows. Unlocked, unpaged reads can reuse their existing
-    data statement.
-
 type BoundWritePlan[S any] struct {
 	// Has unexported fields.
 }
     BoundWritePlan executes a registered write on one session.
 
 func (b *BoundWritePlan[S]) Exec(ctx context.Context, values ...Binding) (int64, error)
-    Exec executes the one declared statement and reports the outer command's
-    affected count. A declared batch uses ExecBatch instead.
+    Exec executes a fixed write statement and reports the outer command's
+    affected count. Declared batches use ExecBatch; named set families use
+    ExecFor.
 
 func (b *BoundWritePlan[S]) ExecBatch(ctx context.Context, rows [][]Binding, values ...Binding) (int64, error)
     ExecBatch validates every original row before I/O, chooses only declared
@@ -2427,11 +2373,14 @@ func (b *BoundWritePlan[S]) ExecBatch(ctx context.Context, rows [][]Binding, val
     supplies common inputs outside the VALUES template, such as conflict inputs.
     An empty batch performs no I/O and does not require OperationSession.
 
+func (b *BoundWritePlan[S]) ExecFor(ctx context.Context, choice WriteChoice, values ...Binding) (int64, error)
+    ExecFor executes a write selecting a named assignment set and/or optional
+    WHERE filters. Reports the outer command's affected row count.
+
 type CaseArm[V any] struct {
 	// Has unexported fields.
 }
-    CaseArm pairs a boolean condition with a result. SQL NULL conditions fall
-    through to the next arm. Construct arms with When.
+    CaseArm pairs a boolean condition with a result. Construct arms with When.
 
 func When[V any](condition Pred, value Expr[V]) CaseArm[V]
     When declares one typed CASE arm.
@@ -2445,8 +2394,7 @@ func Case[V any](first CaseArm[V], rest ...CaseArm[V]) CaseExpr[V]
     Case starts a conditional expression with at least one arm.
 
 func (c CaseExpr[V]) Else(value Expr[V]) Expr[V]
-    Else supplies the fallback. Every result arm must have its exact catalog
-    type.
+    Else supplies the fallback.
 
 func (c CaseExpr[V]) ElseNull() Expr[V]
     ElseNull supplies a typed SQL NULL fallback.
@@ -2474,9 +2422,7 @@ func EffectCTE(name string, query WriteStatement) CommonTable
     when unreferenced and cannot be used as a FROM source.
 
 func RecursiveCTE(name string, seed ReadSelect, combine RecursiveUnion, step func(QuerySource) ReadSelect) CommonTable
-    RecursiveCTE declares a bounded-by-query recursive relation. The self token
-    is legal only once in its own step, with explicit termination predicates.
-    SEARCH, CYCLE and native record path decorators are not exposed.
+    RecursiveCTE declares a bounded-by-query recursive relation.
 
 func WriteCTE(name string, query ResultStatement) CommonTable
     WriteCTE declares a modifying common table whose RETURNING schema may be
@@ -2485,30 +2431,24 @@ func WriteCTE(name string, query ResultStatement) CommonTable
 
 func (c CommonTable) As(alias string) QuerySource
     As exposes the common table's exact exported fields under a new occurrence.
-    An effect-only common table cannot be used as a result source.
 
 type ComparisonOp uint8
     ComparisonOp is a closed native comparison used by ANY and ALL subqueries.
 
 const (
-	// CompareEqual selects native equality.
 	CompareEqual ComparisonOp = iota + 1
-	// CompareNotEqual selects native inequality.
 	CompareNotEqual
-	// CompareLess selects native less-than.
 	CompareLess
-	// CompareLessEqual selects native less-than-or-equal.
 	CompareLessEqual
-	// CompareGreater selects native greater-than.
 	CompareGreater
-	// CompareGreaterEqual selects native greater-than-or-equal.
 	CompareGreaterEqual
 )
 type ConflictTarget struct {
 	// Has unexported fields.
 }
     ConflictTarget identifies inferred columns or a named catalog constraint.
-    Partial inference predicates use the separate closed IndexPredicate grammar.
+    Partial inference predicates use Lit constants and standard Pred
+    combinators.
 
 func ConflictColumns(first RowColumn, rest ...RowColumn) ConflictTarget
     ConflictColumns selects an immediate unique index inferred by PostgreSQL.
@@ -2518,9 +2458,10 @@ func ConflictConstraint(name string) ConflictTarget
     ConflictConstraint selects a named constraint on the insertion target.
     The name is an identifier, never SQL text.
 
-func (t ConflictTarget) WhereIndex(predicate IndexPredicate) ConflictTarget
-    WhereIndex adds a fixed schema predicate for partial-index inference. It
-    accepts no request inputs; ordinary runtime predicates remain fully bound.
+func (t ConflictTarget) WhereIndex(predicate Pred) ConflictTarget
+    WhereIndex adds a fixed schema predicate for partial-index inference.
+    It accepts only non-secret target columns, Lit constants, comparisons,
+    IsNull/IsNotNull/IsTrue/IsFalse, And, Or and Not. Runtime Inputs fail.
 
 type CursorValue struct {
 	// Has unexported fields.
@@ -2532,7 +2473,6 @@ func At[V any](field Field[V], value V) CursorValue
 
 func AtExpr[V any](expr Expr[V], value V) CursorValue
     AtExpr supplies one cursor component using the expression's declared codec.
-    Its expression must match the corresponding projected order term.
 
 func NullAt[V any](field Field[V]) CursorValue
     NullAt supplies a SQL NULL boundary for a nullable order field.
@@ -2541,8 +2481,7 @@ func NullAtExpr[V any](expr Expr[V]) CursorValue
     NullAtExpr supplies a SQL NULL boundary for a nullable order expression.
 
 type DatePart uint8
-    DatePart is a closed EXTRACT or date_trunc unit. Each source type supports
-    only its native subset. An invalid unit fails when the plan is defined.
+    DatePart is a closed EXTRACT or date_trunc unit.
 
 const (
 	Microseconds DatePart = iota + 1
@@ -2567,9 +2506,6 @@ const (
 	TimezoneHour
 	TimezoneMinute
 )
-    Native PostgreSQL date/time fields. TimezoneSeconds is the EXTRACT timezone
-    field; TimezoneHour and TimezoneMinute are its signed components.
-
 type DeleteStatement struct {
 	// Has unexported fields.
 }
@@ -2582,8 +2518,18 @@ func DeleteFrom[T, S any](src RowSource[T, S]) DeleteStatement
 func (q DeleteStatement) AllRows() DeleteStatement
     AllRows explicitly permits deleting every authorized live row.
 
+func (q DeleteStatement) AllowUnscoped() DeleteStatement
+    AllowUnscoped registers both the column-scoped and unscoped forms.
+
+func (q DeleteStatement) Budget(n int) DeleteStatement
+    Budget overrides the default shape registration budget (256).
+
+func (q DeleteStatement) Optional(preds ...RowPredicate) DeleteStatement
+    Optional registers named optional WHERE predicates selectable via
+    WriteChoice.Filters.
+
 func (q DeleteStatement) UnscopedOnly() DeleteStatement
-    UnscopedOnly declares a deletion without column-scope predicates.
+    UnscopedOnly declares a deletion usable only on an unscoped session.
 
 func (q DeleteStatement) Using(source ReadSource, on Pred) DeleteStatement
     Using adds an explicitly matched DELETE source. Matching uniqueness is
@@ -2606,8 +2552,6 @@ const (
 	Base64
 	Escape
 )
-    Formats supported by PostgreSQL 14 and later.
-
 type ExistsPlan[S any] struct {
 	// Has unexported fields.
 }
@@ -2635,11 +2579,9 @@ func Export[V any](name string, value Expr[V]) Exported[V]
 
 func UnnestColumn[A, V any](name string, array Expr[A], element tabula.PGType[V]) Exported[V]
     UnnestColumn declares one array and its exact scalar element mapping.
-    Outputs are nullable because parallel arrays pad shorter inputs with NULL.
 
 func UnnestOrdinality(name string) Exported[int64]
     UnnestOrdinality declares the non-null int8 position within one expansion.
-    Ordinality does not prove uniqueness of values or persistent row identity.
 
 func (f Exported[V]) From(source QuerySource) Expr[V]
     From references this export on a result occurrence that actually supplies
@@ -2655,65 +2597,50 @@ type Expr[V any] struct {
 
 func AggregateOrder[V any](aggregate Expr[V], first RowTerm, rest ...RowTerm) Expr[V]
     AggregateOrder declares input order for string, array or JSON aggregation.
-    With DistinctInputs each ordering expression must also be an argument.
 
 func ArrayAgg[V any](element Expr[V]) Expr[[]V]
     ArrayAgg collects non-NULL scalar elements using the declared array codec.
-    Nullable elements require ArrayAggAs with an array-of-nullable result type.
 
 func ArrayAggAs[R, V any](result tabula.PGType[R], element Expr[V]) Expr[R]
-    ArrayAggAs collects scalar elements into the exact declared array type. A
-    nullable input requires a result codec preserving individual NULL elements.
-    Empty input returns a NULL array, independently of a NULL array element.
+    ArrayAggAs collects scalar elements into the exact declared array type.
 
 func ArrayCat[V any](a, b Expr[[]V]) Expr[[]V]
-    ArrayCat concatenates arrays. A non-null array is preserved when the other
-    operand is SQL NULL. The element types must match exactly.
+    ArrayCat concatenates arrays with matching element types.
 
 func ArrayExpr[V any](first Expr[V], rest ...Expr[V]) Expr[[]V]
-    ArrayExpr constructs a nonempty one-dimensional array. All elements must
-    have the same SQL type. SQL NULL elements are retained. Use an element-null
-    preserving output codec when decoding arrays that can contain NULLs.
+    ArrayExpr constructs a nonempty one-dimensional array.
 
 func ArrayExprAs[R, V any](result tabula.PGType[R], first Expr[V], rest ...Expr[V]) Expr[R]
-    ArrayExprAs constructs an array with an explicit result mapping. For
-    nullable elements use pgtype.ArrayOfNullable(element), which preserves NULLs
-    including those introduced by a LEFT JOIN. Every element must have the exact
-    SQL type of the declared array element; the array itself is always non-null.
+    ArrayExprAs constructs an array with an explicit result mapping.
 
 func ArrayRemove[A, V any](array Expr[A], element Expr[V]) Expr[A]
-    ArrayRemove removes every matching element using null-aware equality. A NULL
-    element removes NULL elements; only a NULL array makes the result NULL.
+    ArrayRemove removes every matching element using null-aware equality.
 
 func ArraySubquery[V any](query ValueSelect[V]) Expr[[]V]
-    ArraySubquery builds an ordered one-dimensional array. Empty input produces
-    a non-NULL empty array. Nullable elements require ArraySubqueryAs.
+    ArraySubquery builds an ordered one-dimensional array.
 
 func ArraySubqueryAs[R, V any](result tabula.PGType[R], query ValueSelect[V]) Expr[R]
     ArraySubqueryAs supplies an exact array mapping, including nullable
     elements.
 
 func AvgOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R]
-    AvgOf averages a numeric field. PostgreSQL returns numeric for integer and
-    numeric inputs and float8 for floating-point inputs. The result is nullable.
+    AvgOf averages a numeric or interval expression with its exact PostgreSQL
+    result type.
 
 func BTrim[V ~string](value Expr[V], characters ...Expr[string]) Expr[string]
     BTrim trims spaces, or the supplied set of characters, from both ends.
 
 func BoolAnd(value Pred) Expr[bool]
-    BoolAnd reports whether every non-NULL input is true, with BoolOr's NULL
-    contract.
+    BoolAnd reports whether every non-NULL input is true.
 
 func BoolOr(value Pred) Expr[bool]
-    BoolOr reports whether any non-NULL input is true. Empty or all-NULL input
-    yields NULL. It accepts FilterWhere and DistinctInputs.
+    BoolOr reports whether any non-NULL input is true.
 
 func ByteaCat(a, b Expr[[]byte]) Expr[[]byte]
     ByteaCat concatenates byte strings, preserving SQL NULL.
 
 func Cardinality[A any](array Expr[A]) Expr[int32]
-    Cardinality returns the total element count, including zero for an empty
-    non-null array. A SQL NULL array yields SQL NULL.
+    Cardinality returns the total element count of an array.
 
 func Cast[To, From any](target tabula.PGType[To], value Expr[From]) Expr[To]
     Cast selects a closed PostgreSQL conversion. It never changes the Go input
@@ -2721,16 +2648,13 @@ func Cast[To, From any](target tabula.PGType[To], value Expr[From]) Expr[To]
     than pgtype.Varchar(n), so a cast cannot silently truncate a bound value.
 
 func Coalesce[V any](first Expr[V], rest ...Expr[V]) Expr[V]
-    Coalesce returns the first non-NULL operand. All operands must have the same
-    PostgreSQL type. It is non-null when at least one operand is non-null.
+    Coalesce returns the first non-NULL operand.
 
 func Concat(first Scalar, rest ...Scalar) Expr[string]
     Concat converts reviewed built-in values to text and skips SQL NULL values.
-    Its formatting can depend on session settings, so it is not a cursor key.
 
 func ConvertTo[V ~string](value Expr[V], encoding Expr[string]) Expr[[]byte]
-    ConvertTo encodes text using a bound PostgreSQL encoding name. The native
-    overload takes name, so the compiler explicitly casts the encoding operand.
+    ConvertTo encodes text using a bound PostgreSQL encoding name.
 
 func CountAll() Expr[int64]
     CountAll counts all rows, including those with NULL values.
@@ -2745,35 +2669,31 @@ func CumeDist() Expr[float64]
     CumeDist returns the fraction of partition rows preceding or peer to a row.
 
 func CurrentDate() Expr[time.Time]
-    CurrentDate returns CURRENT_DATE in the session time zone. It is
-    transaction-stable.
+    CurrentDate returns CURRENT_DATE in the session time zone.
 
 func CurrentTimestamp() Expr[time.Time]
     CurrentTimestamp returns CURRENT_TIMESTAMP, stable within the transaction.
 
 func DateTrunc[V any](unit DatePart, value Expr[V]) Expr[V]
     DateTrunc truncates timestamp, timestamptz or interval, preserving its type.
-    The timestamptz overload observes the session time zone.
 
 func DateTruncAt(unit DatePart, value Expr[time.Time], zone Expr[string]) Expr[time.Time]
     DateTruncAt truncates timestamptz in an explicit, bound time zone.
 
 func DenseRank() Expr[int64]
-    DenseRank ranks peer groups without gaps, starting at one. It requires Over.
+    DenseRank ranks peer groups without gaps, starting at one.
 
 func DistinctInputs[V any](aggregate Expr[V]) Expr[V]
-    DistinctInputs removes duplicate argument tuples before aggregation. It
-    requires comparable arguments and does not accept CountAll or JSON inputs.
+    DistinctInputs removes duplicate argument tuples before aggregation.
 
 func Divide[V any](a, b Expr[V]) Expr[V]
-    Divide divides operands with native PostgreSQL semantics, including integer
-    division, division-by-zero errors and overflow.
+    Divide divides operands with native PostgreSQL semantics.
 
 func DivideAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
     DivideAs selects a checked native division overload and exact result type.
 
 func Encode(value Expr[[]byte], format EncodeFormat) Expr[string]
-    Encode renders bytea in the selected closed format. SQL NULL remains NULL.
+    Encode renders bytea in the selected closed format.
 
 func Excluded[V any](field Field[V]) Expr[V]
     Excluded reads the proposed value of a target column after BEFORE INSERT
@@ -2781,21 +2701,16 @@ func Excluded[V any](field Field[V]) Expr[V]
     arm.
 
 func Extract[R, V any](result tabula.PGType[R], unit DatePart, value Expr[V]) Expr[R]
-    Extract returns the selected numeric field. Declare the numeric result's Go
-    mapping explicitly, for example pgtype.Numeric[string]().
+    Extract returns the selected numeric field.
 
 func FilterWhere[V any](aggregate Expr[V], condition Pred) Expr[V]
-    FilterWhere applies SQL FILTER to one aggregate, including existing CountOf,
-    SumOf and AvgOf expressions. Filtering preserves the native empty-input
-    result.
+    FilterWhere applies SQL FILTER to one aggregate.
 
 func FirstValue[V any](value Expr[V]) Expr[V]
     FirstValue reads the first frame row, or NULL for an empty frame.
 
 func GenRandomUUID() Expr[string]
-    GenRandomUUID generates a non-null UUID with its string Go representation.
-    It is volatile: use it in projections and assignments, never stable
-    ordering.
+    GenRandomUUID generates a non-null UUID as string.
 
 func GenRandomUUIDAs[V any](result tabula.PGType[V]) Expr[V]
     GenRandomUUIDAs generates a UUID using an explicitly declared result
@@ -2805,100 +2720,87 @@ func Greatest[V any](first Expr[V], rest ...Expr[V]) Expr[V]
     Greatest returns the greatest non-NULL operand using native ordering.
 
 func HashTextExtended[T, S any](value Expr[T], seed Expr[S]) Expr[int64]
-    HashTextExtended returns PostgreSQL's native seeded text hash as int8. It
-    accepts the reviewed text family and an exact int8 seed, preserves SQL NULL,
-    and records pg_catalog.hashtextextended(text,int8) EXECUTE. Its value is
-    the server's hash, suitable for composing with AdvisoryXactLock; it is not a
-    cryptographic digest or a promise of stability across PostgreSQL versions.
+    HashTextExtended returns PostgreSQL's native seeded text hash as int8.
 
 func Host[V any](value Expr[V]) Expr[string]
-    Host returns the address of an exact PostgreSQL inet value as text,
-    without its network prefix. It accepts either inet Go mapping and preserves
-    SQL NULL. The native pg_catalog.host(inet) EXECUTE requirement is recorded
-    in the plan.
+    Host returns the address of an exact PostgreSQL inet value as text.
 
 func JSONAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R]
-    JSONAgg collects typed values, including SQL NULL as JSON null, using the
-    declared json or jsonb result codec. Empty input returns SQL NULL.
+    JSONAgg collects typed values into a declared json or jsonb result codec.
 
 func JSONBAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R]
     JSONBAgg is JSONAgg restricted to a declared pg_catalog.jsonb result.
 
 func JSONBCat[A, B any](a Expr[A], b Expr[B]) Expr[json.RawMessage]
-    JSONBCat concatenates JSONB using ||. The explicit result is a raw document,
-    because native concatenation can change an object's or scalar's shape.
+    JSONBCat concatenates JSONB using ||.
 
 func JSONBDeleteAt[J any](document Expr[J], index Expr[int32]) Expr[json.RawMessage]
-    JSONBDeleteAt deletes an array element; negative indexes count from the end.
+    JSONBDeleteAt deletes a JSONB array element.
 
 func JSONBDeleteKey[J any, K ~string](document Expr[J], key Expr[K]) Expr[json.RawMessage]
-    JSONBDeleteKey deletes a top-level JSONB object key or string array element.
+    JSONBDeleteKey deletes a top-level JSONB key.
 
 func JSONBDeleteKeys[J any](document Expr[J], keys Expr[[]string]) Expr[json.RawMessage]
-    JSONBDeleteKeys deletes the supplied top-level keys or string array
-    elements.
+    JSONBDeleteKeys deletes the supplied top-level JSONB keys.
 
 func JSONBDeletePath[J any](document Expr[J], path Expr[[]string]) Expr[json.RawMessage]
     JSONBDeletePath deletes the value at a text-array path.
 
 func JSONBuildObject[R any](result tabula.PGType[R], pairs ...JSONMember) Expr[R]
     JSONBuildObject selects json_build_object or jsonb_build_object from result.
-    JSON retains duplicate members; JSONB retains the last value for each key.
-    Up to 50 ordered pairs are accepted. Values use reviewed built-in types.
 
 func JSONGet[J any, K ~string](document Expr[J], key Expr[K]) Expr[json.RawMessage]
-    JSONGet extracts an object member as json/jsonb matching the input document.
-    Missing members yield SQL NULL; a JSON null member remains a JSON value.
+    JSONGet extracts an object member as json/jsonb.
 
 func JSONGetAt[J any](document Expr[J], index Expr[int32]) Expr[json.RawMessage]
-    JSONGetAt extracts an array element. Negative indexes count from the end.
+    JSONGetAt extracts an array element as json/jsonb.
 
 func JSONGetPath[J any](document Expr[J], path Expr[[]string]) Expr[json.RawMessage]
     JSONGetPath traverses a text-array path, returning nullable json/jsonb.
 
 func JSONGetText[J any, K ~string](document Expr[J], key Expr[K]) Expr[string]
-    JSONGetText extracts an object member as text. JSON null becomes SQL NULL.
+    JSONGetText extracts an object member as text.
 
 func JSONGetTextAt[J any](document Expr[J], index Expr[int32]) Expr[string]
-    JSONGetTextAt extracts an array element as text; JSON null becomes SQL NULL.
+    JSONGetTextAt extracts an array element as text.
 
 func JSONGetTextPath[J any](document Expr[J], path Expr[[]string]) Expr[string]
     JSONGetTextPath traverses a text-array path, returning nullable text.
 
 func JSONTypeOf[J any](document Expr[J]) Expr[string]
-    JSONTypeOf returns the native JSON value kind. JSON null yields text "null";
-    SQL NULL remains SQL NULL. Both json and jsonb are accepted.
+    JSONTypeOf returns the native JSON value kind.
 
 func Lag[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V]
-    Lag reads value at the explicit int4 offset before this row, or fallback
-    when no such row exists. SQL NULL offsets and values retain native
-    semantics.
+    Lag reads value at the explicit int4 offset before this row, or fallback.
 
 func LastValue[V any](value Expr[V]) Expr[V]
-    LastValue reads the last frame row, or NULL for an empty frame. The default
-    frame ends at the last peer of the current row, not the partition's last
-    row.
+    LastValue reads the last frame row, or NULL for an empty frame.
 
 func Lead[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V]
-    Lead reads value at the explicit int4 offset after this row, or fallback
-    when no such row exists. PostgreSQL RESPECT NULLS semantics apply.
+    Lead reads value at the explicit int4 offset after this row, or fallback.
 
 func Least[V any](first Expr[V], rest ...Expr[V]) Expr[V]
     Least returns the least non-NULL operand using native ordering.
 
 func Length[V ~string](value Expr[V]) Expr[int32]
-    Length counts characters, not bytes, and returns PostgreSQL int4.
+    Length counts characters and returns PostgreSQL int4.
+
+func Lit[V any](kind tabula.PGType[V], value V) Expr[V]
+    Lit declares a fixed schema constant for ON CONFLICT partial-index inference
+    (ConflictTarget.WhereIndex). Only reviewed native int2/int4/int8, bool,
+    and text/varchar values without custom encoders are accepted. Using Lit in a
+    runtime query or write expression fails at declaration time.
 
 func Lower[V ~string](value Expr[V]) Expr[string]
-    Lower returns PostgreSQL text converted to lower case under its collation.
+    Lower converts text to lower case under its collation.
 
 func MaxOf[V any](f Expr[V]) Expr[V]
-    MaxOf computes the maximum of a field, with the same NULL contract as MinOf.
+    MaxOf computes the maximum of an expression, with the same NULL contract as
+    MinOf.
 
 func MinOf[V any](f Expr[V]) Expr[V]
-    MinOf computes the minimum of a field. An empty or all-NULL input yields
-    NULL. PostgreSQL must provide the corresponding same-result-type min
-    overload.
+    MinOf computes the minimum of an expression. Empty or all-NULL input yields
+    NULL.
 
 func Minus[V any](a, b Expr[V]) Expr[V]
     Minus subtracts operands only when PostgreSQL returns their declared type.
@@ -2908,34 +2810,21 @@ func MinusAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
 
 func NTile(buckets Expr[int32]) Expr[int32]
     NTile divides the partition into the supplied positive int4 bucket count.
-    A NULL count produces NULL; a nonpositive runtime count retains SQLSTATE
-    22014.
 
 func Now() Expr[time.Time]
-    Now returns the PostgreSQL transaction start instant, not a client clock.
+    Now returns the PostgreSQL transaction start instant.
 
 func NthValue[V any](value Expr[V], position Expr[int32]) Expr[V]
     NthValue reads the one-based int4 position in the frame, or NULL if absent.
-    A nonpositive runtime position retains PostgreSQL SQLSTATE 22016.
 
 func NullIf[V any](a, b Expr[V]) Expr[V]
     NullIf returns SQL NULL when its operands compare equal, or the first value.
-    Its operands require a reviewed built-in equality operator. An array-valued
-    first operand must be stable within the row, or refer to an explicitly
-    materialized result field. Materialization does not make a value stable
-    across rows or pages. Scalar operands and a volatile second array operand
-    are evaluated once per row.
 
 func Outer[V any](value Expr[V]) Expr[V]
     Outer moves all references in value exactly one lexical query level outward.
-    Nest it explicitly for a grandparent. Aggregate ownership is never inferred.
 
 func Over[V any](function Expr[V], spec WindowSpec) Expr[V]
     Over applies a window to a ranking/value function or an ordinary aggregate.
-    Aggregate FILTER is supported; DISTINCT and aggregate-local ORDER BY are not
-    supported by PostgreSQL window aggregates. Window results are legal only
-    in a SELECT projection and its final ORDER BY; filter an exported result
-    outside the query that computes it. Every supplied slice is copied.
 
 func PercentRank() Expr[float64]
     PercentRank returns (rank-1)/(partition size-1), or zero for a singleton.
@@ -2945,46 +2834,38 @@ func Plus[V any](a, b Expr[V]) Expr[V]
 
 func PlusAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
     PlusAs selects a checked native addition overload and its exact result type.
-    Native date + time and time + date return timestamp without time zone.
 
 func Rank() Expr[int64]
-    Rank ranks peer groups with gaps, starting at one. It requires Over.
+    Rank ranks peer groups with gaps, starting at one.
 
 func RegexpReplace[V ~string](value Expr[V], pattern, replacement Expr[string], flags ...Expr[string]) Expr[string]
-    RegexpReplace replaces matches using the PostgreSQL 14 three/four-argument
-    overload. Pattern, replacement and optional flags are bound expressions.
+    RegexpReplace replaces matches using the PostgreSQL 14 3- or 4-arg overload.
 
 func ResultOf[V any](source QuerySource, field OutputField[V]) Expr[V]
     ResultOf references a projected output handle on an intermediate source.
 
 func RowNumber() Expr[int64]
-    RowNumber numbers rows from one within each partition. Use Over to supply
-    the partition and order; a row number alone is not a result-key proof.
+    RowNumber numbers rows from one within each partition.
 
 func SHA256(value Expr[[]byte]) Expr[[]byte]
     SHA256 hashes bytea using PostgreSQL's core sha256(bytea) function.
 
 func ScalarSubquery[V any](query ValueSelect[V]) Expr[V]
     ScalarSubquery returns the sole value or SQL NULL for an empty result.
-    Multiple result rows retain PostgreSQL's cardinality error.
 
 func StringAgg[A, B ~string](value Expr[A], delimiter Expr[B]) Expr[string]
     StringAgg concatenates non-NULL text values with the bound text delimiter.
-    Empty or all-NULL input returns SQL NULL. Use AggregateOrder for input
-    order.
 
 func Substr[V ~string](value Expr[V], start Expr[int32], count ...Expr[int32]) Expr[string]
     Substr selects characters with one-based int4 positions and an optional
     count.
 
 func SumOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R]
-    SumOf sums a numeric field. Supply the exact PostgreSQL result type and its
-    Go representation. For example, sum(int4) returns int8 and sum(int8) returns
-    numeric. An empty or all-NULL group yields NULL.
+    SumOf sums a numeric or interval expression with its exact PostgreSQL result
+    type.
 
 func TextCat[A, B ~string](a Expr[A], b Expr[B]) Expr[string]
-    TextCat concatenates two text operands strictly: either SQL NULL yields
-    NULL.
+    TextCat concatenates two text operands strictly.
 
 func Times[V any](a, b Expr[V]) Expr[V]
     Times multiplies operands only when PostgreSQL returns their declared type.
@@ -2994,22 +2875,20 @@ func TimesAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
     type.
 
 func Timezone[V any](zone Expr[string], value Expr[V]) Expr[V]
-    Timezone converts timestamp to timestamptz and timestamptz to timestamp.
-    The native timetz overload preserves timetz and depends on the current date.
+    Timezone converts timestamp to timestamptz and vice versa, or preserves
+    timetz.
 
 func ToChar[V any](value Expr[V], format Expr[string]) Expr[string]
-    ToChar formats a native temporal or numeric value. A date selects the native
-    timestamptz overload, preserving session-zone TZ and OF fields. Formatting
-    observes session/locale settings and cannot establish a repeatable page key.
+    ToChar formats a native temporal or numeric value.
 
 func Trim[V ~string](value Expr[V]) Expr[string]
-    Trim removes spaces from both ends, using PostgreSQL's btrim(text).
+    Trim removes spaces from both ends using pg_catalog.btrim(text).
 
 func TypedNull[V any](kind tabula.PGType[V]) Expr[V]
     TypedNull declares a SQL NULL with an exact catalog type, without an input.
 
 func Upper[V ~string](value Expr[V]) Expr[string]
-    Upper returns PostgreSQL text converted to upper case under its collation.
+    Upper converts text to upper case under its collation.
 
 type Field[V any] struct {
 	// Has unexported fields.
@@ -3031,11 +2910,8 @@ type FirstMode uint8
     FirstMode declares how a read plan may select its first result.
 
 const (
-	// FirstDisabled leaves first-row selection disabled.
 	FirstDisabled FirstMode = iota
-	// OrderedFirst requires a declared order for first-row selection.
 	OrderedFirst
-	// UnorderedFirst permits the first row of an explicitly unordered read.
 	UnorderedFirst
 )
 type Formal[V any] struct {
@@ -3049,9 +2925,7 @@ func FormalOf[R, V any](r *Routine[R], name string, kind tabula.PGType[V]) Forma
 type FrameBound struct {
 	// Has unexported fields.
 }
-    FrameBound is a sealed window-frame endpoint; construct it with one of the
-    bound functions. Offsets cannot refer to rows, subqueries, aggregates or
-    windows.
+    FrameBound is a sealed window-frame endpoint.
 
 func CurrentRow() FrameBound
     CurrentRow selects the current row, or its peer boundary for RANGE/GROUPS.
@@ -3073,78 +2947,24 @@ type FrameExclusion uint8
     FrameExclusion removes rows from the frame after determining its bounds.
 
 const (
-	// ExcludeNoOthers is the default: retain all rows within the bounds.
 	ExcludeNoOthers FrameExclusion = iota
-	// ExcludeCurrentRow removes only the current row.
 	ExcludeCurrentRow
-	// ExcludeGroup removes the current row and its peers.
 	ExcludeGroup
-	// ExcludeTies removes peers but retains the current row when within bounds.
 	ExcludeTies
 )
 type FrameMode uint8
     FrameMode selects the native window-frame unit.
 
 const (
-	// FrameRows counts individual rows in the partition's window order.
 	FrameRows FrameMode = iota + 1
-	// FrameRange groups peers; offsets use one native ordering value.
 	FrameRange
-	// FrameGroups counts peer groups and requires a window ORDER BY.
 	FrameGroups
 )
 type GroupField interface {
 	// Has unexported methods.
 }
     GroupField is a sealed grouping expression. Pass field.Expr(),
-    field.Column(), or a computed expression. Definitions validate its type and
-    occurrence scope.
-
-type IndexPredicate struct {
-	// Has unexported fields.
-}
-    IndexPredicate is a sealed schema predicate used exclusively for ON CONFLICT
-    index inference. Its values are fixed schema facts, never runtime inputs.
-    Only reviewed native integer, boolean and text comparisons are accepted.
-
-func IndexAnd(first, second IndexPredicate, rest ...IndexPredicate) IndexPredicate
-    IndexAnd combines schema predicates with SQL AND.
-
-func IndexEq[V any](field Field[V], schemaValue V) IndexPredicate
-    IndexEq compares a target field to a fixed schema value for index inference.
-
-func IndexFalse(field Field[bool]) IndexPredicate
-    IndexFalse tests a boolean target column for FALSE in index inference.
-
-func IndexGe[V any](field Field[V], schemaValue V) IndexPredicate
-    IndexGe compares a target field to a fixed schema value for index inference.
-
-func IndexGt[V any](field Field[V], schemaValue V) IndexPredicate
-    IndexGt compares a target field to a fixed schema value for index inference.
-
-func IndexLe[V any](field Field[V], schemaValue V) IndexPredicate
-    IndexLe compares a target field to a fixed schema value for index inference.
-
-func IndexLt[V any](field Field[V], schemaValue V) IndexPredicate
-    IndexLt compares a target field to a fixed schema value for index inference.
-
-func IndexNe[V any](field Field[V], schemaValue V) IndexPredicate
-    IndexNe compares a target field to a fixed schema value for index inference.
-
-func IndexNot(predicate IndexPredicate) IndexPredicate
-    IndexNot negates one schema predicate with SQL NOT.
-
-func IndexNotNull[V any](field Field[V]) IndexPredicate
-    IndexNotNull tests a target column for a non-NULL value in index inference.
-
-func IndexNull[V any](field Field[V]) IndexPredicate
-    IndexNull tests a target column for SQL NULL in index inference.
-
-func IndexOr(first, second IndexPredicate, rest ...IndexPredicate) IndexPredicate
-    IndexOr combines schema predicates with SQL OR.
-
-func IndexTrue(field Field[bool]) IndexPredicate
-    IndexTrue tests a boolean target column for TRUE in index inference.
+    field.Column(), or a computed expression.
 
 type InsertStatement struct {
 	// Has unexported fields.
@@ -3210,8 +3030,7 @@ type JSONMember struct {
     JSONMember retains a text key and a heterogeneous value for JSONBuildObject.
 
 func JSONPair[K ~string, V any](key Expr[K], value Expr[V]) JSONMember
-    JSONPair declares an object member. A SQL NULL key causes the native
-    database error; a SQL NULL value becomes JSON null.
+    JSONPair declares an object member.
 
 type LockWait uint8
     LockWait selects how an operation handles contention.
@@ -3230,73 +3049,10 @@ type Materialization uint8
     Materialization selects PostgreSQL's explicit common-table strategy.
 
 const (
-	// DefaultMaterialization uses PostgreSQL's normal planning behavior.
 	DefaultMaterialization Materialization = iota
-	// Materialized provides a stored result slot, without upgrading volatility.
 	Materialized
-	// NotMaterialized permits inlining and provides no repeatability proof.
 	NotMaterialized
 )
-type MutationPlan[T, S any] struct {
-	// Has unexported fields.
-}
-    MutationPlan owns one registered UpdateMany or DeleteMany family.
-
-func DefineDeleteMany[T, S any](src RowSource[T, S], name string, spec MutationSpec) *MutationPlan[T, S]
-    DefineDeleteMany registers a physical delete on a table that permits it.
-    It panics on declaration errors.
-
-func DefineUpdateMany[T, S any](src RowSource[T, S], name string, spec MutationSpec, sets ...RowSet) *MutationPlan[T, S]
-    DefineUpdateMany registers the permitted sets of assignments. It panics on
-    declaration errors.
-
-func TryDefineDeleteMany[T, S any](src RowSource[T, S], name string, spec MutationSpec) (*MutationPlan[T, S], error)
-    TryDefineDeleteMany atomically registers a predicate-based DELETE.
-
-func TryDefineUpdateMany[T, S any](src RowSource[T, S], name string, spec MutationSpec, sets ...RowSet) (*MutationPlan[T, S], error)
-    TryDefineUpdateMany atomically registers a predicate-based UPDATE.
-
-func (p *MutationPlan[T, S]) Bind(s tabula.Session[S]) *BoundMutationPlan[T, S]
-    Bind attaches this mutation plan to one session.
-
-type MutationReturningPlan[T, S any] struct {
-	// Has unexported fields.
-}
-    MutationReturningPlan owns a finite set/filter family and one result
-    decoder. Each choice executes exactly one UPDATE or DELETE with RETURNING.
-
-func DefineDeleteReturning[R, T, S any](source RowSource[R, S], out *tabula.View[T, S], name string,
-	spec MutationSpec, projections ...Projection,
-) *MutationReturningPlan[T, S]
-    DefineDeleteReturning registers physical deletion with finite filter
-    choices.
-
-func DefineUpdateReturning[R, T, S any](source RowSource[R, S], out *tabula.View[T, S], name string,
-	spec MutationSpec, sets []RowSet, projections ...Projection,
-) *MutationReturningPlan[T, S]
-    DefineUpdateReturning registers finite assignment/filter choices with a
-    result projection. Sets is a slice; projections are the sole variadic input.
-
-func TryDefineDeleteReturning[R, T, S any](source RowSource[R, S], out *tabula.View[T, S], name string,
-	spec MutationSpec, projections ...Projection,
-) (*MutationReturningPlan[T, S], error)
-    TryDefineDeleteReturning registers all DELETE RETURNING choices atomically.
-
-func TryDefineUpdateReturning[R, T, S any](source RowSource[R, S], out *tabula.View[T, S], name string,
-	spec MutationSpec, sets []RowSet, projections ...Projection,
-) (*MutationReturningPlan[T, S], error)
-    TryDefineUpdateReturning registers all UPDATE RETURNING choices atomically.
-
-func (p *MutationReturningPlan[T, S]) Bind(session tabula.Session[S]) *BoundMutationReturningPlan[T, S]
-    Bind attaches a finite mutation result family to one session.
-
-type MutationSpec struct {
-	RowFilter
-	Version RowVersion
-}
-    MutationSpec requires a fixed WHERE predicate in addition to any optional
-    predicates. Versioned tables require ExpectVersion for updates and deletes.
-
 type OutputField[V any] struct {
 	// Has unexported fields.
 }
@@ -3324,14 +3080,13 @@ func AnyQuery[V any](op ComparisonOp, value Expr[V], query ValueSelect[V]) Pred
     AnyQuery compares against any row. Empty input yields false.
 
 func ArrayContainedBy[A any](a, b Expr[A]) Pred
-    ArrayContainedBy tests whether every element in a occurs in b.
+    ArrayContainedBy tests containment with <@.
 
 func ArrayContains[A any](a, b Expr[A]) Pred
-    ArrayContains tests containment; duplicate elements do not change
-    membership.
+    ArrayContains tests containment with @>.
 
 func ArrayOverlaps[A any](a, b Expr[A]) Pred
-    ArrayOverlaps tests whether arrays have at least one element in common.
+    ArrayOverlaps tests overlap with &&.
 
 func Eq[V any](left, right Expr[V]) Pred
     Eq compares two expressions of the same PostgreSQL type.
@@ -3360,17 +3115,26 @@ func InQuery[V any](value Expr[V], query ValueSelect[V]) Pred
 func IsDistinct[V any](left, right Expr[V]) Pred
     IsDistinct compares values using PostgreSQL's null-safe inequality.
 
+func IsFalse(v Expr[bool]) Pred
+    IsFalse tests a boolean expression for FALSE (never returns NULL).
+
 func IsNotDistinct[V any](left, right Expr[V]) Pred
     IsNotDistinct compares values using PostgreSQL's null-safe equality.
+
+func IsNotNull[V any](v Expr[V]) Pred
+    IsNotNull tests non-NULL and always returns a non-null boolean.
 
 func IsNull[V any](v Expr[V]) Pred
     IsNull tests SQL NULL and always returns a non-null boolean.
 
+func IsTrue(v Expr[bool]) Pred
+    IsTrue tests a boolean expression for TRUE (never returns NULL).
+
 func JSONContainedBy[A, B any](a Expr[A], b Expr[B]) Pred
-    JSONContainedBy tests JSONB containment with the native <@ operator.
+    JSONContainedBy tests JSONB containment with <@.
 
 func JSONContains[A, B any](a Expr[A], b Expr[B]) Pred
-    JSONContains tests JSONB containment with the native @> operator.
+    JSONContains tests JSONB containment with @>.
 
 func JSONHasKey[J any, K ~string](document Expr[J], key Expr[K]) Pred
     JSONHasKey tests for a top-level JSONB key or string array element.
@@ -3379,8 +3143,7 @@ func Le[V any](a, b Expr[V]) Pred
     Le compares two expressions using PostgreSQL less-than-or-equal semantics.
 
 func Like[V, P ~string](value Expr[V], pattern Expr[P]) Pred
-    Like matches a PostgreSQL string pattern. The pattern retains the database's
-    wildcard and escape semantics. Bind a pattern input with BindValue.
+    Like matches a PostgreSQL string pattern.
 
 func Lt[V any](a, b Expr[V]) Pred
     Lt compares two expressions using PostgreSQL less-than semantics.
@@ -3392,25 +3155,22 @@ func Not(p Pred) Pred
     Not negates a PostgreSQL boolean, preserving SQL NULL.
 
 func NotEqualAll[V, A any](value Expr[V], array Expr[A]) Pred
-    NotEqualAll uses native <> ALL: an empty array yields true, a match yields
-    false, and otherwise NULL arrays/elements can yield SQL NULL. Its array
-    representation may preserve nullable elements; the catalog element type must
-    still match the scalar exactly.
+    NotEqualAll uses native <> ALL.
 
 func Or(first, second Pred, rest ...Pred) Pred
     Or combines predicates in declaration order with SQL three-valued logic.
 
 func RegexpIMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpIMatch applies the native case-insensitive ~* operator.
+    RegexpIMatch applies ~*.
 
 func RegexpMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpMatch applies the native case-sensitive ~ operator.
+    RegexpMatch applies ~.
 
 func RegexpNotIMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpNotIMatch applies the native case-insensitive !~* operator.
+    RegexpNotIMatch applies !~*.
 
 func RegexpNotMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpNotMatch applies the native case-sensitive !~ operator.
+    RegexpNotMatch applies !~.
 
 func StartsWith[A, B ~string](value Expr[A], prefix Expr[B]) Pred
     StartsWith tests a text prefix, preserving SQL NULL.
@@ -3427,18 +3187,14 @@ func Project[V any](target OutputField[V], value Expr[V]) Projection
 type QuerySource struct {
 	// Has unexported fields.
 }
-    QuerySource is an occurrence of a typed query result. Its fields retain
-    their declaration identities; its alias never creates a physical table or
-    grant.
+    QuerySource is an occurrence of a typed query result.
 
 func Derived(alias string, query ReadSelect) QuerySource
-    Derived exposes a SELECT as a typed result occurrence. Correlation requires
-    an explicit lateral join and Outer references.
+    Derived exposes a SELECT as a typed result occurrence.
 
 func Unnest(alias string, first UnnestInput, rest ...UnnestInput) QuerySource
     Unnest expands parallel heterogeneous arrays using qualified native
-    overloads. It retains SQL NULL padding, nullable elements and optional
-    ordinality.
+    overloads.
 
 func (q QuerySource) As(alias string) QuerySource
     As creates a distinct occurrence of the same result schema.
@@ -3448,43 +3204,43 @@ type ReadForms struct {
 	First FirstMode
 }
     ReadForms registers a bounded read for exact or first-row selection.
-    Exact and First share one shape per eligible filter, order and scope.
 
 type ReadListSpec struct {
 	Optional   []RowPredicate
 	Orders     []RowOrder
 	Pages      RowPages
+	Forms      ReadForms
 	ExactCount bool
+	WithExists bool
 	Budget     int
 }
     ReadListSpec adds a finite list family to an explicit read. Budget covers
-    every fixed, bounded and list shape, across all filters and scopes. Zero
-    selects 256. ExactCount enables Count and paired List calls.
+    every fixed, bounded and list shape, across all filters and scopes.
 
 type ReadPlan[T, S any] struct {
 	// Has unexported fields.
 }
-    ReadPlan owns the compiled scoped forms of an explicit SELECT.
+    ReadPlan owns a registered SELECT and its optional list, pagination, count,
+    existence, and bounded single-row forms.
 
 func DefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect, observe ...tabula.StatementOption) *ReadPlan[T, S]
-    DefineRead registers an explicit typed SELECT. It panics on a declaration
-    error.
+    DefineRead registers a typed SELECT. It panics on declaration errors.
 
 func DefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSelection, query ReadSelect, observe ...tabula.StatementOption) *ReadPlan[T, S]
     DefineTableRead applies SELECT clauses to fields of a single mapped source.
     The selection supplies the result fields and their decoders. Pass a query
-    starting with Select() and supply clauses such as Where and OrderBy.
+    starting with Select() and supply clauses such as Where, OrderBy and
+    WithList.
 
 func TryDefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect, observe ...tabula.StatementOption) (*ReadPlan[T, S], error)
-    TryDefineRead registers every permitted scope variant together. No shape is
-    published when a declaration fails.
+    TryDefineRead registers the complete SELECT or returns a declaration error.
 
 func TryDefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSelection, query ReadSelect, observe ...tabula.StatementOption) (*ReadPlan[T, S], error)
     TryDefineTableRead registers the complete table-backed read or returns a
     declaration error. The source and selection already define FROM and SELECT.
 
 func (p *ReadPlan[T, S]) Bind(s tabula.Session[S]) *BoundReadPlan[T, S]
-    Bind attaches the plan to a session from its registry.
+    Bind attaches the read plan to a session issued for its registry.
 
 func (p *ReadPlan[T, S]) Cursor(order string, terms ...CursorValue) (RowCursor, error)
     Cursor checks manually encoded projected order values against this plan.
@@ -3514,7 +3270,7 @@ func IntersectAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect
 
 func Select(fields ...Projection) ReadSelect
     Select projects expressions into a final output view or intermediate
-    exports. Without From, it selects self-contained expressions and subqueries.
+    exports.
 
 func Union(a, b ReadSelect, rest ...ReadSelect) ReadSelect
     Union removes duplicates from the combined query results.
@@ -3524,24 +3280,18 @@ func UnionAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect
 
 func (q ReadSelect) AllowUnscoped() ReadSelect
     AllowUnscoped also registers the form that omits column-scope predicates.
-    It requires an unscoped session. PostgreSQL RLS applies in both forms.
 
 func (q ReadSelect) CrossJoin(right ReadSource) ReadSelect
     CrossJoin returns the product of the visible rows of both sides.
 
 func (q ReadSelect) CrossLateral(source QuerySource) ReadSelect
-    CrossLateral declares a lateral product. No per-row execution is promised
-    unless the source has an actual explicit outer dependency.
+    CrossLateral declares an explicit lateral product.
 
 func (q ReadSelect) Distinct() ReadSelect
-    Distinct removes duplicates of the complete projection. ORDER BY must use
-    projected expressions. It cannot be combined with DistinctOn or row locks.
+    Distinct removes duplicates of the complete projection.
 
 func (q ReadSelect) DistinctOn(first Scalar, rest ...Scalar) ReadSelect
-    DistinctOn selects one representative per expression tuple. OrderBy must
-    start with those keys and establish a stable total winner order in each
-    group. Joined winners conservatively require every occurrence's complete
-    key.
+    DistinctOn selects one representative per expression tuple.
 
 func (q ReadSelect) From(source ReadSource) ReadSelect
     From names the first physical or query-result occurrence.
@@ -3554,7 +3304,6 @@ func (q ReadSelect) Having(terms ...Pred) ReadSelect
 
 func (q ReadSelect) InnerJoin(right ReadSource, on Pred) ReadSelect
     InnerJoin adds matching rows from an explicitly named right occurrence.
-    The predicate can reference the right occurrence and preceding sources.
 
 func (q ReadSelect) InnerLateral(source QuerySource, on Pred) ReadSelect
     InnerLateral joins a result whose Outer references see preceding inputs
@@ -3562,25 +3311,19 @@ func (q ReadSelect) InnerLateral(source QuerySource, on Pred) ReadSelect
 
 func (q ReadSelect) LeftJoin(right ReadSource, on Pred) ReadSelect
     LeftJoin preserves left rows when the right occurrence has no visible match.
-    Its scope and live-row conditions are part of ON.
 
 func (q ReadSelect) LeftLateral(source QuerySource, on Pred) ReadSelect
     LeftLateral preserves left rows and makes an empty right result nullable.
 
 func (q ReadSelect) Limit(input Slot[int64], ceiling int64) ReadSelect
     Limit bounds rows with an int8 input and a nonnegative declared maximum.
-    NULL, negative and excessive runtime values fail before execution.
 
 func (q ReadSelect) Lock(lock RowLock) ReadSelect
     Lock applies a row lock to one eligible occurrence of an ungrouped read.
 
 func (q ReadSelect) Locks(first RowLock, rest ...RowLock) ReadSelect
     Locks replaces the query's locks with this ordered list of distinct physical
-    occurrence targets. Each target keeps its own strength and wait mode. A
-    duplicate, hidden or nullable target fails before registration; no implicit
-    strongest-mode merge occurs. Lock replaces this entire list with one lock.
-    Aggregate, distinct, window and set results cannot be locked. Exact counts
-    and paired List calls are unavailable on locking reads.
+    occurrence targets. Each target keeps its own strength and wait mode.
 
 func (q ReadSelect) OrderBy(terms ...RowTerm) ReadSelect
     OrderBy declares the typed ordering expressions of this result.
@@ -3590,35 +3333,28 @@ func (q ReadSelect) Take(n int64) ReadSelect
     definition.
 
 func (q ReadSelect) Where(terms ...Pred) ReadSelect
-    Where restricts rows before grouping. Multiple terms are combined with AND.
+    Where restricts rows before grouping. Multiple terms combine with AND.
 
 func (q ReadSelect) With(tables ...CommonTable) ReadSelect
-    With attaches declarations in lexical dependency order. A later declaration
-    may reference an earlier one; a name alone never supplies a binding.
+    With attaches common-table declarations in lexical dependency order.
 
 func (q ReadSelect) WithForms(forms ReadForms) ReadSelect
-    WithForms selects the permitted bounded reads. OrderedFirst requires OrderBy
-    and UnorderedFirst requires an unordered SELECT.
+    WithForms selects the permitted bounded single-row reads.
 
 func (q ReadSelect) WithList(spec ReadListSpec) ReadSelect
-    WithList adds separately selectable pages and optional exact summaries.
-    Find and the bounded helpers retain the original fixed query. A repeated
-    WithList, duplicate option name or exceeded budget fails at definition.
+    WithList adds separately selectable pages, optional filters, exact count and
+    existence checks.
 
 type ReadSource interface {
 	// Has unexported methods.
 }
-    ReadSource identifies a physical or query-result occurrence in an explicit
-    SELECT. FromTable, RowsFrom and QuerySource provide sources. Use RowsFrom to
-    specify a scope or soft-delete column with a custom PostgreSQL type.
+    ReadSource identifies a physical or query-result occurrence in a SELECT.
 
 type RecursiveUnion uint8
     RecursiveUnion selects the supported recursive combination.
 
 const (
-	// RecursiveUnionDistinct removes duplicates during recursive evaluation.
 	RecursiveUnionDistinct RecursiveUnion = iota + 1
-	// RecursiveUnionAll preserves recursive multiplicity.
 	RecursiveUnionAll
 )
 type Rel[T any] struct {
@@ -3635,9 +3371,6 @@ type ResultStatement interface {
 	// Has unexported methods.
 }
     ResultStatement is a sealed declaration of a statement producing rows.
-    A returning plan requires an actual write effect, even when its outer
-    command is SELECT. A read declaration cannot obtain write authority through
-    this type.
 
 func WithReturning(query WriteStatement, fields ...Projection) ResultStatement
     WithReturning adds one ordered result projection to a write. No read limit
@@ -3646,8 +3379,9 @@ func WithReturning(query WriteStatement, fields ...Projection) ResultStatement
 type ReturningPlan[T, S any] struct {
 	// Has unexported fields.
 }
-    ReturningPlan owns a complete write and its ordered result decoder. It
-    offers All and Iter without rewriting the mutation with a read-style LIMIT.
+    ReturningPlan owns a complete write and its ordered result decoder.
+    It offers All, Iter, AllFor, IterFor, and AllBatch without rewriting the
+    mutation with a read-style LIMIT.
 
 func DefineReturning[T, S any](out *tabula.View[T, S], name string, query ResultStatement, observe ...tabula.StatementOption) *ReturningPlan[T, S]
     DefineReturning registers a write result. A read-only SELECT is rejected,
@@ -3713,9 +3447,7 @@ type RoutinePlan[T, S any] struct {
     cardinality and a one-column View's decoder.
 
 func DefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[V], args ...RoutineArgument) *RoutinePlan[T, S]
-    DefineRoutine registers a standalone call to a declared function. Each input
-    needs exactly one Arg. Values bind in signature order. The output view must
-    have one column compatible with the declared result.
+    DefineRoutine registers a standalone call to a declared function.
 
 func TryDefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[V], args ...RoutineArgument) (*RoutinePlan[T, S], error)
     TryDefineRoutine registers the complete call or returns a declaration error.
@@ -3754,24 +3486,18 @@ type RowChoice struct {
 	Limit, Offset int64
 	After         RowCursor
 }
-    RowChoice selects precompiled alternatives. Filters lists the enabled
-    optional predicates. Order names a declared ordering.
+    RowChoice selects precompiled list alternatives.
 
 type RowColumn struct {
 	// Has unexported fields.
 }
-    RowColumn identifies a typed descriptor field in a GROUP BY or source
-    declaration.
-
-func GroupExpr[V any](value Expr[V]) RowColumn
-    GroupExpr retains a computed expression for RowsSpec.GroupBy. It cannot be
-    used as a physical column in a selection, source policy or write target.
+    RowColumn identifies a typed physical column in selections, conflict targets
+    or GROUP BY lists.
 
 type RowCursor struct {
 	// Has unexported fields.
 }
-    RowCursor is a boundary issued for one plan and order. Its zero value
-    denotes the absence of a cursor.
+    RowCursor is a boundary issued for one plan and order.
 
 type RowFilter struct {
 	Where         Pred
@@ -3780,9 +3506,7 @@ type RowFilter struct {
 	Budget        int
 	Observe       []tabula.StatementOption
 }
-    RowFilter declares the common WHERE terms and the registration budget. Where
-    is required for mutations. Column-scoped plans register scoped statements by
-    default. AllowUnscoped adds a separate unscoped family.
+    RowFilter declares the common WHERE terms and the registration budget.
 
 type RowLock struct {
 	// Has unexported fields.
@@ -3813,21 +3537,16 @@ type RowPage uint8
     RowPage selects a registered page form.
 
 const (
-	// Unpaged returns the entire filtered result.
 	Unpaged RowPage = iota
-	// OffsetPage binds Limit and Offset.
 	OffsetPage
-	// FirstPage binds Limit and starts at the beginning of a keyset order.
 	FirstPage
-	// AfterPage binds Limit and the cursor of the same plan and order.
 	AfterPage
 )
 type RowPages struct {
 	Unpaged, Offset, Keyset bool
 	MaxLimit, MaxOffset     int64
 }
-    RowPages declares the allowed page forms and their inclusive bounds. Its
-    zero value registers only an unpaged read. Keyset registers first and after.
+    RowPages declares the allowed page forms and their inclusive bounds.
 
 type RowPredicate struct {
 	Name string
@@ -3847,11 +3566,6 @@ type RowSource[T, S any] struct {
     RowSource ties a single occurrence to its descriptor's keys and live-row
     policy.
 
-func RowsFrom[T, K, S any](table *tabula.Table[T, K, S], rel Rel[T], columns ...RowColumn) RowSource[T, S]
-    RowsFrom uses the same occurrence as FieldOf. Supply the catalog type of
-    a scope or deleted field with field.Column() when its Go type needs an
-    explicit mapping. ByRLS and Global need no scope field.
-
 func (src RowSource[T, S]) Rel() Rel[T]
     Rel returns this source's occurrence with its declared scope and live-row
     policy. Repeated calls identify the same occurrence.
@@ -3859,8 +3573,7 @@ func (src RowSource[T, S]) Rel() Rel[T]
 type RowTerm struct {
 	// Has unexported fields.
 }
-    RowTerm orders one declared typed expression. PostgreSQL orders NULLs last
-    for ascending terms and first for descending terms.
+    RowTerm orders one declared typed expression.
 
 func Asc[V any](f Field[V]) RowTerm
     Asc orders a field from least to greatest.
@@ -3888,66 +3601,7 @@ type RowVersion struct {
 
 func ExpectVersion[V any](field Field[V], expected Slot[V]) RowVersion
     ExpectVersion declares a version check for every shape of a mutation.
-    UpdateMany also increments each matching row's version.
-
-type RowsPlan[T, S any] struct {
-	// Has unexported fields.
-}
-    RowsPlan owns the registered read shapes for one result descriptor.
-
-func DefineRows[T, R, S any](out *tabula.View[T, S], name string, src RowSource[R, S], spec RowsSpec, project ...Projection) *RowsPlan[T, S]
-    DefineRows registers a named single-table read. It panics on declaration
-    errors.
-
-func DefineRowsWithForms[T, R, S any](out *tabula.View[T, S], name string, src RowSource[R, S], spec RowsSpec, forms ReadForms, project ...Projection) *RowsPlan[T, S]
-    DefineRowsWithForms registers a single-table read with the declared bounded
-    single-row forms. It panics on a declaration error.
-
-func DefineTableRows[T, S any](src RowSource[T, S], name string, spec RowsSpec, columns TableSelection, forms ...ReadForms) *RowsPlan[T, S]
-    DefineTableRows registers a read owned by its physical table and decodes
-    into that table's row type. Supply at most one ReadForms declaration.
-    It panics on a declaration error.
-
-func TryDefineRows[T, R, S any](out *tabula.View[T, S], name string, src RowSource[R, S], spec RowsSpec, project ...Projection) (*RowsPlan[T, S], error)
-    TryDefineRows registers the complete read plan or returns an error without
-    publishing any shape. The projection covers the view in descriptor order.
-
-func TryDefineRowsWithForms[T, R, S any](out *tabula.View[T, S], name string, src RowSource[R, S], spec RowsSpec, forms ReadForms, project ...Projection) (*RowsPlan[T, S], error)
-    TryDefineRowsWithForms registers the data, summary and requested bounded
-    forms together. A rejected declaration publishes no shapes.
-
-func TryDefineTableRows[T, S any](src RowSource[T, S], name string, spec RowsSpec, columns TableSelection, forms ...ReadForms) (*RowsPlan[T, S], error)
-    TryDefineTableRows registers every shape of a table-backed read together.
-    An invalid source, selection or plan leaves the registry untouched.
-
-func (p *RowsPlan[T, S]) Bind(s tabula.Session[S]) *BoundRowsPlan[T, S]
-    Bind attaches this read plan to a session from the same registry.
-
-func (p *RowsPlan[T, S]) Cursor(order string, values ...CursorValue) (RowCursor, error)
-    Cursor validates a boundary against the specific plan, order, field types
-    and arity. Supply values in order, taken from the last row of the prior
-    page.
-
-func (p *RowsPlan[T, S]) CursorFrom(order string, row T) (RowCursor, error)
-    CursorFrom extracts the projected ordering values from a decoded row, using
-    their declared input codecs. The boundary belongs to this plan and order.
-
-type RowsSpec struct {
-	RowFilter
-	GroupBy []RowColumn
-	Orders  []RowOrder
-	Pages   RowPages
-	// Lock applies to every data page and bounded single-row form. It
-	// requires an ungrouped, non-aggregate projection and excludes summaries.
-	Lock RowLock
-	// WithExists registers a boolean existence check for each filter and
-	// scope choice of an unlocked, non-aggregate plan.
-	WithExists bool
-}
-    RowsSpec declares the finite alternatives for a single-table read. GroupBy
-    lists the fields or GroupExpr terms that determine each group. Named orders
-    share one exact count. Each order must preserve the result cardinality,
-    including the one-row result of an ungrouped aggregate on empty input.
+    Updates also increment each matching row's version.
 
 type Scalar interface {
 	// Has unexported methods.
@@ -4032,17 +3686,31 @@ func UpdateOf[T, S any](src RowSource[T, S]) UpdateStatement
 func (q UpdateStatement) AllRows() UpdateStatement
     AllRows explicitly permits updating every authorized live row.
 
+func (q UpdateStatement) AllowUnscoped() UpdateStatement
+    AllowUnscoped registers both the column-scoped and unscoped forms.
+
+func (q UpdateStatement) Budget(n int) UpdateStatement
+    Budget overrides the default shape registration budget (256).
+
 func (q UpdateStatement) From(source ReadSource, on Pred) UpdateStatement
     From adds an explicitly matched UPDATE source. Value-bearing matches require
     an immediate non-null unique catalog key or a proven relational result key.
+
+func (q UpdateStatement) Optional(preds ...RowPredicate) UpdateStatement
+    Optional registers named optional WHERE predicates selectable via
+    WriteChoice.Filters.
 
 func (q UpdateStatement) Set(first RowAssignment, rest ...RowAssignment) UpdateStatement
     Set declares the complete ordered UPDATE assignment list. Expressions
     read the old row. Protected keys, once, scope and version fields cannot be
     assigned.
 
+func (q UpdateStatement) Sets(first RowSet, rest ...RowSet) UpdateStatement
+    Sets registers finite named assignment sets selectable at runtime via
+    WriteChoice.Set in ExecFor, AllFor, or IterFor. Cannot be combined with Set.
+
 func (q UpdateStatement) UnscopedOnly() UpdateStatement
-    UnscopedOnly declares an update without column-scope predicates.
+    UnscopedOnly declares an update usable only on an unscoped session.
 
 func (q UpdateStatement) Version(version RowVersion) UpdateStatement
     Version adds the descriptor's optimistic version check and automatic
@@ -4058,55 +3726,39 @@ type ValueSelect[V any] struct {
 	// Has unexported fields.
 }
     ValueSelect is a one-column query with an implicit exported identity.
-    It is composed without creating a View or registering an executable plan.
 
 func SelectValue[V any](value Expr[V]) ValueSelect[V]
     SelectValue starts a scalar-result query.
 
 func (q ValueSelect[V]) CrossJoin(source ReadSource) ValueSelect[V]
-    CrossJoin declares a product.
 
 func (q ValueSelect[V]) CrossLateral(source QuerySource) ValueSelect[V]
-    CrossLateral declares an explicit lateral product.
 
 func (q ValueSelect[V]) Distinct() ValueSelect[V]
-    Distinct removes duplicate values.
 
 func (q ValueSelect[V]) From(source ReadSource) ValueSelect[V]
-    From declares the first query occurrence.
 
 func (q ValueSelect[V]) GroupBy(fields ...GroupField) ValueSelect[V]
-    GroupBy declares grouping expressions.
 
 func (q ValueSelect[V]) Having(terms ...Pred) ValueSelect[V]
-    Having filters aggregate groups.
 
 func (q ValueSelect[V]) InnerJoin(source ReadSource, on Pred) ValueSelect[V]
-    InnerJoin declares an explicit matching occurrence.
 
 func (q ValueSelect[V]) InnerLateral(source QuerySource, on Pred) ValueSelect[V]
-    InnerLateral joins a query using explicitly declared preceding references.
 
 func (q ValueSelect[V]) LeftJoin(source ReadSource, on Pred) ValueSelect[V]
-    LeftJoin preserves unmatched left rows.
 
 func (q ValueSelect[V]) LeftLateral(source QuerySource, on Pred) ValueSelect[V]
-    LeftLateral preserves left rows when the lateral result is empty.
 
 func (q ValueSelect[V]) Limit(input Slot[int64], ceiling int64) ValueSelect[V]
-    Limit applies a caller-bound limit with a finite ceiling checked before I/O.
 
 func (q ValueSelect[V]) OrderBy(terms ...RowTerm) ValueSelect[V]
-    OrderBy declares result ordering.
 
 func (q ValueSelect[V]) Take(n int64) ValueSelect[V]
-    Take applies a nonnegative fixed bound through a private parameter.
 
 func (q ValueSelect[V]) Where(terms ...Pred) ValueSelect[V]
-    Where filters input rows.
 
 func (q ValueSelect[V]) With(tables ...CommonTable) ValueSelect[V]
-    With attaches common-table declarations.
 
 type WindowFrame struct {
 	Mode    FrameMode
@@ -4114,10 +3766,7 @@ type WindowFrame struct {
 	End     FrameBound
 	Exclude FrameExclusion
 }
-    WindowFrame declares an explicit BETWEEN frame. A zero value preserves the
-    PostgreSQL default. Dynamic negative or NULL offsets retain PostgreSQL's
-    native error; offsets never interpolate a value into SQL. ROWS/GROUPS use an
-    exact int8 expression; RANGE uses a reviewed native ordering/offset pair.
+    WindowFrame declares an explicit BETWEEN frame.
 
 func RunningRows() WindowFrame
     RunningRows includes the partition's rows through the current ordered row.
@@ -4131,9 +3780,15 @@ type WindowSpec struct {
 	Order     []RowTerm
 	Frame     WindowFrame
 }
-    WindowSpec declares partitioning, peer order and an optional frame. A zero
-    Frame retains PostgreSQL's default RANGE frame. Name optionally shares this
-    complete specification within the SELECT; repeated names must agree exactly.
+    WindowSpec declares partitioning, peer order and an optional frame.
+
+type WriteChoice struct {
+	Set     string
+	Filters []string
+}
+    WriteChoice selects a named assignment set (for UpdateStatement.Sets)
+    and optional WHERE predicates (for UpdateStatement.Optional /
+    DeleteStatement.Optional).
 
 type WritePlan[S any] struct {
 	// Has unexported fields.
@@ -4145,7 +3800,8 @@ func DefineWrite[T, S any](owner RowSource[T, S], name string, query WriteStatem
     on declaration errors; the Try partner publishes nothing on failure.
 
 func TryDefineWrite[T, S any](owner RowSource[T, S], name string, query WriteStatement, observe ...tabula.StatementOption) (*WritePlan[S], error)
-    TryDefineWrite atomically registers all declared scope and batch forms.
+    TryDefineWrite atomically registers all declared scope, set, filter,
+    and batch forms.
 
 func (p *WritePlan[S]) Bind(session tabula.Session[S]) *BoundWritePlan[S]
     Bind attaches the write to a session from the declaring registry.
@@ -4153,9 +3809,7 @@ func (p *WritePlan[S]) Bind(session tabula.Session[S]) *BoundWritePlan[S]
 type WriteStatement interface {
 	// Has unexported methods.
 }
-    WriteStatement is a sealed declaration of a mutation. It does not execute
-    SQL. A write plan checks its physical targets and registers all permitted
-    forms.
+    WriteStatement is a sealed declaration of a mutation.
 
 ```
 

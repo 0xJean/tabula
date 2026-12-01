@@ -1,16 +1,183 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/0xJean/tabula"
 )
 
-// WindowSpec declares partitioning, peer order and an optional frame. A zero
-// Frame retains PostgreSQL's default RANGE frame. Name optionally shares this
-// complete specification within the SELECT; repeated names must agree exactly.
+// FrameMode selects the native window-frame unit.
+type FrameMode uint8
+
+const (
+	FrameRows FrameMode = iota + 1
+	FrameRange
+	FrameGroups
+)
+
+// FrameExclusion removes rows from the frame after determining its bounds.
+type FrameExclusion uint8
+
+const (
+	ExcludeNoOthers FrameExclusion = iota
+	ExcludeCurrentRow
+	ExcludeGroup
+	ExcludeTies
+)
+
+// WindowFrame declares an explicit BETWEEN frame.
+type WindowFrame struct {
+	Mode    FrameMode
+	Start   FrameBound
+	End     FrameBound
+	Exclude FrameExclusion
+}
+
+// FrameBound is a sealed window-frame endpoint.
+type FrameBound struct {
+	kind  uint8
+	value scalarOperand
+}
+
+const (
+	boundUnboundedPreceding uint8 = iota + 1
+	boundPreceding
+	boundCurrent
+	boundFollowing
+	boundUnboundedFollowing
+)
+
+// UnboundedPreceding starts at the first partition row.
+func UnboundedPreceding() FrameBound { return FrameBound{kind: boundUnboundedPreceding} }
+
+// Preceding declares a typed nonnegative frame distance before the current row.
+func Preceding[V any](offset Expr[V]) FrameBound {
+	return FrameBound{kind: boundPreceding, value: offset.scalarOperand()}
+}
+
+// CurrentRow selects the current row, or its peer boundary for RANGE/GROUPS.
+func CurrentRow() FrameBound { return FrameBound{kind: boundCurrent} }
+
+// Following declares a typed nonnegative frame distance after the current row.
+func Following[V any](offset Expr[V]) FrameBound {
+	return FrameBound{kind: boundFollowing, value: offset.scalarOperand()}
+}
+
+// UnboundedFollowing ends at the last partition row.
+func UnboundedFollowing() FrameBound { return FrameBound{kind: boundUnboundedFollowing} }
+
+// WholePartition explicitly includes every row of the partition.
+func WholePartition() WindowFrame {
+	return WindowFrame{Mode: FrameRows, Start: UnboundedPreceding(), End: UnboundedFollowing()}
+}
+
+// RunningRows includes the partition's rows through the current ordered row.
+func RunningRows() WindowFrame {
+	return WindowFrame{Mode: FrameRows, Start: UnboundedPreceding(), End: CurrentRow()}
+}
+
+func (f WindowFrame) identity() string {
+	return fmt.Sprintf("/frame/%d/%d/%d/%d", f.Mode, f.Start.kind, f.End.kind, f.Exclude)
+}
+
+func (f WindowFrame) validate(order []RowTerm) error {
+	if f.Mode == 0 {
+		if f.Start.kind != 0 || f.End.kind != 0 || f.Exclude != 0 {
+			return fmt.Errorf("tabula: frame bounds and exclusions require a frame mode")
+		}
+		return nil
+	}
+	if f.Mode > FrameGroups || f.Exclude > ExcludeTies || f.Start.kind < boundUnboundedPreceding || f.Start.kind >= boundUnboundedFollowing || f.End.kind < boundPreceding || f.End.kind > boundUnboundedFollowing || f.End.kind < f.Start.kind {
+		return fmt.Errorf("tabula: invalid window frame mode, exclusion or bound ordering")
+	}
+	if f.Mode == FrameGroups && len(order) == 0 {
+		return fmt.Errorf("tabula: GROUPS frame requires ORDER BY")
+	}
+	for _, bound := range []FrameBound{f.Start, f.End} {
+		if bound.kind != boundPreceding && bound.kind != boundFollowing {
+			continue
+		}
+		v := bound.value
+		if v.part == nil || v.kind.GoType == nil {
+			return fmt.Errorf("tabula: frame offset requires a declared expression")
+		}
+		if err := walkExpr(v.part, func(p expressionPart, _ expressionTraits) error {
+			switch p.(type) {
+			case *typedInput, scalarNode, comparison, rowNull, rowBoolTest, rowNot, rowOr, conjunction:
+				return nil
+			default:
+				return fmt.Errorf("tabula: frame offset cannot contain a row, query, aggregate or window")
+			}
+		}); err != nil {
+			return err
+		}
+		if f.Mode != FrameRange {
+			if !nativeType(v.kind, "int8") {
+				return fmt.Errorf("tabula: ROWS and GROUPS offsets require exact int8")
+			}
+		} else if len(order) != 1 || windowRangeSignature(order[0].orderValue().kind, v.kind) == "" {
+			return fmt.Errorf("tabula: RANGE offset requires one reviewed native order/offset pair")
+		}
+	}
+	return nil
+}
+
+func windowRangeSignature(order, offset catalogType) string {
+	if order.Schema != "pg_catalog" || offset.Schema != "pg_catalog" || order.Element != nil || offset.Element != nil {
+		return ""
+	}
+	valid := false
+	switch order.Name {
+	case "int2", "int4":
+		valid = nativeType(offset, "int2", "int4", "int8")
+	case "int8", "numeric", "float8", "interval":
+		valid = sameSQLType(order, offset)
+	case "float4":
+		valid = nativeType(offset, "float8")
+	case "date", "timestamp", "timestamptz", "time", "timetz":
+		valid = nativeType(offset, "interval")
+	}
+	if !valid {
+		return ""
+	}
+	return "pg_catalog.in_range(" + order.Name + "," + order.Name + "," + offset.Name + ",boolean,boolean)"
+}
+
+func (f WindowFrame) render(c *typedCompiler, order []RowTerm) (string, error) {
+	if err := f.validate(order); err != nil || f.Mode == 0 {
+		return "", err
+	}
+	parts := make([]string, 2)
+	for i, bound := range []FrameBound{f.Start, f.End} {
+		switch bound.kind {
+		case boundUnboundedPreceding:
+			parts[i] = "UNBOUNDED PRECEDING"
+		case boundUnboundedFollowing:
+			parts[i] = "UNBOUNDED FOLLOWING"
+		case boundCurrent:
+			parts[i] = "CURRENT ROW"
+		default:
+			value, err := bound.value.part.render(c)
+			if err != nil {
+				return "", err
+			}
+			if f.Mode == FrameRange {
+				c.requireNative(windowRangeSignature(order[0].orderValue().kind, bound.value.kind))
+			}
+			parts[i] = value + " PRECEDING"
+			if bound.kind == boundFollowing {
+				parts[i] = value + " FOLLOWING"
+			}
+		}
+	}
+	mode := [...]string{"", "ROWS", "RANGE", "GROUPS"}[f.Mode]
+	exclusion := [...]string{"", " EXCLUDE CURRENT ROW", " EXCLUDE GROUP", " EXCLUDE TIES"}[f.Exclude]
+	return mode + " BETWEEN " + strings.Join(parts, " AND ") + exclusion, nil
+}
+
+// WindowSpec declares partitioning, peer order and an optional frame.
 type WindowSpec struct {
 	Name      string
 	Partition []Scalar
@@ -18,14 +185,13 @@ type WindowSpec struct {
 	Frame     WindowFrame
 }
 
-// RowNumber numbers rows from one within each partition. Use Over to supply
-// the partition and order; a row number alone is not a result-key proof.
+// RowNumber numbers rows from one within each partition.
 func RowNumber() Expr[int64] { return newWindowFunction("row_number", Int8()) }
 
-// Rank ranks peer groups with gaps, starting at one. It requires Over.
+// Rank ranks peer groups with gaps, starting at one.
 func Rank() Expr[int64] { return newWindowFunction("rank", Int8()) }
 
-// DenseRank ranks peer groups without gaps, starting at one. It requires Over.
+// DenseRank ranks peer groups without gaps, starting at one.
 func DenseRank() Expr[int64] { return newWindowFunction("dense_rank", Int8()) }
 
 // PercentRank returns (rank-1)/(partition size-1), or zero for a singleton.
@@ -39,19 +205,16 @@ func CumeDist() Expr[float64] {
 }
 
 // NTile divides the partition into the supplied positive int4 bucket count.
-// A NULL count produces NULL; a nonpositive runtime count retains SQLSTATE 22014.
 func NTile(buckets Expr[int32]) Expr[int32] {
 	return newWindowFunction("ntile", Int4(), buckets.scalarOperand())
 }
 
-// Lag reads value at the explicit int4 offset before this row, or fallback
-// when no such row exists. SQL NULL offsets and values retain native semantics.
+// Lag reads value at the explicit int4 offset before this row, or fallback.
 func Lag[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V] {
 	return newWindowFunction("lag", value.kind, scalarArgs(value, offset, fallback)...)
 }
 
-// Lead reads value at the explicit int4 offset after this row, or fallback
-// when no such row exists. PostgreSQL RESPECT NULLS semantics apply.
+// Lead reads value at the explicit int4 offset after this row, or fallback.
 func Lead[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V] {
 	return newWindowFunction("lead", value.kind, scalarArgs(value, offset, fallback)...)
 }
@@ -61,14 +224,12 @@ func FirstValue[V any](value Expr[V]) Expr[V] {
 	return newWindowFunction("first_value", value.kind, value.scalarOperand())
 }
 
-// LastValue reads the last frame row, or NULL for an empty frame. The default
-// frame ends at the last peer of the current row, not the partition's last row.
+// LastValue reads the last frame row, or NULL for an empty frame.
 func LastValue[V any](value Expr[V]) Expr[V] {
 	return newWindowFunction("last_value", value.kind, value.scalarOperand())
 }
 
 // NthValue reads the one-based int4 position in the frame, or NULL if absent.
-// A nonpositive runtime position retains PostgreSQL SQLSTATE 22016.
 func NthValue[V any](value Expr[V], position Expr[int32]) Expr[V] {
 	return newWindowFunction("nth_value", value.kind, scalarArgs(value, position)...)
 }
@@ -148,19 +309,10 @@ func (n windowFunction) renderOver(c *typedCompiler) (string, error) {
 }
 
 // Over applies a window to a ranking/value function or an ordinary aggregate.
-// Aggregate FILTER is supported; DISTINCT and aggregate-local ORDER BY are not
-// supported by PostgreSQL window aggregates. Window results are legal only in
-// a SELECT projection and its final ORDER BY; filter an exported result outside
-// the query that computes it. Every supplied slice is copied.
 func Over[V any](function Expr[V], spec WindowSpec) Expr[V] {
 	spec.Partition = slices.Clone(spec.Partition)
 	spec.Order = slices.Clone(spec.Order)
 	n := windowExpression{function: function.part, spec: spec}
-	if root, ok := function.part.(aggregateRoot); ok {
-		a := root.aggregateRoot()
-		a.legacy = false
-		n.function = a
-	}
 	function.part = n
 	function.nullable = n.nullableAfterJoin(nil)
 	return function
@@ -179,7 +331,7 @@ func (n windowExpression) expressionTraits() expressionTraits {
 	}
 	if n.spec.Frame.Mode == FrameRange && len(n.spec.Order) == 1 && nativeType(n.spec.Order[0].orderValue().kind, "timestamptz") &&
 		(n.spec.Frame.Start.value.part != nil || n.spec.Frame.End.value.part != nil) {
-		t.stability = expressionStable // in_range(timestamptz,...,interval) uses TimeZone.
+		t.stability = expressionStable
 	}
 	for _, p := range scalarArgs(n.spec.Partition...) {
 		t.children = append(t.children, p.part)
@@ -205,8 +357,33 @@ func (n windowExpression) nullableAfterJoin(outer map[*occurrence]bool) bool {
 	return true
 }
 
+func (n windowExpression) validate(outer map[*occurrence]bool) error {
+	switch f := n.function.(type) {
+	case windowFunction:
+	case aggregateCall:
+		if err := f.validatePhase(outer, true); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("tabula: Over requires a window function or ordinary aggregate")
+	}
+	if err := checkResultExpr(n, func(expressionPart) error { return nil }); err != nil {
+		return err
+	}
+	for _, part := range scalarArgs(n.spec.Partition...) {
+		if part.part == nil || !groupOrderComparable(part) {
+			return fmt.Errorf("tabula: window partition requires a comparable expression")
+		}
+	}
+	for _, term := range n.spec.Order {
+		if !groupOrderComparable(term.orderValue()) {
+			return fmt.Errorf("tabula: window ordering requires a comparable expression")
+		}
+	}
+	return n.spec.Frame.validate(n.spec.Order)
+}
+
 func (n windowExpression) render(c *typedCompiler) (string, error) {
-	c.extendedForm = true
 	if err := n.validate(nil); err != nil {
 		return "", err
 	}
@@ -231,4 +408,100 @@ func (n windowExpression) render(c *typedCompiler) (string, error) {
 	}
 	spec, err := n.spec.render(c)
 	return function + " OVER (" + spec + ")", err
+}
+
+func (spec WindowSpec) render(c *typedCompiler) (string, error) {
+	var clauses []string
+	if len(spec.Partition) > 0 {
+		parts := make([]string, len(spec.Partition))
+		for i, arg := range scalarArgs(spec.Partition...) {
+			if arg.part == nil {
+				return "", fmt.Errorf("tabula: undeclared window partition")
+			}
+			var err error
+			parts[i], err = arg.part.render(c)
+			if err != nil {
+				return "", err
+			}
+		}
+		clauses = append(clauses, "PARTITION BY "+strings.Join(parts, ", "))
+	}
+	if len(spec.Order) > 0 {
+		order, err := (&rowOrdering{terms: spec.Order}).orderSQL(c)
+		if err != nil {
+			return "", err
+		}
+		clauses = append(clauses, strings.TrimPrefix(order, " "))
+	}
+	frame, err := spec.Frame.render(c, spec.Order)
+	if err != nil {
+		return "", err
+	}
+	if frame != "" {
+		clauses = append(clauses, frame)
+	}
+	return strings.Join(clauses, " "), nil
+}
+
+func (q ReadSelect) hasWindows() bool {
+	return slices.ContainsFunc(q.project, func(p Projection) bool { return hasWindow(p.part) }) ||
+		slices.ContainsFunc(q.order, func(term RowTerm) bool { return hasWindow(term.orderValue().part) })
+}
+
+func (q ReadSelect) windowClause(c *typedCompiler) (string, error) {
+	var ordered []WindowSpec
+	seen := make(map[string]windowExpression)
+	visit := func(p expressionPart, _ expressionTraits) error {
+		if n, ok := p.(windowExpression); ok && n.spec.Name != "" {
+			if !typedIdent(n.spec.Name) {
+				return fmt.Errorf("tabula: invalid window name")
+			}
+			n.function = RowNumber().part
+			if prior, exists := seen[n.spec.Name]; exists {
+				if !sameExpression(prior, n) {
+					return fmt.Errorf("tabula: conflicting named window %q", n.spec.Name)
+				}
+			} else {
+				seen[n.spec.Name] = n
+				ordered = append(ordered, n.spec)
+			}
+		}
+		return nil
+	}
+	for _, project := range q.project {
+		if err := walkExpr(project.part, visit); err != nil {
+			return "", err
+		}
+	}
+	for _, term := range q.order {
+		if err := walkExpr(term.orderValue().part, visit); err != nil {
+			return "", err
+		}
+	}
+	if len(ordered) == 0 {
+		return "", nil
+	}
+	parts := make([]string, len(ordered))
+	for i, spec := range ordered {
+		body, err := spec.render(c)
+		if err != nil {
+			return "", err
+		}
+		parts[i] = typedQuote(spec.Name) + " AS (" + body + ")"
+	}
+	return " WINDOW " + strings.Join(parts, ", "), nil
+}
+
+func queryWindowNullable(n windowExpression, block *queryBlock) bool {
+	switch function := n.function.(type) {
+	case windowFunction:
+		function.args = slices.Clone(function.args)
+		for i, arg := range function.args {
+			function.args[i].nullable = queryNullable(arg.part, arg.nullable, block)
+		}
+		return function.nullableAfterJoin(block.outerPhysical)
+	case aggregateCall:
+		return function.nullableAfterJoin(block.outerPhysical)
+	}
+	return true
 }

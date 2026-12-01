@@ -100,7 +100,7 @@ func TestReadListJoinedProofAndCursor(t *testing.T) {
 	require.Equal(t, "id", out.Definition().StatementShapes["joined.scoped.list.data.sort.keys.after"].Keys[0].Columns[0])
 	spec.Orders[0].Terms = []RowTerm{Asc(aid)}
 	_, err = TryDefineRead(out, "incomplete", base.WithList(spec))
-	require.ErrorContains(t, err, "complete key")
+	require.ErrorContains(t, err, "complete result key")
 	require.Equal(t, def.Statements, out.Definition().Statements)
 }
 

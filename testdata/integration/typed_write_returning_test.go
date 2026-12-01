@@ -28,20 +28,25 @@ GRANT SELECT(id), UPDATE(rank) ON ` + schema + ".items TO " + role)
 			key, value := tplan.Input("id", tplan.Int8()), tplan.Input("rank", tplan.Int4())
 			plan := tplan.DefineWrite(src, "overwrite", tplan.UpdateOf(src).Set(tplan.Assign(rank, value.Expr())).Where(tplan.Ge(id.Expr(), key.Expr())))
 			out := q.DefineView(reg, q.ViewSpec[lockResult]{Name: "entries"})
-			finite := tplan.DefineUpdateReturning(src, out, "finite", tplan.MutationSpec{RowFilter: tplan.RowFilter{
-				Where: tplan.Ge(id.Expr(), key.Expr()), Optional: []tplan.RowPredicate{{Name: "equal", When: tplan.Eq(id.Expr(), key.Expr())}},
-			}}, []tplan.RowSet{{Name: "value", Assignments: []tplan.RowAssignment{tplan.Assign(rank, value.Expr())}}, {Name: "default", Assignments: []tplan.RowAssignment{tplan.DefaultOf(rank)}}},
-				tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr()))
+			finite := tplan.DefineReturning(out, "finite", tplan.WithReturning(
+				tplan.UpdateOf(src).Where(tplan.Ge(id.Expr(), key.Expr())).
+					Optional(tplan.RowPredicate{Name: "equal", When: tplan.Eq(id.Expr(), key.Expr())}).
+					Sets(
+						tplan.RowSet{Name: "value", Assignments: []tplan.RowAssignment{tplan.Assign(rank, value.Expr())}},
+						tplan.RowSet{Name: "default", Assignments: []tplan.RowAssignment{tplan.DefaultOf(rank)}},
+					),
+				tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr()),
+			))
 			run := authorizedEffectRunner(t, driver, db, pool, role, reg.SQLAuthority(), q.StatementPolicy{}, nil, false)
 			require.NoError(t, run(ctx, func(ctx context.Context, s session) error {
 				n, err := plan.Bind(s).Exec(ctx, tplan.BindValue(key, int64(1)), tplan.BindValue(value, int32(9)))
 				require.NoError(t, err)
 				require.EqualValues(t, 3, n)
-				rows, err := finite.Bind(s).UpdateMany(ctx, "default", []string{"equal"}, tplan.BindValue(key, int64(2)))
+				rows, err := finite.Bind(s).AllFor(ctx, tplan.WriteChoice{Set: "default", Filters: []string{"equal"}}, tplan.BindValue(key, int64(2)))
 				require.NoError(t, err)
 				require.Equal(t, []lockResult{{ID: 2}}, rows)
 				seen := 0
-				for _, err := range finite.Bind(s).UpdateIter(ctx, "value", nil, tplan.BindValue(key, int64(1)), tplan.BindValue(value, int32(7))) {
+				for _, err := range finite.Bind(s).IterFor(ctx, tplan.WriteChoice{Set: "value"}, tplan.BindValue(key, int64(1)), tplan.BindValue(value, int32(7))) {
 					require.NoError(t, err)
 					seen++
 					break
@@ -70,7 +75,7 @@ GRANT SELECT(id), UPDATE(rank) ON ` + schema + ".items TO " + role)
 			require.Equal(t, 3, count)
 			exec("REVOKE UPDATE(rank) ON " + schema + ".items FROM " + role)
 			err := run(ctx, func(ctx context.Context, s session) error {
-				_, err := finite.Bind(s).UpdateMany(ctx, "default", nil, tplan.BindValue(key, int64(1)))
+				_, err := finite.Bind(s).AllFor(ctx, tplan.WriteChoice{Set: "default"}, tplan.BindValue(key, int64(1)))
 				return err
 			})
 			require.Equal(t, "42501", q.SQLState(err))

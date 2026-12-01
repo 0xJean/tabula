@@ -81,9 +81,8 @@ func TestRegisteredRowPlans(t *testing.T) {
 			trace := new(rowTracer)
 			reg := tabula.NewRegistry(tabula.RegistryConfig[itemScope]{Deny: tabula.DenyLegacySQL, Tracer: trace, ScopeID: func(s itemScope) any { return int64(s) }})
 			tab := tabula.Define(reg, tabula.TableSpec[planItem, int64]{Name: table, AllowDelete: true})
-			rel := tplan.FromTable(tab, "i", tabula.ByScopeColumn())
-			scope := tplan.FieldOf(rel, "scope_id", tabula.CatalogType[itemScope]("pg_catalog", "int8", nil))
-			src := tplan.RowsFrom(tab, rel, scope.Column())
+			src := tplan.MapTable(tab, tplan.ColumnType("scope_id", tabula.CatalogType[itemScope]("pg_catalog", "int8", nil))).As("i")
+			rel := src.Rel()
 			id, rank := tplan.FieldOf(rel, "id", tplan.Int8()), tplan.FieldOf(rel, "rank", tplan.Int4())
 			label, revision := tplan.FieldOf(rel, "label", tplan.Text()), tplan.FieldOf(rel, "revision", tplan.Int4())
 			removed := tplan.FieldOf(rel, "removed", tplan.Bool())
@@ -92,29 +91,45 @@ func TestRegisteredRowPlans(t *testing.T) {
 			expected, remove := tplan.Input("previous", tplan.Int4()), tplan.Input("remove", tplan.Bool())
 			out := tabula.DefineView(reg, tabula.ViewSpec[planResult]{Name: "entries"})
 			quiet := []tabula.StatementOption{tabula.Quiet()}
-			filter := tplan.RowFilter{Observe: quiet, Optional: []tplan.RowPredicate{{Name: "minimum", When: tplan.Ge(id.Expr(), minimum.Expr())}}}
-			search := tplan.DefineRows(out, "search", src, tplan.RowsSpec{RowFilter: filter,
-				Orders: []tplan.RowOrder{{Name: "forward", Terms: []tplan.RowTerm{tplan.Asc(label), tplan.Desc(id)}}, {Name: "reverse", Terms: []tplan.RowTerm{tplan.Desc(label), tplan.Asc(id)}}},
-				Pages:  tplan.RowPages{Unpaged: true, Offset: true, Keyset: true, MaxLimit: 10, MaxOffset: 12}},
-				tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr()), tplan.Project(tplan.Output(out, "label", tplan.Text()), label.Expr()))
+			optionalMin := []tplan.RowPredicate{{Name: "minimum", When: tplan.Ge(id.Expr(), minimum.Expr())}}
+			search := tplan.DefineRead(out, "search", tplan.Select(
+				tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr()),
+				tplan.Project(tplan.Output(out, "label", tplan.Text()), label.Expr()),
+			).From(src).WithList(tplan.ReadListSpec{
+				Optional:   optionalMin,
+				Orders:     []tplan.RowOrder{{Name: "forward", Terms: []tplan.RowTerm{tplan.Asc(label), tplan.Desc(id)}}, {Name: "reverse", Terms: []tplan.RowTerm{tplan.Desc(label), tplan.Asc(id)}}},
+				Pages:      tplan.RowPages{Unpaged: true, Offset: true, Keyset: true, MaxLimit: 10, MaxOffset: 12},
+				ExactCount: true,
+			}), quiet...)
 			totals := tabula.DefineView(reg, tabula.ViewSpec[planTotals]{Name: "notes"})
 			numeric := tabula.CatalogType[string]("pg_catalog", "numeric", nil)
-			scalar := tplan.DefineRows(totals, "totals", src, tplan.RowsSpec{RowFilter: filter},
+			scalar := tplan.DefineRead(totals, "totals", tplan.Select(
 				tplan.Project(tplan.Output(totals, "n", tplan.Int8()), tplan.CountAll()),
 				tplan.Project(tplan.Output(totals, "minimum", tplan.Int4()), tplan.MinOf(rank.Expr())),
 				tplan.Project(tplan.Output(totals, "maximum", tplan.Int4()), tplan.MaxOf(rank.Expr())),
 				tplan.Project(tplan.Output(totals, "total", tplan.Int8()), tplan.SumOf(rank.Expr(), tplan.Int8())),
-				tplan.Project(tplan.Output(totals, "mean", numeric), tplan.AvgOf(rank.Expr(), numeric)))
+				tplan.Project(tplan.Output(totals, "mean", numeric), tplan.AvgOf(rank.Expr(), numeric)),
+			).From(src).WithList(tplan.ReadListSpec{Optional: optionalMin, ExactCount: true}), quiet...)
 			groups := tabula.DefineView(reg, tabula.ViewSpec[planGroup]{Name: "groups"})
-			grouped := tplan.DefineRows(groups, "counts", src, tplan.RowsSpec{RowFilter: filter, GroupBy: []tplan.RowColumn{label.Column()},
-				Orders: []tplan.RowOrder{{Name: "label", Terms: []tplan.RowTerm{tplan.Asc(label)}}}, Pages: tplan.RowPages{Offset: true, MaxLimit: 3, MaxOffset: 10}},
-				tplan.Project(tplan.Output(groups, "label", tplan.Text()), label.Expr()), tplan.Project(tplan.Output(groups, "n", tplan.Int8()), tplan.CountOf(id.Expr())))
-			base := tplan.MutationSpec{RowFilter: tplan.RowFilter{Observe: quiet, Where: tplan.Ge(id.Expr(), minimum.Expr())}, Version: tplan.ExpectVersion(revision, expected)}
-			del := tplan.DefineDeleteMany(src, "remove_live", base)
-			base.Optional = []tplan.RowPredicate{{Name: "rank", When: tplan.Ge(rank.Expr(), minRank.Expr())}}
-			mod := tplan.DefineUpdateMany(src, "change", base,
-				tplan.RowSet{Name: "priority", Assignments: []tplan.RowAssignment{tplan.Assign(rank, newRank.Expr())}},
-				tplan.RowSet{Name: "hide", Assignments: []tplan.RowAssignment{tplan.Assign(removed, remove.Expr())}})
+			grouped := tplan.DefineRead(groups, "counts", tplan.Select(
+				tplan.Project(tplan.Output(groups, "label", tplan.Text()), label.Expr()),
+				tplan.Project(tplan.Output(groups, "n", tplan.Int8()), tplan.CountOf(id.Expr())),
+			).From(src).GroupBy(label.Column()).WithList(tplan.ReadListSpec{
+				Optional:   optionalMin,
+				Orders:     []tplan.RowOrder{{Name: "label", Terms: []tplan.RowTerm{tplan.Asc(label)}}},
+				Pages:      tplan.RowPages{Offset: true, MaxLimit: 3, MaxOffset: 10},
+				ExactCount: true,
+			}), quiet...)
+			ver := tplan.ExpectVersion(revision, expected)
+			del := tplan.DefineWrite(src, "remove_live", tplan.DeleteFrom(src).Where(tplan.Ge(id.Expr(), minimum.Expr())).Version(ver), quiet...)
+			mod := tplan.DefineWrite(src, "change", tplan.UpdateOf(src).
+				Where(tplan.Ge(id.Expr(), minimum.Expr())).
+				Optional(tplan.RowPredicate{Name: "rank", When: tplan.Ge(rank.Expr(), minRank.Expr())}).
+				Version(ver).
+				Sets(
+					tplan.RowSet{Name: "priority", Assignments: []tplan.RowAssignment{tplan.Assign(rank, newRank.Expr())}},
+					tplan.RowSet{Name: "hide", Assignments: []tplan.RowAssignment{tplan.Assign(removed, remove.Expr())}},
+				), quiet...)
 
 			// Bind each family from the serialized snapshot, with the same names
 			// that CollectSQL emits for the constructors.
@@ -125,15 +140,15 @@ func TestRegisteredRowPlans(t *testing.T) {
 			inv := sqlcheck.SQLInventory{}
 			bindings := map[string]sqlcheck.SQLBinding{}
 			for _, f := range []struct{ owner, plan, method, role string }{
-				{"entries", "search", "DefineRows", reader}, {"notes", "totals", "DefineRows", reader}, {"groups", "counts", "DefineRows", reader},
-				{table, "change", "DefineUpdateMany", editor}, {table, "remove_live", "DefineDeleteMany", remover},
+				{"entries", "search", "DefineRead", reader}, {"notes", "totals", "DefineRead", reader}, {"groups", "counts", "DefineRead", reader},
+				{table, "change", "DefineWrite", editor}, {table, "remove_live", "DefineWrite", remover},
 			} {
 				inv.Sites = append(inv.Sites, sqlcheck.SQLSite{ID: f.plan, Method: f.method, Kind: "typed_rows", Definition: f.owner, QueryKey: f.plan})
 				bindings[f.plan] = sqlcheck.SQLBinding{Roles: []string{f.role}}
 			}
 			work, err := inv.BindRolesWithDefinitions(bindings, defs, nil)
 			require.NoError(t, err)
-			require.Len(t, work[reader], 2*(1+2*4)+2*2+2*2)
+			require.Len(t, work[reader], 3+2*(1+2*4)+2*2+2*2)
 			require.Len(t, work[editor], 4)
 			require.Len(t, work[remover], 1)
 			for role, stmts := range work {
@@ -214,7 +229,7 @@ func TestRegisteredRowPlans(t *testing.T) {
 			run(editor, 1, func(ctx context.Context, s tabula.Session[itemScope]) error {
 				b := mod.Bind(s)
 				update := func(id int64, version, rank int32, want int64) {
-					n, err := b.UpdateMany(ctx, "priority", nil, tplan.BindValue(expected, version), tplan.BindValue(minimum, id), tplan.BindValue(newRank, rank))
+					n, err := b.ExecFor(ctx, tplan.WriteChoice{Set: "priority"}, tplan.BindValue(expected, version), tplan.BindValue(minimum, id), tplan.BindValue(newRank, rank))
 					require.NoError(t, err)
 					require.Equal(t, want, n)
 				}
@@ -222,7 +237,7 @@ func TestRegisteredRowPlans(t *testing.T) {
 				update(6, 0, 9, 1)
 				update(1, 0, 9, 3)
 				update(1, 0, 8, 0)
-				n, err := b.UpdateMany(ctx, "hide", []string{"rank"}, tplan.BindValue(expected, 1), tplan.BindValue(minimum, 6), tplan.BindValue(minRank, 9), tplan.BindValue(remove, true))
+				n, err := b.ExecFor(ctx, tplan.WriteChoice{Set: "hide", Filters: []string{"rank"}}, tplan.BindValue(expected, 1), tplan.BindValue(minimum, 6), tplan.BindValue(minRank, 9), tplan.BindValue(remove, true))
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
 				return nil
@@ -230,7 +245,7 @@ func TestRegisteredRowPlans(t *testing.T) {
 			run(remover, 1, func(ctx context.Context, s tabula.Session[itemScope]) error {
 				b := del.Bind(s)
 				for _, tc := range []struct{ minimum, want int64 }{{6, 0}, {3, 1}, {1, 2}} {
-					n, err := b.DeleteMany(ctx, nil, tplan.BindValue(minimum, tc.minimum), tplan.BindValue(expected, 1))
+					n, err := b.Exec(ctx, tplan.BindValue(minimum, tc.minimum), tplan.BindValue(expected, 1))
 					require.NoError(t, err)
 					require.Equal(t, tc.want, n)
 				}
@@ -245,7 +260,7 @@ func TestRegisteredRowPlans(t *testing.T) {
 			})
 			require.Empty(t, logBytes.String())
 			err = runRowPlan(t, db, pool, driver, reg.SQLAuthority(), reader, 1, log, func(ctx context.Context, s tabula.Session[itemScope]) error {
-				_, err := mod.Bind(s).UpdateMany(ctx, "priority", nil, tplan.BindValue(expected, 0), tplan.BindValue(minimum, 1), tplan.BindValue(newRank, 4))
+				_, err := mod.Bind(s).ExecFor(ctx, tplan.WriteChoice{Set: "priority"}, tplan.BindValue(expected, 0), tplan.BindValue(minimum, 1), tplan.BindValue(newRank, 4))
 				return err
 			})
 			require.Error(t, err)
@@ -254,9 +269,9 @@ func TestRegisteredRowPlans(t *testing.T) {
 			var remaining int
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&remaining))
 			require.Equal(t, 3, remaining)
-			require.Contains(t, trace.keys, "entries.search.scoped.count")
+			require.Contains(t, trace.keys, "entries.search.scoped.list.count")
 			require.Contains(t, trace.keys, table+".change.scoped.set.priority")
-			require.True(t, slices.Contains(trace.keys, "entries.search.scoped.data.sort.forward.after"))
+			require.True(t, slices.Contains(trace.keys, "entries.search.scoped.list.data.sort.forward.after"))
 
 			// A database-enforced relation uses the runner's role and setting
 			// for scope. Its typed shapes reserve no application scope slot.
@@ -265,11 +280,13 @@ func TestRegisteredRowPlans(t *testing.T) {
 			exec("ALTER TABLE " + table + " FORCE ROW LEVEL SECURITY")
 			exec("CREATE POLICY visible ON " + table + " FOR SELECT TO " + reader + " USING (scope_id=NULLIF(current_setting('demo.scope',true),'')::bigint)")
 			rlsTable := tabula.Define(reg, tabula.TableSpec[planItem, int64]{Name: table, ReadOnly: true, RelationScope: tabula.ByRLS()})
-			rs := tplan.FromTable(rlsTable, "r", tabula.ByRLS())
-			read := tplan.DefineRows(out, "visible", tplan.RowsFrom(rlsTable, rs), tplan.RowsSpec{WithExists: true},
+			rsSrc := tplan.MapTable(rlsTable).As("r")
+			rs := rsSrc.Rel()
+			read := tplan.DefineRead(out, "visible", tplan.Select(
 				tplan.Project(tplan.Output(out, "id", tplan.Int8()), tplan.FieldOf(rs, "id", tplan.Int8()).Expr()),
-				tplan.Project(tplan.Output(out, "label", tplan.Text()), tplan.FieldOf(rs, "label", tplan.Text()).Expr()))
-			inv = sqlcheck.SQLInventory{Sites: []sqlcheck.SQLSite{{ID: "rls", Kind: "typed_rows", Method: "DefineRows", Definition: "entries", QueryKey: "visible"}}}
+				tplan.Project(tplan.Output(out, "label", tplan.Text()), tplan.FieldOf(rs, "label", tplan.Text()).Expr()),
+			).From(rsSrc).WithList(tplan.ReadListSpec{WithExists: true, ExactCount: true}))
+			inv = sqlcheck.SQLInventory{Sites: []sqlcheck.SQLSite{{ID: "rls", Kind: "typed_rows", Method: "DefineRead", Definition: "entries", QueryKey: "visible"}}}
 			rlsWork, err := inv.BindRolesWithDefinitions(map[string]sqlcheck.SQLBinding{"rls": {Roles: []string{reader}}}, nil, reg.DefinedViews())
 			require.NoError(t, err)
 			for _, stmt := range rlsWork[reader] {

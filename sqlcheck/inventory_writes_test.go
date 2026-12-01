@@ -53,8 +53,7 @@ func TestCollectWritePlanShapes(t *testing.T) {
 	require.Len(t, inv.Sites, 21)
 	require.Len(t, indirect, 2)
 	require.ElementsMatch(t, []string{"TryDefineWrite", "DefineWrite", "DefineReturning", "TryDefineReturning", "TryDefineTableReturning",
-		"TryDefineUpdateReturning", "DefineDeleteReturning", "Exec", "ExecBatch", "All", "Iter", "AllBatch",
-		"UpdateMany", "UpdateIter", "DeleteMany", "DeleteIter"}, slices.Collect(maps.Keys(methods)))
+		"Exec", "ExecBatch", "All", "AllFor", "Iter", "IterFor", "AllBatch"}, slices.Collect(maps.Keys(methods)))
 	work, err := inv.BindRolesWithDefinitions(bindings, defs, nil)
 	require.NoError(t, err)
 	direct, err := inv.BindRolesWithDefinitions(bindings, tables, views)
@@ -104,8 +103,8 @@ func TestWritePlanBindingRejectsMismatchedForms(t *testing.T) {
 		{"BoundReturningPlan", "All", "public.items", "insert_count"},
 		{"BoundReturningPlan", "AllBatch", "entries", "insert_result"},
 		{"BoundReturningPlan", "Iter", "entries", "insert_results"},
-		{"BoundMutationReturningPlan", "UpdateMany", "entries", "remove"},
-		{"BoundMutationReturningPlan", "DeleteIter", "entries", "change"},
+		{"BoundReturningPlan", "All", "entries", "change"},
+		{"BoundReturningPlan", "ExecFor", "entries", "change"},
 	} {
 		t.Run(tc.method+"/"+tc.plan, func(t *testing.T) {
 			site := SQLSite{ID: "use", Kind: "typed_rows", Receiver: planPkgPath + "." + tc.receiver,
@@ -125,11 +124,11 @@ func TestWriteShapeKeys(t *testing.T) {
 	}{
 		{"All", "write", true}, {"All", "write.", false}, {"AllBatch", "rows.3", true},
 		{"AllBatch", "rows.03", false}, {"AllBatch", "rows.0", false}, {"AllBatch", "rows.-1", false},
-		{"AllBatch", "rows.3.where.active", false}, {"UpdateIter", "set.rank", true},
-		{"UpdateIter", "set.rank.where.first+second", true}, {"UpdateIter", "set.rank.", false},
-		{"UpdateIter", "set.rank.where.first+first", false}, {"UpdateIter", "set..where.first", false},
-		{"DeleteIter", "delete", true}, {"DeleteIter", "delete.where.first", true},
-		{"DeleteIter", "delete.", false}, {"DeleteIter", "delete.where.", false},
+		{"AllBatch", "rows.3.where.active", false}, {"IterFor", "set.rank", true},
+		{"IterFor", "set.rank.where.first+second", true}, {"IterFor", "set.rank.", false},
+		{"IterFor", "set.rank.where.first+first", false}, {"IterFor", "set..where.first", false},
+		{"IterFor", "write", true}, {"IterFor", "write.where.first", true},
+		{"IterFor", "write.", false}, {"IterFor", "write.where.", false},
 	} {
 		site := SQLSite{Method: tc.method}
 		key := "change.global." + tc.tail

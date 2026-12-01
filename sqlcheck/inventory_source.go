@@ -198,7 +198,7 @@ func (s inventorySource) definitionName(expr ast.Expr) string {
 		}
 		if fn.Pkg().Path() == planPkgPath {
 			switch fn.Name() {
-			case "RowsFrom", "MapTable", "TryMapTable":
+			case "MapTable", "TryMapTable":
 				if len(e.Args) == 0 {
 					return ""
 				}

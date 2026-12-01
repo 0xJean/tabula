@@ -16,7 +16,7 @@ func TestWriteRequirementsFreeze(t *testing.T) {
 		ReturningRelations: []string{"public.items"},
 		ResultLineage:      []tabula.ResultLineage{{Relation: "public.items", Column: "id"}, {CastType: "pg_catalog.text"}},
 	}
-	cloned := cloneShape(shape)
+	cloned := shape.Clone()
 	cloned.UniqueMatches[0].Columns[0] = "note"
 	cloned.Defaults[0].Columns[0] = "note"
 	cloned.Defaults[0].InsertColumns[0] = "id"

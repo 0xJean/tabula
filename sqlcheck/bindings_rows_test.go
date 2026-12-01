@@ -19,7 +19,7 @@ func TestRowInventoryRoleBinding(t *testing.T) {
 	for _, site := range inv.Sites {
 		b := SQLBinding{Roles: []string{"reader"}}
 		switch site.Method {
-		case "DefineRows", "Count", "Exists", "List":
+		case "DefineRead", "Count", "Exists", "List":
 			require.Equal(t, "entries", site.Definition)
 			require.Equal(t, "items_by_rank", site.QueryKey)
 			switch site.Method {
@@ -29,18 +29,18 @@ func TestRowInventoryRoleBinding(t *testing.T) {
 			case "Exists":
 				b.Roles = []string{"checker"}
 			}
-		case "TryDefineUpdateMany", "UpdateMany":
+		case "TryDefineWrite", "ExecFor":
 			require.Equal(t, "public.items", site.Definition)
 			require.Equal(t, "change_rank", site.QueryKey)
 			b.Roles = []string{"editor"}
-		case "DefineDeleteMany", "DeleteMany":
+		case "DefineWrite", "Exec":
 			require.Equal(t, "public.items", site.Definition)
 			require.Equal(t, "remove_items", site.QueryKey)
 			b.Roles = []string{"remover"}
-		case "Find":
+		case "Page":
 			unknown = site
 			require.Empty(t, site.QueryKey)
-			b.Definition, b.Plan, b.Prefix = "entries", "items_by_rank", "items_by_rank.global.data.sort.forward"
+			b.Definition, b.Plan, b.Prefix = "entries", "items_by_rank", "items_by_rank.global.list.data.sort.forward"
 		default:
 			t.Fatalf("unexpected method %q", site.Method)
 		}
@@ -57,7 +57,10 @@ func TestRowInventoryRoleBinding(t *testing.T) {
 	require.Equal(t, snap, RenderSnapshot(defs))
 	work, err := inv.BindRolesWithDefinitions(bind, defs, nil)
 	require.NoError(t, err)
-	require.Len(t, work["reader"], 8)
+	// DefineRead (5 shapes: data, list.data.sort.{forward,reverse}, list.count, list.exists)
+	// + List (3 shapes: list.data.sort.{forward,reverse}, list.count)
+	// + Page (1 shape: list.data.sort.forward) = 9
+	require.Len(t, work["reader"], 9)
 	require.Len(t, work["checker"], 1)
 	exists := work["checker"][0]
 	require.Contains(t, exists.SQL, "SELECT EXISTS (SELECT 1 FROM")
@@ -65,7 +68,7 @@ func TestRowInventoryRoleBinding(t *testing.T) {
 	require.Equal(t, []string{"rank"}, exists.Shape.Privileges[0].Columns)
 	for _, stmt := range work["reader"] {
 		if stmt.Shape.Result[0].Name == "exists" {
-			require.Contains(t, stmt.Name, "items_by_rank.global.exists")
+			require.Contains(t, stmt.Name, "items_by_rank.global.list.exists")
 		}
 	}
 	require.Len(t, work["counter"], 1)
@@ -103,7 +106,7 @@ func TestRowInventoryRoleBinding(t *testing.T) {
 	require.ErrorContains(t, err, "specify Definition and Plan")
 	bind[unknown.ID] = SQLBinding{Roles: []string{"reader"}, Definition: "entries", Plan: "items_by_rank"}
 	i := slices.IndexFunc(defs, func(d tabula.Definition) bool { return d.Name == "entries" })
-	delete(defs[i].StatementShapes, "items_by_rank.global.count")
+	delete(defs[i].StatementShapes, "items_by_rank.global.list.count")
 	_, err = inv.BindRolesWithDefinitions(bind, defs, nil)
 	require.ErrorContains(t, err, "metadata")
 }
@@ -141,21 +144,21 @@ func TestRowWorkloadPolicyNeeds(t *testing.T) {
 }
 
 func TestListPairsCountForSelectedData(t *testing.T) {
-	site := SQLSite{ID: "page", Method: "List", Kind: "typed_rows", Definition: "entries", QueryKey: "search"}
+	site := SQLSite{ID: "page", Receiver: planPkgPath + ".BoundReadPlan", Method: "List", Kind: "typed_rows", Definition: "entries", QueryKey: "search"}
 	d := tabula.Definition{Name: "entries", Statements: map[string]string{}, StatementShapes: map[string]tabula.StatementShape{}, StatementQueries: map[string]string{}}
-	for _, k := range []string{"search.global.data.sort.where.offset.where.label", "search.global.count.where.label",
-		"search.global.data.sort.where.offset", "search.global.count"} {
+	for _, k := range []string{"search.global.list.data.sort.where.offset.where.label", "search.global.list.count.where.label",
+		"search.global.list.data.sort.where.offset", "search.global.list.count"} {
 		d.Statements[k] = "SELECT id FROM public.items"
 		d.StatementQueries[k] = "search"
 		d.StatementShapes[k] = tabula.StatementShape{Effects: tabula.EffectRead, Access: []tabula.ShapeAccess{{Relation: "public.items", Command: "SELECT"}}}
 	}
 	inv := SQLInventory{Sites: []SQLSite{site}}
-	bindings := map[string]SQLBinding{"page": {Roles: []string{"reader"}, Prefix: "search.global.data.sort.where.offset.where.label"}}
+	bindings := map[string]SQLBinding{"page": {Roles: []string{"reader"}, Prefix: "search.global.list.data.sort.where.offset.where.label"}}
 	work, err := inv.BindRolesWithDefinitions(bindings, []tabula.Definition{d}, nil)
 	require.NoError(t, err)
 	require.Len(t, work["reader"], 2)
-	require.Equal(t, "page/entries/search.global.count.where.label", work["reader"][0].Name)
-	require.Equal(t, "search.global.count", pairedRowCount("search.global.data.sort.where.offset", "search"))
+	require.Equal(t, "page/entries/search.global.list.count.where.label", work["reader"][0].Name)
+	require.Equal(t, "search.global.list.count", pairedRowCount("search.global.list.data.sort.where.offset", "search"))
 }
 
 func TestTypedAggregatePrivilegeInventory(t *testing.T) {

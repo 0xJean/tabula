@@ -110,3 +110,25 @@ func tableDef[S any](reg *tabula.Registry[S], name string) tabula.Definition {
 	}
 	return tabula.Definition{}
 }
+
+func newTestCompiler(scoped bool, srcs ...*occurrence) (*typedCompiler, error) {
+	rows := make([]rowSource, len(srcs))
+	var issuer *statementIssuer
+	for i, src := range srcs {
+		if src == nil || src.issuer == nil {
+			return nil, tabula.ErrStatementAuthority
+		}
+		if issuer == nil {
+			issuer = src.issuer
+		}
+		rows[i] = rowSource{rel: src}
+	}
+	c, err := newQueryCompiler(scoped, issuer, rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, src := range srcs {
+		c.queryReads[src.table] = true
+	}
+	return c, nil
+}

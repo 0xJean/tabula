@@ -16,11 +16,11 @@ func TestTypedColumnLengthAndSecretProjection(t *testing.T) {
 	}
 	view := tabula.DefineView(reg, tabula.ViewSpec[projected]{Name: "notes"})
 	owner := planView(view)
-	c, err := newTypedCompiler(false, rel.source)
+	c, err := newTestCompiler(false, rel.source)
 	require.NoError(t, err)
 	length := Varchar(8)
 	slot := Input("label", length)
-	fields, result, err := c.project(ownerOutputLayout(owner), []Projection{Project(Output(view, "label", length), slot.Expr())})
+	fields, resultFields, err := c.projectQueryFields(ownerOutputLayout(owner), []Projection{Project(Output(view, "label", length), slot.Expr())}, nil)
 	require.NoError(t, err)
 	require.True(t, c.hasSecret)
 	require.Equal(t, []string{`CAST($1 AS "pg_catalog"."varchar") AS "label"`}, fields)
@@ -31,7 +31,7 @@ func TestTypedColumnLengthAndSecretProjection(t *testing.T) {
 	require.ErrorContains(t, read(Varchar(12)), "conflicting PostgreSQL types")
 	meta, err := c.readRequirements()
 	require.NoError(t, err)
-	meta.Result = result
+	meta.Result = queryShapeFields(resultFields)
 	shape, err := c.finishShape("labels", "SELECT "+fields[0]+" FROM public.items", catalogType{}, meta)
 	require.NoError(t, err)
 	require.True(t, shape.shape.Inputs[0].Secret)

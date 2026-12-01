@@ -13,13 +13,13 @@ func RLSReadFixture(table string) (tabula.Definition, tabula.SQLAuthority, func(
 	src := FromTable(tab, "i", tabula.ByRLS())
 	out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	owner := planView(out)
-	c, err := newTypedCompiler(true, src.source)
+	c, err := newTestCompiler(true, src.source)
 	if err != nil {
 		return tabula.Definition{}, tabula.SQLAuthority{}, nil, err
 	}
 	id := FieldOf(src, "id", Int8())
 	input := Input("id", Int8())
-	columns, result, err := c.project(ownerOutputLayout(owner), []Projection{Project(Output(out, "id", Int8()), id.Expr())})
+	columns, resultFields, err := c.projectQueryFields(ownerOutputLayout(owner), []Projection{Project(Output(out, "id", Int8()), id.Expr())}, nil)
 	if err != nil {
 		return tabula.Definition{}, tabula.SQLAuthority{}, nil, err
 	}
@@ -31,7 +31,7 @@ func RLSReadFixture(table string) (tabula.Definition, tabula.SQLAuthority, func(
 	if err != nil {
 		return tabula.Definition{}, tabula.SQLAuthority{}, nil, err
 	}
-	meta.Result = result
+	meta.Result = queryShapeFields(resultFields)
 	sql := "SELECT " + columns[0] + " FROM " + src.source.table.SQL() + " AS " + typedQuote(src.source.alias) + " WHERE " + where
 	shape, err := c.finishShape("by_id", sql, catalogType{}, meta)
 	if err != nil {
@@ -54,7 +54,7 @@ func ReturningRowsFixture(table string) (tabula.SQLAuthority, func(tabula.Sessio
 	src := FromTable(tab, "i", tabula.Global())
 	view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	owner := planView(view)
-	c, err := newTypedCompiler(true, src.source)
+	c, err := newTestCompiler(true, src.source)
 	if err != nil {
 		return tabula.SQLAuthority{}, nil, err
 	}

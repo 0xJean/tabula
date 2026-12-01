@@ -140,7 +140,7 @@ func TestStatementResultFreeze(t *testing.T) {
 		shape: tabula.StatementShape{Effects: tabula.EffectRead, Result: []tabula.ShapeField{{Name: "id", Type: "int8"}}},
 	}
 	node := contractStatement{result: result}
-	compiler, err := newTypedCompiler(false)
+	compiler, err := newTestCompiler(false)
 	require.NoError(t, err)
 	for _, position := range []statementPosition{statementRoot, statementDerived, statementScalar, statementSetArm, statementCommonTable, statementRecursiveStep} {
 		c := &statementContext{compiler: compiler, position: position}

@@ -78,15 +78,16 @@ func TestMappedTableDrivers(t *testing.T) {
 			filter := tplan.RowFilter{Where: tplan.Eq(group.On(src.Rel()).Expr(), v.Expr())}
 			value := tplan.BindValue(v, groupID)
 			id, label := tplan.MappedColumn[int64](layout, "id"), tplan.MappedColumn[string](layout, "label")
-			narrow := tplan.DefineTableRows(src, "brief", tplan.RowsSpec{RowFilter: filter},
-				tplan.SelectColumns(label.On(src.Rel()).Column(), id.On(src.Rel()).Column()), tplan.ReadForms{Exact: true, First: tplan.UnorderedFirst})
+			narrow := tplan.DefineTableRead(src, "brief",
+				tplan.SelectColumns(label.On(src.Rel()).Column(), id.On(src.Rel()).Column()),
+				tplan.Select().Where(filter.Where).WithForms(tplan.ReadForms{Exact: true, First: tplan.UnorderedFirst}).WithList(tplan.ReadListSpec{ExactCount: true}))
 			probe := tplan.DefineExists(src, "has_group", filter)
 			out := q.DefineView(reg, q.ViewSpec[sourceResult]{Name: "entries"})
 			rowID := tplan.Project(tplan.Output(out, "id", pg.Int8()), id.On(src.Rel()).Expr())
 			rowLabel := func(r tplan.Rel[mappedItem]) tplan.Projection {
 				return tplan.Project(tplan.Output(out, "label", pg.Varchar(8)), label.On(r).Expr())
 			}
-			projected := tplan.DefineRows(out, "brief", src, tplan.RowsSpec{RowFilter: filter}, rowID, rowLabel(src.Rel()))
+			projected := tplan.DefineRead(out, "brief", tplan.Select(rowID, rowLabel(src.Rel())).From(src).Where(filter.Where))
 			right := layout.As("j")
 			joined := tplan.DefineRead(out, "paired", tplan.Select(rowID, rowLabel(right.Rel())).From(src).
 				InnerJoin(right.Rel(), tplan.Eq(id.On(src.Rel()).Expr(), id.On(right.Rel()).Expr())).Where(filter.Where))
@@ -98,13 +99,13 @@ func TestMappedTableDrivers(t *testing.T) {
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
 				require.Equal(t, []mappedItem{{ID: 1, Label: "first"}}, got)
-				one, err := bound.One(ctx, tplan.RowChoice{}, value)
+				one, err := bound.One(ctx, value)
 				require.NoError(t, err)
 				require.Equal(t, got[0], one)
-				first, err := bound.First(ctx, tplan.RowChoice{}, value)
+				first, err := bound.First(ctx, value)
 				require.NoError(t, err)
 				require.Equal(t, got[0], first)
-				maybe, ok, err := bound.MaybeOne(ctx, tplan.RowChoice{}, tplan.BindValue(v, "00000000-0000-0000-0000-000000000000"))
+				maybe, ok, err := bound.MaybeOne(ctx, tplan.BindValue(v, "00000000-0000-0000-0000-000000000000"))
 				require.NoError(t, err)
 				require.False(t, ok)
 				require.Equal(t, mappedItem{}, maybe)
@@ -112,7 +113,7 @@ func TestMappedTableDrivers(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, exists)
 				want := []sourceResult{{ID: 1, Label: "first"}}
-				views, err := projected.Bind(s).Find(ctx, tplan.RowChoice{}, value)
+				views, err := projected.Bind(s).Find(ctx, value)
 				require.NoError(t, err)
 				require.Equal(t, want, views)
 				views, err = joined.Bind(s).Find(ctx, value)
@@ -120,7 +121,7 @@ func TestMappedTableDrivers(t *testing.T) {
 				require.Equal(t, want, views)
 				return nil
 			}))
-			all := tplan.DefineTableRows(src, "by_group", tplan.RowsSpec{RowFilter: filter}, tplan.SelectAll())
+			all := tplan.DefineTableRead(src, "by_group", tplan.SelectAll(), tplan.Select().Where(filter.Where))
 			checkSourceRole(t, db, fullReader, tab.Definition())
 			families := sqlcheck.DefaultTypeFamilies()
 			families["string"] = append(families["string"], "uuid")
@@ -128,32 +129,33 @@ func TestMappedTableDrivers(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, drift)
 			require.NoError(t, run(fullReader, func(ctx context.Context, s q.Session[itemScope]) error {
-				got, err := all.Bind(s).Find(ctx, tplan.RowChoice{}, value)
+				got, err := all.Bind(s).Find(ctx, value)
 				require.NoError(t, err)
 				require.Len(t, got, 1)
 				got[0].CreatedAt, got[0].UpdatedAt = got[0].CreatedAt.UTC(), got[0].UpdatedAt.UTC()
 				require.Equal(t, mappedItem{ID: 1, GroupID: groupID, Label: "first", Rank: 4, Active: true, Note: new("private"),
 					Region: "1", Revision: 8, CreatedAt: time.Date(2020, 3, 2, 1, 0, 0, 0, time.UTC),
 					UpdatedAt: time.Date(2020, 3, 2, 2, 0, 0, 0, time.UTC)}, got[0])
-				rows, err := all.Bind(s).Find(ctx, tplan.RowChoice{}, tplan.BindValue(v, "00000000-0000-0000-0000-000000000000"))
+				rows, err := all.Bind(s).Find(ctx, tplan.BindValue(v, "00000000-0000-0000-0000-000000000000"))
 				require.NoError(t, err)
 				require.Nil(t, rows)
 				return nil
 			}))
 			require.Equal(t, "42501", q.SQLState(run(reader, func(ctx context.Context, s q.Session[itemScope]) error {
-				_, err := all.Bind(s).Find(ctx, tplan.RowChoice{}, value)
+				_, err := all.Bind(s).Find(ctx, value)
 				return err
 			})))
 			rank := tplan.MappedColumn[int32](layout, "rank")
 			newRank := rank.Input("rank")
-			change := tplan.DefineUpdateMany(src, "change", tplan.MutationSpec{RowFilter: filter},
-				tplan.RowSet{Name: "rank", Assignments: []tplan.RowAssignment{tplan.Assign(rank.On(src.Rel()), newRank.Expr())}})
-			remove := tplan.DefineDeleteMany(src, "remove", tplan.MutationSpec{RowFilter: filter})
+			change := tplan.DefineWrite(src, "change", tplan.UpdateOf(src).Where(filter.Where).Sets(
+				tplan.RowSet{Name: "rank", Assignments: []tplan.RowAssignment{tplan.Assign(rank.On(src.Rel()), newRank.Expr())}},
+			))
+			remove := tplan.DefineWrite(src, "remove", tplan.DeleteFrom(src).Where(filter.Where))
 			require.NoError(t, run(writer, func(ctx context.Context, s q.Session[itemScope]) error {
-				n, err := change.Bind(s).UpdateMany(ctx, "rank", nil, value, tplan.BindValue(newRank, 12))
+				n, err := change.Bind(s).ExecFor(ctx, tplan.WriteChoice{Set: "rank"}, value, tplan.BindValue(newRank, 12))
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
-				n, err = remove.Bind(s).DeleteMany(ctx, nil, value)
+				n, err = remove.Bind(s).Exec(ctx, value)
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
 				return nil
@@ -194,11 +196,11 @@ func checkMappedKeyLock(t *testing.T, db *sql.DB, schema, role string, reg *q.Re
 	layout := tplan.MapTable(tab)
 	src := layout.As("g")
 	item := tplan.MappedColumn[int64](layout, "item_id").On(src.Rel())
-	plan := tplan.DefineTableRows(src, "hold", tplan.RowsSpec{Lock: tplan.ForRows(tplan.ForUpdate, src.Rel(), tplan.NoWait)},
-		tplan.SelectColumns(item.Column()), tplan.ReadForms{First: tplan.UnorderedFirst})
+	plan := tplan.DefineTableRead(src, "hold", tplan.SelectColumns(item.Column()),
+		tplan.Select().Lock(tplan.ForRows(tplan.ForUpdate, src.Rel(), tplan.NoWait)).WithForms(tplan.ReadForms{First: tplan.UnorderedFirst}))
 	checkSourceRole(t, db, role, tab.Definition())
 	hold := func(ctx context.Context, s q.Session[itemScope]) error {
-		row, err := plan.Bind(s).First(ctx, tplan.RowChoice{})
+		row, err := plan.Bind(s).First(ctx)
 		if err != nil {
 			return err
 		}
@@ -268,7 +270,9 @@ func checkMappedCodecs(t *testing.T, db *sql.DB, schema, role, driverName string
 	mark := tplan.MappedColumn[mappedMark](layout, "mark")
 	input := mark.Input("mark")
 	filter := tplan.RowFilter{Where: tplan.Eq(mark.On(src.Rel()).Expr(), input.Expr())}
-	full := tplan.DefineTableRows(src, "notes", tplan.RowsSpec{RowFilter: filter, Orders: []tplan.RowOrder{{Name: "id", Terms: []tplan.RowTerm{tplan.Asc(id.On(src.Rel()))}}}}, tplan.SelectAll())
+	full := tplan.DefineTableRead(src, "notes", tplan.SelectAll(), tplan.Select().Where(filter.Where).WithList(tplan.ReadListSpec{
+		Orders: []tplan.RowOrder{{Name: "id", Terms: []tplan.RowTerm{tplan.Asc(id.On(src.Rel()))}}}, ExactCount: true,
+	}))
 	type codeRow struct {
 		Mark mappedMark `db:"mark"`
 	}

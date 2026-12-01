@@ -1,10 +1,9 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"testing"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +22,7 @@ func TestScalarMutationValidation(t *testing.T) {
 	read := MappedColumn[int32](layout, "source").On(src.Rel())
 	target := MappedColumn[int32](layout, "target").On(src.Rel())
 	input, which := Input("value", Int4()), Input("id", Int8())
-	filter := MutationSpec{RowFilter: RowFilter{Where: Eq(id.Expr(), which.Expr())}}
+	base := UpdateOf(src).Where(Eq(id.Expr(), which.Expr()))
 	for _, assignment := range []RowAssignment{
 		Assign(target, NullIf(input.Expr(), input.Expr())),
 		Assign(target, Coalesce(MappedColumn[int32](layout, "source").On(foreign.Rel()).Expr(), input.Expr())),
@@ -31,13 +30,13 @@ func TestScalarMutationValidation(t *testing.T) {
 		Assign(target, DivideAs(Int4(), Input("text", Text()).Expr(), input.Expr())),
 		Assign(id, which.Expr()),
 	} {
-		_, err := TryDefineUpdateMany(src, "invalid", filter, RowSet{Name: "value", Assignments: []RowAssignment{assignment}})
+		_, err := TryDefineWrite(src, "invalid", base.Sets(RowSet{Name: "value", Assignments: []RowAssignment{assignment}}))
 		require.Error(t, err)
 		require.Empty(t, table.Definition().Statements)
 	}
-	_, err := TryDefineUpdateMany(src, "valid", filter, RowSet{Name: "value", Assignments: []RowAssignment{
+	_, err := TryDefineWrite(src, "valid", base.Sets(RowSet{Name: "value", Assignments: []RowAssignment{
 		Assign(target, Case(When(IsNull(read.Expr()), input.Expr())).Else(Coalesce(read.Expr(), input.Expr()))),
-	}})
+	}}))
 	require.NoError(t, err)
 	for _, shape := range table.Definition().StatementShapes {
 		var reads, writes []string

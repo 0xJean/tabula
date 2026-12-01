@@ -35,13 +35,13 @@ var returned = plan.DefineReturning(out, "insert_result", plan.WithReturning(ins
 var returnedBatch, _ = plan.TryDefineReturning(out, "insert_results", plan.WithReturning(insert.Batch(1, 3), projection))
 var mapped, _ = plan.TryDefineTableReturning(source, "mapped", insert, plan.SelectColumns(id.Column()))
 
-var filter = plan.MutationSpec{RowFilter: plan.RowFilter{
-	Where:    plan.Eq(id.Expr(), key.Expr()),
-	Optional: []plan.RowPredicate{{Name: "positive", When: plan.Gt(rank.Expr(), value.Expr())}},
-}}
-var updated, _ = plan.TryDefineUpdateReturning(source, out, "change", filter,
-	[]plan.RowSet{{Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, value.Expr())}}}, projection)
-var deleted = plan.DefineDeleteReturning(source, out, "remove", filter, projection)
+var positive = plan.RowPredicate{Name: "positive", When: plan.Gt(rank.Expr(), value.Expr())}
+var updated, _ = plan.TryDefineReturning(out, "change", plan.WithReturning(
+	plan.UpdateOf(source).Where(plan.Eq(id.Expr(), key.Expr())).Optional(positive).Sets(
+		plan.RowSet{Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, value.Expr())}},
+	), projection))
+var deleted = plan.DefineReturning(out, "remove", plan.WithReturning(
+	plan.DeleteFrom(source).Where(plan.Eq(id.Expr(), key.Expr())).Optional(positive), projection))
 
 var notes = q.DefinePlanSource(registry, q.TableSpec[item, int64]{Name: "public.notes", RelationScope: q.ByRLS(), WriteMode: q.WriteInsertOnly})
 var noteLayout = plan.MapTable(notes)
@@ -70,11 +70,11 @@ func execute(ctx context.Context, session q.Session[struct{}], indirect *plan.Bo
 	}
 	_, _ = returnedBatch.Bind(session).AllBatch(ctx, [][]plan.Binding{values})
 	_, _ = mapped.Bind(session).All(ctx, values...)
-	_, _ = updated.Bind(session).UpdateMany(ctx, "rank", []string{"positive"}, values...)
-	for range updated.Bind(session).UpdateIter(ctx, "rank", nil, values...) {
+	_, _ = updated.Bind(session).AllFor(ctx, plan.WriteChoice{Set: "rank", Filters: []string{"positive"}}, values...)
+	for range updated.Bind(session).IterFor(ctx, plan.WriteChoice{Set: "rank"}, values...) {
 	}
-	_, _ = deleted.Bind(session).DeleteMany(ctx, []string{"positive"}, values...)
-	for range deleted.Bind(session).DeleteIter(ctx, nil, values...) {
+	_, _ = deleted.Bind(session).AllFor(ctx, plan.WriteChoice{Filters: []string{"positive"}}, values...)
+	for range deleted.Bind(session).IterFor(ctx, plan.WriteChoice{}, values...) {
 	}
 	_, _ = graph.Bind(session).All(ctx, values...)
 	_, _ = Published.Bind(session).Exec(ctx, values...)

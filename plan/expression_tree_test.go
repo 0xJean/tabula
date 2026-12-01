@@ -33,7 +33,7 @@ func TestMappedReadAndExpressionIdentity(t *testing.T) {
 	p := DefineTableRead(left, "labels", SelectColumns(label.Column()), Select().Where(term))
 	require.Equal(t, []int{1}, p.indexes)
 	def := table.Definition()
-	require.Equal(t, `SELECT "i"."label" AS "label" FROM "public"."items" AS "i" WHERE ("i"."id" >= CAST($1 AS "pg_catalog"."int8"))`, def.Statements["labels.global.data"])
+	require.Equal(t, `SELECT "_tabula_0"."label" AS "label" FROM "public"."items" AS "_tabula_0" WHERE ("_tabula_0"."id" OPERATOR(pg_catalog.>=) CAST($1 AS "pg_catalog"."int8"))`, def.Statements["labels.global.data"])
 	require.Empty(t, r.DefinedViews())
 	for _, q := range []ReadSelect{Select().From(left), Select(Projection{}), Select().CrossJoin(right)} {
 		bad, err := TryDefineTableRead(left, "bad", SelectAll(), q)

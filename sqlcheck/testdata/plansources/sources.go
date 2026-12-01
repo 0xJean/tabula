@@ -15,21 +15,22 @@ type item struct {
 var reg = tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 var items, _ = tabula.TryDefinePlanSource(reg, tabula.TableSpec[item, int64]{Name: "public.items", RelationScope: tabula.ByRLS()})
 var groups = tabula.DefinePlanSource(reg, tabula.TableSpec[item, int64]{Name: "public.groups", AllowDelete: true, RelationScope: tabula.Global()})
-var i = plan.FromTable(items, "i", tabula.ByRLS())
-var g = plan.FromTable(groups, "g", tabula.Global())
+var itemLayout = plan.MapTable(items)
+var groupLayout = plan.MapTable(groups)
+var i = itemLayout.As("i")
+var g = groupLayout.As("g")
 var id = plan.Input("id", plan.Int8())
 var rank = plan.Input("rank", plan.Int4())
-var change = plan.DefineUpdateMany(plan.RowsFrom(items, i), "change", plan.MutationSpec{RowFilter: filter(i)},
-	plan.RowSet{Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(plan.FieldOf(i, "rank", plan.Int4()), rank.Expr())}})
-var remove = plan.DefineDeleteMany(plan.RowsFrom(groups, g), "remove", plan.MutationSpec{RowFilter: filter(g)})
-
-func filter(r plan.Rel[item]) plan.RowFilter {
-	return plan.RowFilter{Where: plan.Eq(plan.FieldOf(r, "id", plan.Int8()).Expr(), id.Expr())}
-}
+var itemID = plan.MappedColumn[int64](itemLayout, "id").On(i.Rel())
+var itemRank = plan.MappedColumn[int32](itemLayout, "rank").On(i.Rel())
+var groupID = plan.MappedColumn[int64](groupLayout, "id").On(g.Rel())
+var change = plan.DefineWrite(i, "change", plan.UpdateOf(i).Where(plan.Eq(itemID.Expr(), id.Expr())).Sets(
+	plan.RowSet{Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(itemRank, rank.Expr())}}))
+var remove = plan.DefineWrite(g, "remove", plan.DeleteFrom(g).Where(plan.Eq(groupID.Expr(), id.Expr())))
 
 func use(ctx context.Context, s tabula.Session[struct{}]) {
-	_, _ = change.Bind(s).UpdateMany(ctx, "rank", nil, plan.BindValue(id, 1), plan.BindValue(rank, 2))
-	_, _ = remove.Bind(s).DeleteMany(ctx, nil, plan.BindValue(id, 1))
+	_, _ = change.Bind(s).ExecFor(ctx, plan.WriteChoice{Set: "rank"}, plan.BindValue(id, 1), plan.BindValue(rank, 2))
+	_, _ = remove.Bind(s).Exec(ctx, plan.BindValue(id, 1))
 }
 
 // Definitions supplies the physical sources for the inventory round trip.

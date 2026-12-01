@@ -200,7 +200,7 @@ func (site SQLSite) expand(d tabula.Definition, b SQLBinding) ([]Statement, erro
 }
 
 // An explicit read keeps its original data and bounded keys. Only the list
-// namespace admits a page call or a count that belongs to that page family.
+// namespace admits a page, count, exists, or list call that belongs to that family.
 func matchesReadList(key, plan, method string) bool {
 	path, ok := strings.CutPrefix(key, plan+".")
 	if !ok {
@@ -217,8 +217,12 @@ func matchesReadList(key, plan, method string) bool {
 		return form == "data"
 	case "Count":
 		return form == "count"
+	case "Exists":
+		return form == "exists"
 	case "List":
 		return form == "data" || form == "count"
+	case "DefineRead", "DefineTableRead":
+		return form == "data" || form == "count" || form == "exists" || boundedRowForm(form)
 	default:
 		return false
 	}
@@ -237,8 +241,18 @@ func matchesSingleRow(key, plan, method string, shape tabula.StatementShape, d t
 		return false
 	}
 	scope, path, _ := strings.Cut(rest, ".")
+	isList := strings.HasSuffix(method, "For")
+	baseMethod := strings.TrimSuffix(method, "For")
+	prefix := plan + "." + scope + "."
+	if isList {
+		path, ok = strings.CutPrefix(path, "list.")
+		if !ok {
+			return false
+		}
+		prefix += "list."
+	}
 	form, tail, _ := strings.Cut(path, ".")
-	if method == "First" || method == "MaybeFirst" {
+	if baseMethod == "First" || baseMethod == "MaybeFirst" {
 		return form == "firstrow" || form == "single_first"
 	}
 	if boundedRowForm(form) {
@@ -255,7 +269,6 @@ func matchesSingleRow(key, plan, method string, shape tabula.StatementShape, d t
 	if remaining != "" && !strings.HasPrefix(remaining, "where.") {
 		return false
 	}
-	prefix := plan + "." + scope + "."
 	suffix := strings.TrimPrefix(path, form)
 	return d.StatementQueries[prefix+"single"+suffix] != plan && d.StatementQueries[prefix+"single_first"+suffix] != plan
 }

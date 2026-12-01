@@ -94,19 +94,26 @@ func TestAggregateClausesBothDrivers(test *testing.T) {
 				plan.Project(plan.Output(out, "any", pg.Bool()), plan.FilterWhere(plan.BoolOr(flag.Expr()), condition)),
 				plan.Project(plan.Output(out, "all", pg.Bool()), plan.FilterWhere(plan.BoolAnd(flag.Expr()), condition)),
 			}
-			single := plan.DefineRows(out, "totals", src, plan.RowsSpec{}, project...)
+			single := plan.DefineRead(out, "totals", plan.Select(project...).From(src).WithList(plan.ReadListSpec{ExactCount: true}))
 			explicit := plan.DefineRead(out, "explicit", plan.Select(project...).From(src))
 			groupOut := t.DefineView(reg, t.ViewSpec[aggregateGroup]{Name: "groups"})
 			key := plan.IsNull(label.Expr())
 			groups := []plan.Projection{plan.Project(plan.Output(groupOut, "missing", pg.Bool()), key), plan.Project(plan.Output(groupOut, "count", pg.Int8()), plan.CountAll())}
-			grouped := plan.DefineRows(groupOut, "pages", src, plan.RowsSpec{GroupBy: []plan.RowColumn{plan.GroupExpr(key)}, Orders: []plan.RowOrder{{Name: "count", Terms: []plan.RowTerm{plan.DescExpr(plan.CountAll()), plan.AscExpr(key)}}}, Pages: plan.RowPages{Unpaged: true, Keyset: true, MaxLimit: 2}}, groups...)
+			grouped := plan.DefineRead(groupOut, "pages", plan.Select(groups...).From(src).GroupBy(key).WithList(plan.ReadListSpec{
+				Orders:     []plan.RowOrder{{Name: "count", Terms: []plan.RowTerm{plan.DescExpr(plan.CountAll()), plan.AscExpr(key)}}},
+				Pages:      plan.RowPages{Unpaged: true, Keyset: true, MaxLimit: 2},
+				ExactCount: true,
+			}))
 			minimum := plan.Input("minimum", pg.Int8())
 			groupRead := plan.DefineRead(groupOut, "read", plan.Select(groups...).From(src).GroupBy(key).Having(plan.Ge(plan.CountAll(), minimum.Expr())).OrderBy(plan.AscExpr(key)))
 			winners := plan.DefineTableRead(src, "winners", plan.SelectColumns(label.Column(), id.Column(), rank.Column()), plan.Select().DistinctOn(label.Expr()).OrderBy(plan.Asc(label).NullsFirst(), plan.Desc(rank), plan.Asc(id)))
 			distinct := plan.DefineTableRead(src, "labels", plan.SelectColumns(label.Column()), plan.Select().Distinct().OrderBy(plan.Asc(label).NullsFirst()))
-			var pages []*plan.RowsPlan[aggregateItem, itemScope]
+			var pages []*plan.ReadPlan[aggregateItem, itemScope]
 			for i, term := range []plan.RowTerm{plan.AscExpr(label.Expr()).NullsFirst(), plan.AscExpr(label.Expr()).NullsLast(), plan.DescExpr(label.Expr()).NullsFirst(), plan.DescExpr(label.Expr()).NullsLast()} {
-				pages = append(pages, plan.DefineTableRows(src, fmt.Sprintf("page_%d", i), plan.RowsSpec{Orders: []plan.RowOrder{{Name: "key", Terms: []plan.RowTerm{term, plan.Asc(id)}}}, Pages: plan.RowPages{Unpaged: true, Keyset: true, MaxLimit: 2}}, plan.SelectColumns(label.Column(), id.Column())))
+				pages = append(pages, plan.DefineTableRead(src, fmt.Sprintf("page_%d", i), plan.SelectColumns(label.Column(), id.Column()), plan.Select().WithList(plan.ReadListSpec{
+					Orders: []plan.RowOrder{{Name: "key", Terms: []plan.RowTerm{term, plan.Asc(id)}}},
+					Pages:  plan.RowPages{Unpaged: true, Keyset: true, MaxLimit: 2},
+				})))
 			}
 			notes := t.DefinePlanSource(reg, t.TableSpec[aggregateNote, int32]{Name: ns + ".notes", RelationScope: t.Global()})
 			right := plan.MapTable(notes).As("n")
@@ -169,12 +176,12 @@ func TestAggregateClausesBothDrivers(test *testing.T) {
 				require.NoError(test, err)
 				require.Equal(test, []aggregateDistinct{{Text: new("b,a"), Ranks: []int32{9, 7, 3, 1, 0}, Any: new(true), All: new(false)}}, unique)
 				for _, page := range pages {
-					all, err := page.Bind(session).Find(ctx, plan.RowChoice{Order: "key"})
+					all, err := page.Bind(session).Page(ctx, plan.RowChoice{Order: "key"})
 					require.NoError(test, err)
 					var traversed []aggregateItem
 					choice := plan.RowChoice{Order: "key", Page: plan.FirstPage, Limit: 1}
 					for range len(all) + 1 {
-						chunk, err := page.Bind(session).Find(ctx, choice)
+						chunk, err := page.Bind(session).Page(ctx, choice)
 						require.NoError(test, err)
 						if len(chunk) == 0 {
 							break

@@ -1,10 +1,9 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"testing"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,9 +31,9 @@ func TestReadListAggregateOrderProof(t *testing.T) {
 	}
 	unresolved := AggregateOrder(StringAgg(label.Expr(), separator.Expr()), Asc(group))
 	_, err := build("rank_ties", unresolved)
-	require.ErrorContains(t, err, "cursor aggregate order must determine every input")
+	require.ErrorContains(t, err, "proved repeatable value")
 	_, err = build("delimiter_ties", AggregateOrder(StringAgg(label.Expr(), separator.Expr()), Asc(label)))
-	require.ErrorContains(t, err, "cursor aggregate order must determine every input")
+	require.ErrorContains(t, err, "proved repeatable value")
 	good := AggregateOrder(StringAgg(label.Expr(), separator.Expr()), Asc(label), Asc(separator))
 	_, err = build("determined", good)
 	require.NoError(t, err)
@@ -42,12 +41,12 @@ func TestReadListAggregateOrderProof(t *testing.T) {
 	require.Empty(t, shape.Keys)
 	require.Contains(t, shape.Comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "separator"})
 	require.Contains(t, shape.Comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "label", WithRelation: `"public"."items"`, WithColumn: "separator"})
-	comparisons, err := readOrderComparisons([]RowTerm{AscExpr(FilterWhere(CountAll(), Eq(label.Expr(), separator.Expr())))})
+
+	c, err := newTestCompiler(false, src.source)
 	require.NoError(t, err)
+	comparisons := queryValueComparisons(c, FilterWhere(CountAll(), Eq(label.Expr(), separator.Expr())).part)
 	require.Contains(t, comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "label", WithRelation: `"public"."items"`, WithColumn: "separator"})
-	comparisons, err = readOrderComparisons([]RowTerm{Asc(label), Asc(separator)})
-	require.NoError(t, err)
-	require.Len(t, comparisons, 2)
+
 	// Unproved aggregation remains valid as an ordinary fixed read.
 	_, err = TryDefineRead(out, "fixed", Select(Project(Output(out, "group_id", Int4()), group.Expr()), Project(Output(out, "value", Text()), unresolved)).From(src).GroupBy(group.Expr()).OrderBy(AscExpr(unresolved)))
 	require.NoError(t, err)
@@ -60,26 +59,21 @@ func TestReadListAggregateOrderProof(t *testing.T) {
 	sum := SumOf(rank.Expr(), tabula.CatalogType[float64]("pg_catalog", "float8", nil))
 	_, err = TryDefineRead(sums, "unstable_sum", Select(Project(Output(sums, "group_id", Int4()), group.Expr()), Project(Output(sums, "value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)), sum)).From(src).GroupBy(group.Expr()).
 		WithList(ReadListSpec{Orders: []RowOrder{{"sum", []RowTerm{AscExpr(sum), Asc(group)}}}, Pages: RowPages{Keyset: true, MaxLimit: 2}}))
-	require.ErrorContains(t, err, "floating aggregate")
+	require.ErrorContains(t, err, "proved repeatable value")
+	require.ErrorContains(t, repeatableReadAggregate(sum.part.(aggregateCall)), "floating aggregate")
 	for _, aggregate := range []Expr[float64]{MinOf(rank.Expr()), MaxOf(rank.Expr())} {
-		_, err = readOrderComparisons([]RowTerm{AscExpr(aggregate)})
-		require.ErrorContains(t, err, "equal input's representative")
+		require.ErrorContains(t, repeatableReadAggregate(aggregate.part.(aggregateCall)), "equal input's representative")
 	}
 	number := FieldOf(src, "number", tabula.CatalogType[string]("pg_catalog", "numeric", nil))
-	_, err = readOrderComparisons([]RowTerm{AscExpr(MinOf(number.Expr()))})
-	require.ErrorContains(t, err, "equal input's representative")
+	require.ErrorContains(t, repeatableReadAggregate(MinOf(number.Expr()).part.(aggregateCall)), "equal input's representative")
 	// Only a cursor/winner needs this proof; ordinary numeric MIN remains legal.
 	_, err = TryDefineRead(sums, "fixed_min", Select(Project(Output(sums, "group_id", Int4()), group.Expr()), Project(Output(sums, "value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)), MinOf(rank.Expr()))).From(src).GroupBy(group.Expr()))
 	require.NoError(t, err)
 	_, err = TryDefineRead(sums, "winner_min", Select(Project(Output(sums, "group_id", Int4()), group.Expr()), Project(Output(sums, "value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)), MinOf(rank.Expr()))).From(src).GroupBy(group.Expr()).DistinctOn(group.Expr()).OrderBy(Asc(group), AscExpr(MinOf(rank.Expr()))))
 	require.ErrorContains(t, err, "DISTINCT ON winner")
-	require.ErrorContains(t, err, "equal input's representative")
-	_, err = readOrderComparisons([]RowTerm{AscExpr(MinOf(group.Expr()))})
-	require.NoError(t, err)
-	_, err = readOrderComparisons([]RowTerm{AscExpr(MinOf(Input("value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)).Expr()))})
-	require.NoError(t, err)
-	_, err = readOrderComparisons([]RowTerm{AscExpr(AggregateOrder(ArrayAgg(rank.Expr()), Asc(rank)))})
-	require.ErrorContains(t, err, "equal input's representative")
+	require.NoError(t, repeatableReadAggregate(MinOf(group.Expr()).part.(aggregateCall)))
+	require.NoError(t, repeatableReadAggregate(MinOf(Input("value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)).Expr()).part.(aggregateCall)))
+	require.ErrorContains(t, repeatableReadAggregate(AggregateOrder(ArrayAgg(rank.Expr()), Asc(rank)).part.(aggregateCall)), "equal input's representative")
 }
 
 func TestReadListCompositeProofAndDisabledCalls(t *testing.T) {
@@ -93,7 +87,7 @@ func TestReadListCompositeProofAndDisabledCalls(t *testing.T) {
 	region, id := FieldOf(src.Rel(), "region", Int4()), FieldOf(src.Rel(), "id", Int8())
 	spec := ReadListSpec{Orders: []RowOrder{{"key", []RowTerm{Asc(id)}}}, Pages: RowPages{Keyset: true, MaxLimit: 5}}
 	_, err := TryDefineTableRead(src, "incomplete", SelectAll(), Select().WithList(spec))
-	require.ErrorContains(t, err, "complete key requires i.region")
+	require.ErrorContains(t, err, "proved complete result key")
 	spec.Orders[0].Terms = append(spec.Orders[0].Terms, Desc(region))
 	plan, err := TryDefineTableRead(src, "complete", SelectColumns(id.Column(), region.Column()), Select().WithList(spec))
 	require.NoError(t, err)

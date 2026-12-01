@@ -68,16 +68,20 @@ func TestReuseBindingAcrossPlans(t *testing.T) {
 			}))
 			out := q.DefineView(reg, q.ViewSpec[planResult]{Name: "entries"})
 			projection := []plan.Projection{plan.Project(plan.Output(out, "id", plan.Int8()), field.Expr()), plan.Project(plan.Output(out, "label", plan.Text()), label.Expr())}
-			spec := plan.RowsSpec{RowFilter: filter, WithExists: true, Orders: []plan.RowOrder{{Name: "id", Terms: []plan.RowTerm{plan.Asc(field)}}}, Pages: plan.RowPages{Keyset: true, Unpaged: true, MaxLimit: 5}}
-			page := plan.DefineRowsWithForms(out, "lookup", src, spec, plan.ReadForms{Exact: true, First: plan.OrderedFirst}, projection...)
+			spec := plan.ReadListSpec{
+				WithExists: true, ExactCount: true,
+				Orders: []plan.RowOrder{{Name: "id", Terms: []plan.RowTerm{plan.Asc(field)}}},
+				Pages:  plan.RowPages{Keyset: true, Unpaged: true, MaxLimit: 5},
+				Forms:  plan.ReadForms{Exact: true, First: plan.OrderedFirst},
+			}
+			page := plan.DefineRead(out, "lookup", plan.Select(projection...).From(src).Where(filter.Where).WithList(spec))
 			probe := plan.DefineExists(src, "visible", filter)
 			join := plan.DefineRead(out, "pairs", plan.Select(projection...).From(src).
 				InnerJoin(peer, plan.Eq(field.Expr(), id.On(peer.Rel()).Expr())).Where(filter.Where).WithForms(plan.ReadForms{Exact: true}))
-			edit := plan.MutationSpec{RowFilter: filter}
 			name := plan.MappedColumn[string](layout, "name").On(src.Rel())
 			newName := plan.Input("name", plan.Text())
-			update := plan.DefineUpdateMany(src, "change_name", edit, plan.RowSet{Name: "label", Assignments: []plan.RowAssignment{plan.Assign(name, newName.Expr())}})
-			remove := plan.DefineDeleteMany(src, "remove", edit)
+			update := plan.DefineWrite(src, "change_name", plan.UpdateOf(src).Where(filter.Where).Sets(plan.RowSet{Name: "label", Assignments: []plan.RowAssignment{plan.Assign(name, newName.Expr())}}))
+			remove := plan.DefineWrite(src, "remove", plan.DeleteFrom(src).Where(filter.Where))
 			result := q.DefineView(reg, q.ViewSpec[lockResult]{Name: "notes"})
 			fn := plan.DeclareRoutine(plan.RoutineSpec[int64]{Schema: schema, Name: "first_id", Result: plan.Int8(),
 				Cardinality: plan.RoutineOne, ReadOnly: true, Nullable: true}, plan.Parameter("members", members))
@@ -113,10 +117,10 @@ func TestReuseBindingAcrossPlans(t *testing.T) {
 				require.Equal(t, []planResult{want}, rows)
 				require.EqualValues(t, 2, adaptations.Load()-base)
 				require.EqualValues(t, 1, encodings.Load())
-				got, err := b.One(ctx, choice, binding, desc)
+				got, err := b.OneFor(ctx, choice, binding, desc)
 				require.NoError(t, err)
 				require.Equal(t, want, got)
-				got, ok, err := b.MaybeFirst(ctx, choice, desc, binding)
+				got, ok, err := b.MaybeFirstFor(ctx, choice, desc, binding)
 				require.NoError(t, err)
 				require.True(t, ok)
 				require.Equal(t, want, got)
@@ -158,7 +162,7 @@ func TestReuseBindingAcrossPlans(t *testing.T) {
 				_, err = b.Exists(ctx, nil, desc, binding)
 				require.Error(t, err)
 				require.Equal(t, before, counter.calls.Load())
-				n, err := update.Bind(s).UpdateMany(ctx, "label", nil, binding, plan.BindValue(newName, "changed"))
+				n, err := update.Bind(s).ExecFor(ctx, plan.WriteChoice{Set: "label"}, binding, plan.BindValue(newName, "changed"))
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
 				return nil
@@ -189,7 +193,7 @@ func TestReuseBindingAcrossPlans(t *testing.T) {
 			}
 			require.EqualValues(t, 2, adaptations.Load()-base)
 			require.NoError(t, run(func(ctx context.Context, s q.Session[itemScope]) error {
-				n, err := remove.Bind(s).DeleteMany(ctx, nil, binding)
+				n, err := remove.Bind(s).Exec(ctx, binding)
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
 				found, err := probe.Bind(s).Exists(ctx, nil, binding)

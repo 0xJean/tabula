@@ -47,11 +47,6 @@ func TestQuerySourceFreeAndIdentity(t *testing.T) {
 		require.False(t, names[in.Name])
 		names[in.Name] = true
 	}
-	flat := newParameterLayout(false)
-	_, err = flat.parameter(one.input)
-	require.NoError(t, err)
-	_, err = flat.parameter(two.input)
-	require.Error(t, err)
 	reused := Select(Project(Output(out, "value", Int8()), Plus(one.Expr(), ScalarSubquery(SelectValue(one.Expr())))))
 	p, err := TryDefineRead(out, "reused", reused)
 	require.NoError(t, err)
@@ -220,7 +215,7 @@ func TestQueryRecursiveScopeAndImmutableMetadata(t *testing.T) {
 		p, err := TryDefineRead(out, "mode"+string(rune('a'+mode)), Select(Project(Output(out, "value", Int8()), value.From(n))).From(n).With(common))
 		require.NoError(t, err)
 		s, _ := p.family.variant(false, nil, "data")
-		snapshot := cloneShape(s.shape)
+		snapshot := s.shape.Clone()
 		snapshot.PhysicalColumns[0].Name = "changed"
 		require.NotEqual(t, snapshot.PhysicalColumns, s.shape.PhysicalColumns)
 	}
@@ -253,7 +248,7 @@ func TestQueryNestedEffectsAndMetadataUnion(t *testing.T) {
 	require.NoError(t, err)
 	shape, _ = plan.family.variant(false, nil, "data")
 	require.NotZero(t, shape.shape.Effects&tabula.EffectRowLock)
-	c, err := newTypedCompiler(false)
+	c, err := newTestCompiler(false)
 	require.NoError(t, err)
 	meta := tabula.StatementShape{Effects: tabula.EffectWrite, Access: []tabula.ShapeAccess{{Relation: `"public"."items"`, Command: "INSERT"}}, Defaults: []tabula.DefaultRequirement{{Relation: `"public"."items"`, Columns: []string{"id"}}}, Result: []tabula.ShapeField{{Name: "value", Type: typeID(Int8()).Qualified()}}, ResultLineage: []tabula.ResultLineage{{Column: "id"}}}
 	c.queryShapes = []tabula.StatementShape{meta, meta}
@@ -312,9 +307,8 @@ func TestQueryRejectsRecordAndWrongSetCodecs(t *testing.T) {
 }
 
 func TestQueryLimitAliases(t *testing.T) {
-	c, err := newTypedCompiler(false)
+	c, err := newTestCompiler(false)
 	require.NoError(t, err)
-	c.params.graph = true
 	c.inputAliases = make(map[*typedInput]*typedInput)
 	c.inputPrefix = "@row.1."
 	input := Input("limit", Int8())

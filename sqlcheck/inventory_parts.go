@@ -52,7 +52,7 @@ func (site SQLSite) matchesTypedShape(key, plan string, shape tabula.StatementSh
 		}
 		if site.Receiver == planPkgPath+".BoundReadPlan" {
 			switch site.Method {
-			case "Page", "List", "Count":
+			case "Page", "List", "Count", "Exists":
 				return matchesReadList(key, plan, site.Method)
 			}
 		}
@@ -78,7 +78,7 @@ func (site SQLSite) matchesTypedShape(key, plan string, shape tabula.StatementSh
 
 func rowDeclaration(name string) bool {
 	switch strings.TrimPrefix(name, "Try") {
-	case "DefineRows", "DefineRowsWithForms", "DefineTableRows", "DefineExists", "DefineRead", "DefineTableRead", "DefineUpdateMany", "DefineDeleteMany":
+	case "DefineExists", "DefineRead", "DefineTableRead":
 		return true
 	}
 	return false
@@ -86,20 +86,20 @@ func rowDeclaration(name string) bool {
 
 func rowExecutionMethod(recv, method string) bool {
 	switch recv {
-	case planPkgPath + ".BoundRowsPlan":
-		return method == "Count" || method == "Exists" || method == "Find" || method == "List" || singleRowMethod(method)
 	case planPkgPath + ".BoundReadPlan":
-		return method == "Find" || method == "Page" || method == "List" || method == "Count" || singleRowMethod(method)
+		return method == "Find" || method == "Page" || method == "List" || method == "Count" || method == "Exists" || singleRowMethod(method)
 	case planPkgPath + ".BoundExistsPlan":
 		return method == "Exists"
-	case planPkgPath + ".BoundMutationPlan":
-		return method == "UpdateMany" || method == "DeleteMany"
 	}
 	return false
 }
 
 func singleRowMethod(method string) bool {
-	return method == "One" || method == "MaybeOne" || method == "First" || method == "MaybeFirst"
+	switch strings.TrimSuffix(method, "For") {
+	case "One", "MaybeOne", "First", "MaybeFirst":
+		return true
+	}
+	return false
 }
 
 func pkgCallName(info *types.Info, call *ast.CallExpr) (pkg, name string) {
@@ -138,18 +138,15 @@ func (s inventorySource) rowPlan(expr ast.Expr, depth int) (definition, key stri
 		return s.rowPlan(s.initializers[s.info.Uses[e]], depth+1)
 	case *ast.CallExpr:
 		pkg, name := pkgCallName(s.info, e)
-		ownerArg, keyArg := planOwnerArguments(name)
-		if pkg == planPkgPath && typedPlanSiteKind(planPkgPath, name) != "" && len(e.Args) > keyArg {
-			key, _ = s.constantString(e.Args[keyArg])
-			return s.definitionName(e.Args[ownerArg]), key
+		if pkg == planPkgPath && typedPlanSiteKind(planPkgPath, name) != "" && len(e.Args) > 1 {
+			key, _ = s.constantString(e.Args[1])
+			return s.definitionName(e.Args[0]), key
 		}
 		if selector, ok := unwrapCallTarget(e.Fun).(*ast.SelectorExpr); ok && selector.Sel.Name == "Bind" {
 			if sel := s.info.Selections[selector]; sel != nil {
 				_, recv := methodReceiverNames(sel)
 				switch recv {
-				case planPkgPath + ".RowsPlan", planPkgPath + ".ReadPlan", planPkgPath + ".ExistsPlan", planPkgPath + ".MutationPlan", planPkgPath + ".RoutinePlan", planPkgPath + ".AdvisoryLockPlan":
-					return s.rowPlan(methodReceiver(selector, sel, e), depth+1)
-				case planPkgPath + ".WritePlan", planPkgPath + ".ReturningPlan", planPkgPath + ".MutationReturningPlan":
+				case planPkgPath + ".ReadPlan", planPkgPath + ".ExistsPlan", planPkgPath + ".WritePlan", planPkgPath + ".ReturningPlan", planPkgPath + ".RoutinePlan", planPkgPath + ".AdvisoryLockPlan":
 					return s.rowPlan(methodReceiver(selector, sel, e), depth+1)
 				}
 			}
@@ -168,32 +165,17 @@ func writePlanReceiver(receiver, method string) string {
 			return planPkgPath + ".BoundWritePlan"
 		case "DefineReturning", "DefineTableReturning":
 			return planPkgPath + ".BoundReturningPlan"
-		case "DefineUpdateReturning", "DefineDeleteReturning":
-			return planPkgPath + ".BoundMutationReturningPlan"
 		}
 	case planPkgPath + ".BoundWritePlan":
-		if method == "Exec" || method == "ExecBatch" {
+		if method == "Exec" || method == "ExecFor" || method == "ExecBatch" {
 			return receiver
 		}
 	case planPkgPath + ".BoundReturningPlan":
-		if method == "All" || method == "AllBatch" || method == "Iter" {
-			return receiver
-		}
-	case planPkgPath + ".BoundMutationReturningPlan":
-		if method == "UpdateMany" || method == "UpdateIter" || method == "DeleteMany" || method == "DeleteIter" {
+		if method == "All" || method == "AllFor" || method == "AllBatch" || method == "Iter" || method == "IterFor" {
 			return receiver
 		}
 	}
 	return ""
-}
-
-func planOwnerArguments(method string) (owner, key int) {
-	switch strings.TrimPrefix(method, "Try") {
-	case "DefineUpdateReturning", "DefineDeleteReturning":
-		return 1, 2
-	default:
-		return 0, 1
-	}
 }
 
 func (site SQLSite) matchesWriteShape(key, plan string, shape tabula.StatementShape) bool {
@@ -210,6 +192,9 @@ func (site SQLSite) matchesWriteShape(key, plan string, shape tabula.StatementSh
 	}
 	form, rest, _ := strings.Cut(tail, ".")
 	fixed := tail == "write"
+	filteredWrite := form == "write" && (tail == "write" || rest != "") && writeShapeFilters(rest)
+	set, filters, hasFilters := strings.Cut(rest, ".")
+	setForm := form == "set" && inventoryShapeLabel(set) && (!hasFilters || filters != "") && writeShapeFilters(filters)
 	batch := false
 	if form == "rows" {
 		size, err := strconv.Atoi(rest)
@@ -218,23 +203,21 @@ func (site SQLSite) matchesWriteShape(key, plan string, shape tabula.StatementSh
 	returns := len(shape.Result) > 0
 	switch strings.TrimPrefix(site.Method, "Try") {
 	case "DefineWrite":
-		return !returns && (fixed || batch)
+		return !returns && (filteredWrite || setForm || batch)
 	case "DefineReturning", "DefineTableReturning":
-		return returns && (fixed || batch)
+		return returns && (filteredWrite || setForm || batch)
 	case "Exec":
 		return !returns && fixed
+	case "ExecFor":
+		return !returns && (filteredWrite || setForm)
 	case "ExecBatch":
 		return !returns && batch
 	case "All", "Iter":
 		return returns && fixed
+	case "AllFor", "IterFor":
+		return returns && (filteredWrite || setForm)
 	case "AllBatch":
 		return returns && batch
-	case "DefineUpdateReturning", "UpdateMany", "UpdateIter":
-		set, filters, hasFilters := strings.Cut(rest, ".")
-		return returns && form == "set" && inventoryShapeLabel(set) &&
-			(!hasFilters || filters != "") && writeShapeFilters(filters)
-	case "DefineDeleteReturning", "DeleteMany", "DeleteIter":
-		return returns && form == "delete" && (tail == "delete" || rest != "") && writeShapeFilters(rest)
 	}
 	return false
 }

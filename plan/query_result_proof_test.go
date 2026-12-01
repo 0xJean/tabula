@@ -20,7 +20,7 @@ func TestQueryDerivedListProof(t *testing.T) {
 	require.NoError(t, err)
 	shape, err := plan.family.variant(false, nil, "list.data.sort.value.after")
 	require.NoError(t, err)
-	require.Contains(t, shape.compiled.SQL, `) AS "result" WHERE `)
+	require.Contains(t, shape.compiled.SQL, `) AS "_tabula_1" WHERE `)
 	require.Equal(t, []tabula.KeyRequirement{{Relation: `"public"."items"`, Columns: []string{"id"}}}, shape.shape.Keys)
 	require.Contains(t, shape.shape.Comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "id"})
 	cursor, err := plan.CursorFrom("value", queryValue{Value: new(int64(2))})
@@ -168,7 +168,6 @@ func TestQueryWinnerAndOuterArrayProof(t *testing.T) {
 func TestQueryListPairFixedInputs(t *testing.T) {
 	value := Input("value", Int8())
 	first, second := newParameterLayout(false), newParameterLayout(false)
-	first.graph, second.graph = true, true
 	a := &typedInput{name: "@take", kind: typeID(Int8()), fixed: new(int64(2))}
 	b := &typedInput{name: "@take", kind: typeID(Int8()), fixed: new(int64(3))}
 	_, err := first.parameter(a)

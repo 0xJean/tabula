@@ -39,8 +39,8 @@ type effectFixture struct {
 
 	id          plan.Slot[int64]
 	small, part plan.Slot[int32]
-	row         map[plan.LockWait]*plan.RowsPlan[lockResult, struct{}]
-	statusLocks map[string]*plan.RowsPlan[lockResult, struct{}]
+	row         map[plan.LockWait]*plan.ReadPlan[lockResult, struct{}]
+	statusLocks map[string]*plan.ReadPlan[lockResult, struct{}]
 	advisory    map[string]*plan.AdvisoryLockPlan[advisoryResult, struct{}]
 	routines    map[string]*plan.RoutinePlan[lockResult, struct{}]
 }
@@ -83,14 +83,14 @@ func newEffectFixture(t *testing.T, db *sql.DB, reg *q.Registry[struct{}]) *effe
 	f.view = q.DefineView(f.reg, q.ViewSpec[lockResult]{Name: "entries"})
 	f.flags = q.DefineView(f.reg, q.ViewSpec[advisoryResult]{Name: "notes"})
 	tab := q.Define(f.reg, q.TableSpec[lockItem, int64]{Name: f.table, RelationScope: q.Global()})
-	rel := plan.FromTable(tab, "i", q.Global())
+	src := plan.MapTable(tab).As("i")
+	rel := src.Rel()
 	id := plan.FieldOf(rel, "id", plan.Int8()).Expr()
 	f.id, f.small, f.part = plan.Input("key", plan.Int8()), plan.Input("first", plan.Int4()), plan.Input("second", plan.Int4())
-	f.row = make(map[plan.LockWait]*plan.RowsPlan[lockResult, struct{}])
+	f.row = make(map[plan.LockWait]*plan.ReadPlan[lockResult, struct{}])
 	for wait, key := range map[plan.LockWait]string{plan.Wait: "hold", plan.NoWait: "nowait", plan.SkipLocked: "skip"} {
-		f.row[wait] = plan.DefineRows(f.view, key, plan.RowsFrom(tab, rel), plan.RowsSpec{
-			Lock: plan.ForRows(plan.ForUpdate, rel, wait), RowFilter: plan.RowFilter{Where: plan.Eq(id, f.id.Expr())},
-		}, plan.Project(plan.Output(f.view, "id", plan.Int8()), id))
+		f.row[wait] = plan.DefineRead(f.view, key, plan.Select(plan.Project(plan.Output(f.view, "id", plan.Int8()), id)).
+			From(src).Where(plan.Eq(id, f.id.Expr())).Lock(plan.ForRows(plan.ForUpdate, rel, wait)))
 	}
 	f.advisory = make(map[string]*plan.AdvisoryLockPlan[advisoryResult, struct{}])
 	for key, lock := range map[string]plan.AdvisoryLock{
@@ -117,7 +117,7 @@ func newEffectFixture(t *testing.T, db *sql.DB, reg *q.Registry[struct{}]) *effe
 	call("add_one", spec)
 	spec.Name, spec.Cardinality = "add_set", plan.RoutineSet
 	call("add_set", spec)
-	f.statusLocks = make(map[string]*plan.RowsPlan[lockResult, struct{}])
+	f.statusLocks = make(map[string]*plan.ReadPlan[lockResult, struct{}])
 	exec("CREATE TYPE " + ns + ".item_state AS ENUM ('open', 'closed')")
 	exec("CREATE DOMAIN " + ns + ".item_rank AS integer")
 	addStatusLock(t, db, f, "notes", "text", plan.Text(), `open'\entry`, "closed", true)

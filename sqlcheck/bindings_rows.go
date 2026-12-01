@@ -67,11 +67,7 @@ func (site SQLSite) bindRowPlan(b SQLBinding, defs map[string][]tabula.Definitio
 	if site.Method == "List" {
 		foundData := false
 		for key := range selected {
-			isData := matchesRowMethod(key, plan, "Find")
-			if site.Receiver == planPkgPath+".BoundReadPlan" {
-				isData = matchesReadList(key, plan, "Page")
-			}
-			if !isData {
+			if !matchesReadList(key, plan, "Page") {
 				continue
 			}
 			foundData = true
@@ -157,22 +153,12 @@ func matchesRowMethod(key, plan, method string) bool {
 	_, rest, _ = strings.Cut(rest, ".")
 	form, _, _ := strings.Cut(rest, ".")
 	switch strings.TrimPrefix(method, "Try") {
-	case "Count":
-		return form == "count"
 	case "Find":
 		return form == "data"
 	case "DefineRead", "DefineTableRead":
-		return form == "data" || boundedRowForm(form) || matchesReadList(key, plan, "List")
+		return form == "data" || boundedRowForm(form) || matchesReadList(key, plan, "DefineRead")
 	case "Exists", "DefineExists":
 		return form == "exists"
-	case "DefineRows", "DefineRowsWithForms", "DefineTableRows":
-		return form == "count" || form == "data" || form == "exists" || boundedRowForm(form)
-	case "List":
-		return form == "count" || form == "data"
-	case "UpdateMany", "DefineUpdateMany":
-		return form == "set"
-	case "DeleteMany", "DefineDeleteMany":
-		return form == "delete"
 	default:
 		return false
 	}

@@ -82,7 +82,7 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 	}
 	// A projection and an operator between two otherwise unconstrained slots
 	// must agree with both PostgreSQL's parameter OIDs and its result value.
-	scalars, err := newTypedCompiler(false)
+	scalars, err := newTestCompiler(false)
 	require.NoError(t, err)
 	left, right := Input("left", Int8()), Input("right", Int8())
 	projection, err := left.Expr().part.render(scalars)
@@ -122,7 +122,7 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 		t.Run(data.field.name, func(t *testing.T) {
 			for _, op := range []string{"equal", "range", "in", "any"} {
 				t.Run(op, func(t *testing.T) {
-					c, err := newTypedCompiler(false, rel.source)
+					c, err := newTestCompiler(false, rel.source)
 					require.NoError(t, err)
 					col, err := data.field.render(c)
 					require.NoError(t, err)
@@ -187,7 +187,7 @@ FROM pg_prepared_statements WHERE name='typed_items'`, i+1, input.Type).Scan(&ex
 			}
 		})
 	}
-	c, err := newTypedCompiler(false, rel.source)
+	c, err := newTestCompiler(false, rel.source)
 	require.NoError(t, err)
 	v := Input("label", label)
 	pred, err := Eq(FieldOf(rel, "label", label).Expr(), v.Expr()).part.render(c)
