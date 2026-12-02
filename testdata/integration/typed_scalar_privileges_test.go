@@ -25,7 +25,6 @@ func TestScalarNativePrivileges(t *testing.T) {
 		t.Cleanup(func() { _, err := f.db.Exec("DROP OWNED BY " + role + "; DROP ROLE " + role); require.NoError(t, err) })
 		for _, d := range f.reg.Defined() {
 			exec("GRANT SELECT(id) ON " + d.Name + " TO " + role)
-			// The fixture creates schema-qualified names from package-owned labels.
 			var schema string
 			require.NoError(t, f.db.QueryRowContext(t.Context(), "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=$1::regclass", d.Name).Scan(&schema))
 			exec("GRANT USAGE ON SCHEMA " + schema + " TO " + role)
@@ -69,8 +68,6 @@ func TestScalarNativePrivileges(t *testing.T) {
 			require.NoError(t, execute())
 			exec("REVOKE EXECUTE ON FUNCTION " + c.fn + " FROM PUBLIC")
 			err := execute()
-			// Readiness inspects catalog privileges in the same database under
-			// the same role. Restore PUBLIC before checking either result.
 			work := sqlcheck.RoleStatements{}
 			work.AddViews(role, f.reg.DefinedViews()...)
 			needs, needsErr := work.Readiness(role)
@@ -86,7 +83,6 @@ func TestScalarNativePrivileges(t *testing.T) {
 			require.True(t, sameFunction, c.fn)
 			require.Equal(t, "42501", q.SQLState(err), c.fn)
 		}
-		// NULLIF scalar equality is internal to array_remove: no caller eq grant.
 		p := scalarPlan(f, pg.Int4(), plan.NullIf(i.Expr(), plan.TypedNull(pg.Int4())))
 		exec("REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(int4,int4) FROM PUBLIC")
 		err := run(t.Context(), func(ctx context.Context, s session) error {

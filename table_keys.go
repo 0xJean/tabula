@@ -6,31 +6,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// SoftDelete configures status-value soft deletion on a ",deleted" column.
-// Leave TableSpec.SoftDelete nil for *time.Time (deleted_at IS NULL) or bool
-// (is_deleted = FALSE).
 type SoftDelete struct {
-	// DeletedValue is the sentinel value written to mark a row deleted
-	// (must be string/~string or an integer matching the ",deleted" field type).
 	DeletedValue any
-	// AliveValue, when non-nil, sets the live-row predicate to "<col> = <AliveValue>".
-	// When nil, the live-row predicate is "<col> <> <DeletedValue>".
-	AliveValue any
+	AliveValue   any
 }
 
-type deleteKind int
-
-const (
-	deleteNone deleteKind = iota
-	deleteTimestamp
-	deleteBool
-	deleteStatus
-)
-
 type deleteSpec struct {
-	kind       deleteKind
+	kind       planrt.DeleteKind
 	aliveSQL   string
 	deletedVal reflect.Value
 	aliveVal   reflect.Value
@@ -45,7 +31,6 @@ func (t *Table[T, K, S]) bindKeys(fail func(string, ...any) error) error {
 	if !kt.Comparable() {
 		return fail("key type %s is not comparable", kt)
 	}
-	// Single-column key where K matches the key column's exact Go type.
 	if len(t.keys) == 1 {
 		col := t.cols[t.keys[0]]
 		if col.goType == kt {
@@ -64,7 +49,6 @@ func (t *Table[T, K, S]) bindKeys(fail func(string, ...any) error) error {
 		return fail("composite key type %s must be a struct", kt)
 	}
 
-	// Match exported struct fields on K to key columns on T by db tag or field name.
 	keyColByName := make(map[string]int, len(t.keys))
 	keyColByField := make(map[string]int, len(t.keys))
 	for pos, colIdx := range t.keys {
@@ -150,7 +134,7 @@ func (t *Table[T, K, S]) bindSoftDelete(spec *SoftDelete, fail func(string, ...a
 			return fail("SoftDelete config is not used with *time.Time deleted column %s", col.name)
 		}
 		t.del = deleteSpec{
-			kind:       deleteTimestamp,
+			kind:       planrt.DeleteTimestamp,
 			aliveSQL:   col.name + " IS NULL",
 			excludeIns: true,
 		}
@@ -160,7 +144,7 @@ func (t *Table[T, K, S]) bindSoftDelete(spec *SoftDelete, fail func(string, ...a
 			return fail("SoftDelete config is not used with bool deleted column %s", col.name)
 		}
 		t.del = deleteSpec{
-			kind:     deleteBool,
+			kind:     planrt.DeleteBool,
 			aliveSQL: col.name + " = FALSE",
 		}
 		return nil
@@ -186,7 +170,7 @@ func (t *Table[T, K, S]) bindSoftDelete(spec *SoftDelete, fail func(string, ...a
 			aliveSQL = col.name + " = " + aliveLit
 		}
 		t.del = deleteSpec{
-			kind:       deleteStatus,
+			kind:       planrt.DeleteStatus,
 			aliveSQL:   aliveSQL,
 			deletedVal: delVal,
 			aliveVal:   aliveVal,
@@ -205,7 +189,6 @@ func coerceDeleteLiteral(v any, target reflect.Type) (reflect.Value, string, err
 	if !rv.Type().ConvertibleTo(target) {
 		return reflect.Value{}, "", fmt.Errorf("type %s is not convertible to %s", rv.Type(), target)
 	}
-	// Prevent converting an integer into a string (Go allows string(int)).
 	if target.Kind() == reflect.String && rv.Kind() != reflect.String {
 		return reflect.Value{}, "", fmt.Errorf("expected string for %s, got %s", target, rv.Type())
 	}
@@ -234,12 +217,12 @@ func (t *Table[T, K, S]) isRowDeleted(row *T) bool {
 	}
 	col := t.cols[t.deleted]
 	switch t.del.kind {
-	case deleteTimestamp:
+	case planrt.DeleteTimestamp:
 		at := col.field(row).(**time.Time)
 		return *at != nil
-	case deleteBool:
+	case planrt.DeleteBool:
 		return reflect.ValueOf(col.field(row)).Elem().Bool()
-	case deleteStatus:
+	case planrt.DeleteStatus:
 		got := reflect.ValueOf(col.field(row)).Elem().Interface()
 		return reflect.DeepEqual(got, t.del.deletedVal.Interface())
 	default:

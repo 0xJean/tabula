@@ -12,9 +12,6 @@ import (
 const loginMark = "tabula fixture login v1 "
 const idleMark = " idle "
 
-// PostgreSQL roles are cluster-wide, advisory locks are local to one database.
-// Check both identities so another maintenance database or a replacement role
-// cannot be mistaken for an orphan. The name format alone never establishes ownership.
 const managedLogin = `r.rolname COLLATE "C" ~ '` + loginNamePattern + `'
 	AND pg_catalog.split_part(pg_catalog.shobj_description(r.oid, 'pg_authid'), '` + idleMark + `', 1) = '` + loginMark + `' ||
 		(SELECT d.oid::text FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) ||
@@ -25,41 +22,19 @@ type loginCandidate struct {
 	oid  int64
 }
 
-// PruneLoginRoles removes abandoned fixture logins from this maintenance
-// database's namespace, including logins with no surviving clone. A positive
-// maxIdle starts at the first prune that observes both the lease and all client
-// sessions gone. Zero reclaims them immediately. It returns the names removed
-// by this call and any cleanup errors. Fixture.Prune applies its own maxIdle.
 func (f Fixture) PruneLoginRoles(ctx context.Context, maxIdle time.Duration) ([]string, error) {
-	if maxIdle < 0 {
-		return nil, errors.New("login prune requires a nonnegative maxIdle")
-	}
-	if f.Admin == nil {
-		return nil, errors.New("fixture login cleanup requires Admin")
-	}
-	conn, err := f.Admin.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.Close() }()
-	return pruneLogins(ctx, conn, maxIdle)
+	return f.pruneWithConn(ctx, maxIdle, "login", func(conn *sql.Conn) ([]string, error) {
+		return pruneLogins(ctx, conn, maxIdle)
+	})
 }
 
 func loginCandidates(ctx context.Context, conn *sql.Conn) ([]loginCandidate, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT r.rolname,r.oid FROM pg_catalog.pg_roles r WHERE `+managedLogin+` ORDER BY r.rolname`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var candidates []loginCandidate
-	for rows.Next() {
-		var c loginCandidate
-		if err := rows.Scan(&c.name, &c.oid); err != nil {
-			return nil, err
-		}
-		candidates = append(candidates, c)
-	}
-	return candidates, rows.Err()
+	return scanRows(ctx, conn, `SELECT r.rolname,r.oid FROM pg_catalog.pg_roles r WHERE `+managedLogin+` ORDER BY r.rolname`,
+		func(rows *sql.Rows) (loginCandidate, bool, error) {
+			var c loginCandidate
+			err := rows.Scan(&c.name, &c.oid)
+			return c, true, err
+		})
 }
 
 func pruneLogins(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) ([]string, error) {
@@ -67,23 +42,11 @@ func pruneLogins(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) ([]
 	if err != nil {
 		return nil, err
 	}
-	var dropped []string
-	var errs []error
-	for _, c := range candidates {
-		ok, err := removeLogin(ctx, conn, c, &maxIdle)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("prune login %s: %w", c.name, err))
-		}
-		if ok {
-			dropped = append(dropped, c.name)
-		}
-	}
-	return dropped, errors.Join(errs...)
+	return pruneEach(candidates, func(c loginCandidate) string { return c.name }, "login", func(c loginCandidate) (bool, error) {
+		return removeLogin(ctx, conn, c, &maxIdle)
+	})
 }
 
-// Pruners take the transaction lock without waiting. Release may wait for
-// an earlier cleanup attempt. A pinned owner can acquire its own lock.
-// A nil maxIdle means an explicit release.
 func removeLogin(ctx context.Context, conn *sql.Conn, c loginCandidate, maxIdle *time.Duration) (bool, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -150,8 +113,6 @@ func removeLogin(ctx context.Context, conn *sql.Conn, c loginCandidate, maxIdle 
 	return true, nil
 }
 
-// The identity portion of comment has already been verified under the lock.
-// A nonempty mark is written instead of dropping the object on this pass.
 func fixtureIdle(comment string, active bool, now time.Time, maxIdle time.Duration) (eligible bool, mark string, err error) {
 	base, stamp, marked := strings.Cut(comment, idleMark)
 	var since time.Time
@@ -176,20 +137,12 @@ func fixtureIdle(comment string, active bool, now time.Time, maxIdle time.Durati
 }
 
 func connectGrants(ctx context.Context, tx *sql.Tx, oid int64) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT d.datname FROM pg_catalog.pg_database d
+	return scanRows(ctx, tx, `SELECT DISTINCT d.datname FROM pg_catalog.pg_database d
 		CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) acl
-		WHERE acl.grantee=$1 AND acl.privilege_type='CONNECT' ORDER BY d.datname`, oid)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		names = append(names, name)
-	}
-	return names, rows.Err()
+		WHERE acl.grantee=$1 AND acl.privilege_type='CONNECT' ORDER BY d.datname`,
+		func(rows *sql.Rows) (string, bool, error) {
+			var name string
+			err := rows.Scan(&name)
+			return name, true, err
+		}, oid)
 }

@@ -1,6 +1,3 @@
-// Package sqlcheck verifies PostgreSQL descriptors, handwritten SQL and role
-// workloads. It checks schema alignment, snapshots database catalogs, compares
-// direct grants, trials revocations, classifies policies and tests RLS behavior.
 package sqlcheck
 
 import (
@@ -14,8 +11,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// ViewsToDefinitions converts ViewDefinitions into Definitions so they can be
-// passed to RenderSnapshot, VerifyStatements, VerifySchema, or CollectPrivilegeNeeds.
 func ViewsToDefinitions(views []tabula.ViewDefinition) []tabula.Definition {
 	out := make([]tabula.Definition, len(views))
 	for i, v := range views {
@@ -31,10 +26,6 @@ func ViewsToDefinitions(views []tabula.ViewDefinition) []tabula.Definition {
 	return out
 }
 
-// RenderSnapshot formats every statement across defs deterministically (sorted
-// by table name, then statement key), prefixed by headerLines (each written as
-// a "-- " comment line). A header records the owning query of each
-// composed-query statement so role bindings survive a snapshot round trip.
 func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 	sorted := slices.Clone(defs)
 	slices.SortFunc(sorted, func(a, b tabula.Definition) int { return strings.Compare(a.Name, b.Name) })
@@ -64,8 +55,6 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 	return b.String()
 }
 
-// RenderAllSnapshot renders both table Definitions and ViewDefinitions into one
-// deterministic SQL snapshot.
 func RenderAllSnapshot(tables []tabula.Definition, views []tabula.ViewDefinition, headerLines ...string) string {
 	combined := make([]tabula.Definition, 0, len(tables)+len(views))
 	combined = append(combined, tables...)
@@ -73,8 +62,6 @@ func RenderAllSnapshot(tables []tabula.Definition, views []tabula.ViewDefinition
 	return RenderSnapshot(combined, headerLines...)
 }
 
-// FirstDifference returns up to 40 diff lines showing the first mismatches
-// between want and got.
 func FirstDifference(want, got string) string {
 	w, g := strings.Split(want, "\n"), strings.Split(got, "\n")
 	var out []string
@@ -93,17 +80,11 @@ func FirstDifference(want, got string) string {
 	return strings.Join(out, "\n")
 }
 
-// ColumnInfo is one PostgreSQL column as read from information_schema.columns
-// or pg_catalog.pg_attribute (for materialized views).
 type ColumnInfo struct {
 	DataType string
 	Nullable bool
 }
 
-// DefaultTypeFamilies returns a fresh copy of the built-in Go-type to
-// PostgreSQL information_schema data_type family map. Callers may extend the
-// returned map with application-specific named types before calling
-// CheckSchemaColumns or VerifySchema.
 func DefaultTypeFamilies() map[string][]string {
 	return maps.Clone(map[string][]string{
 		"string":            {"character varying", "text", "character"},
@@ -136,8 +117,6 @@ func DefaultTypeFamilies() map[string][]string {
 	})
 }
 
-// CheckSchemaColumns compares one descriptor Definition against the installed
-// PostgreSQL columns for its table or view and returns human-readable mismatch lines.
 func CheckSchemaColumns(def tabula.Definition, installed map[string]ColumnInfo, families map[string][]string) []string {
 	if len(installed) == 0 {
 		return []string{def.Name + ": table not installed"}
@@ -160,9 +139,6 @@ func CheckSchemaColumns(def tabula.Definition, installed map[string]ColumnInfo, 
 	return failures
 }
 
-// VerifySchema inspects PostgreSQL columns on db for every Definition in defs
-// (supporting tables, partitioned tables, regular views, and materialized views)
-// and returns all column mismatches.
 func VerifySchema(ctx context.Context, db *sql.DB, defs []tabula.Definition, families map[string][]string) ([]string, error) {
 	var failures []string
 	for _, d := range defs {
@@ -180,10 +156,27 @@ func VerifySchema(ctx context.Context, db *sql.DB, defs []tabula.Definition, fam
 	return failures, nil
 }
 
-// VerifyViewSchema verifies column alignment for views (including PostgreSQL
-// regular views and materialized views) against db.
 func VerifyViewSchema(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, families map[string][]string) ([]string, error) {
-	return VerifySchema(ctx, db, ViewsToDefinitions(views), families)
+	physical := make([]tabula.Definition, 0, len(views))
+	for _, v := range views {
+		if isSQLDeclarationDef(v) {
+			continue
+		}
+		physical = append(physical, v)
+	}
+	return VerifySchema(ctx, db, physical, families)
+}
+
+func isSQLDeclarationDef(d tabula.Definition) bool {
+	if len(d.StatementShapes) == 0 {
+		return false
+	}
+	for _, shape := range d.StatementShapes {
+		if !shape.StructSQL {
+			return false
+		}
+	}
+	return true
 }
 
 func loadInstalledColumns(ctx context.Context, db *sql.DB, schema, relation string) (map[string]ColumnInfo, error) {
@@ -201,7 +194,6 @@ func loadInstalledColumns(ctx context.Context, db *sql.DB, schema, relation stri
 		return nil, err
 	}
 	if len(cols) == 0 {
-		// PostgreSQL omits materialized views from information_schema.columns.
 		cols, err = readRows(ctx, db, `
 		SELECT a.attname,
 		       CASE
@@ -226,8 +218,6 @@ func loadInstalledColumns(ctx context.Context, db *sql.DB, schema, relation stri
 	return installed, nil
 }
 
-// PrivilegeNeeds aggregates column, table-DELETE, sequence, and function EXECUTE
-// privileges required across a set of descriptor Definitions.
 type PrivilegeNeeds struct {
 	Columns     map[string]map[string]map[string]bool
 	TableDelete map[string]bool
@@ -235,11 +225,6 @@ type PrivilegeNeeds struct {
 	Functions   []string
 }
 
-// CollectPrivilegeNeeds merges descriptor and typed-shape grants and reports
-// definitions with unspecified grants. A plan source explicitly declares
-// zero baseline grants, including when all its reads belong to views.
-// Use RoleStatements.Readiness for a role's selected shapes, including
-// any-column, schema and RLS requirements.
 func CollectPrivilegeNeeds(defs []tabula.Definition) (PrivilegeNeeds, []string) {
 	n := PrivilegeNeeds{
 		Columns:     map[string]map[string]map[string]bool{},
@@ -295,8 +280,6 @@ func CollectPrivilegeNeeds(defs []tabula.Definition) (PrivilegeNeeds, []string) 
 	return n, empty
 }
 
-// CheckRolePrivileges compares a PostgreSQL role's actual grants on db against
-// needs, returning sorted missing and extra privilege descriptions.
 func CheckRolePrivileges(ctx context.Context, db *sql.DB, needs PrivilegeNeeds, role string) (missing, extra []string, err error) {
 	for table, privileges := range needs.Columns {
 		for privilege, columns := range privileges {

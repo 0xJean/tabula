@@ -67,11 +67,7 @@ func (site SQLSite) bindRowPlan(b SQLBinding, defs map[string][]tabula.Definitio
 	if site.Method == "List" {
 		foundData := false
 		for key := range selected {
-			isData := matchesRowMethod(key, plan, "Find")
-			if site.Receiver == planPkgPath+".BoundReadPlan" {
-				isData = matchesReadList(key, plan, "Page")
-			}
-			if !isData {
+			if !matchesReadList(key, plan, "Page") {
 				continue
 			}
 			foundData = true
@@ -99,12 +95,10 @@ func (site SQLSite) bindRowPlan(b SQLBinding, defs map[string][]tabula.Definitio
 	return out, nil
 }
 
-// A routine body can read tables even when its calling SQL has no FROM clause.
 func (s Statement) needsPolicyAccess() bool {
 	return s.Shape != nil && len(s.Shape.Access) == 0 && len(s.Access) == 0 && !s.NoAccess && !s.builtInAdvisoryLock()
 }
 
-// The dedicated transaction advisory operation has no table or routine body.
 func (s Statement) builtInAdvisoryLock() bool {
 	return s.Shape != nil && s.Shape.Effects == tabula.EffectRead|tabula.EffectAdvisoryLock &&
 		len(s.Shape.Routines) == 0 && len(s.Shape.Access) == 0
@@ -124,7 +118,6 @@ func (s *Statement) bindPolicyAccess(b SQLBinding) error {
 	return nil
 }
 
-// Drop the data order and page. An order can itself be named "where".
 func pairedRowCount(key, plan string) string {
 	scope, rest, _ := strings.Cut(strings.TrimPrefix(key, plan+"."), ".")
 	count := plan + "." + scope + "."
@@ -149,7 +142,6 @@ func pairedRowCount(key, plan string) string {
 }
 
 func matchesRowMethod(key, plan, method string) bool {
-	// Keys are plan.scope.form, optionally followed by registered alternatives.
 	rest, ok := strings.CutPrefix(key, plan+".")
 	if !ok {
 		return false
@@ -157,30 +149,17 @@ func matchesRowMethod(key, plan, method string) bool {
 	_, rest, _ = strings.Cut(rest, ".")
 	form, _, _ := strings.Cut(rest, ".")
 	switch strings.TrimPrefix(method, "Try") {
-	case "Count":
-		return form == "count"
 	case "Find":
 		return form == "data"
 	case "DefineRead", "DefineTableRead":
-		return form == "data" || boundedRowForm(form) || matchesReadList(key, plan, "List")
+		return form == "data" || boundedRowForm(form) || matchesReadList(key, plan, "DefineRead")
 	case "Exists", "DefineExists":
 		return form == "exists"
-	case "DefineRows", "DefineRowsWithForms", "DefineTableRows":
-		return form == "count" || form == "data" || form == "exists" || boundedRowForm(form)
-	case "List":
-		return form == "count" || form == "data"
-	case "UpdateMany", "DefineUpdateMany":
-		return form == "set"
-	case "DeleteMany", "DefineDeleteMany":
-		return form == "delete"
 	default:
 		return false
 	}
 }
 
-// Readiness collects minimum privileges and scope requirements from the
-// registered shapes bound to role. Pass the result and any application
-// requirements to CheckReadiness. Legacy SQL retains its application-owned needs.
 func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error) {
 	work, ok := r[role]
 	if !ok || len(work) == 0 {
@@ -194,25 +173,23 @@ func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error) {
 		if s == nil {
 			continue
 		}
-		for _, routine := range s.Routines {
+		c := s.Clone()
+		for _, routine := range c.Routines {
 			if !seenRoutine[routine] {
 				n.Routines = append(n.Routines, routine)
 				seenRoutine[routine] = true
 			}
 		}
-		for _, key := range s.Keys {
-			key.Columns = slices.Clone(key.Columns)
-			n.Keys = append(n.Keys, key)
-		}
-		n.Comparisons = append(n.Comparisons, s.Comparisons...)
-		n.UniqueMatches = append(n.UniqueMatches, cloneUniqueMatches(s.UniqueMatches)...)
-		n.Defaults = append(n.Defaults, cloneDefaults(s.Defaults)...)
-		n.Conflicts = append(n.Conflicts, cloneConflicts(s.Conflicts)...)
-		privileges = append(privileges, s.Privileges...)
-		n.SchemaUsage = append(n.SchemaUsage, s.SchemaUsage...)
-		n.ForceRLS = append(n.ForceRLS, s.ForceRLS...)
-		n.AnyColumnSelect = append(n.AnyColumnSelect, s.AnyColumnSelect...)
-		n.AnyColumnUpdate = append(n.AnyColumnUpdate, s.AnyColumnUpdate...)
+		n.Keys = append(n.Keys, c.Keys...)
+		n.Comparisons = append(n.Comparisons, c.Comparisons...)
+		n.UniqueMatches = append(n.UniqueMatches, c.UniqueMatches...)
+		n.Defaults = append(n.Defaults, c.Defaults...)
+		n.Conflicts = append(n.Conflicts, c.Conflicts...)
+		privileges = append(privileges, c.Privileges...)
+		n.SchemaUsage = append(n.SchemaUsage, c.SchemaUsage...)
+		n.ForceRLS = append(n.ForceRLS, c.ForceRLS...)
+		n.AnyColumnSelect = append(n.AnyColumnSelect, c.AnyColumnSelect...)
+		n.AnyColumnUpdate = append(n.AnyColumnUpdate, c.AnyColumnUpdate...)
 	}
 	n.Privileges, _ = CollectPrivilegeNeeds([]tabula.Definition{{Name: role, Privileges: privileges}})
 	slices.SortStableFunc(n.Routines, func(a, b tabula.RoutineRequirement) int { return strings.Compare(a.Signature, b.Signature) })
@@ -223,15 +200,11 @@ func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error) {
 	return n, nil
 }
 
-// A registered physical source has a key and an explicitly empty grant list.
-// Views with unspecified grants keep their existing inventory diagnostics.
 func planSourceDefinition(d tabula.Definition) bool {
 	return d.Privileges != nil && len(d.Privileges) == 0 &&
 		slices.ContainsFunc(d.Columns, func(c tabula.DefinedColumn) bool { return c.Role == "key" })
 }
 
-// Typed grants use quoted physical names. Retain the table spelling callers
-// already use to look up grants on the same descriptor.
 func grantTableNames(defs []tabula.Definition) map[string]string {
 	if !slices.ContainsFunc(defs, func(d tabula.Definition) bool { return len(d.StatementShapes) != 0 }) {
 		return nil

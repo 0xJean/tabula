@@ -29,7 +29,7 @@ func TestQueryWindowResultList(t *testing.T) {
 		plan := tplan.DefineRead(out, "ranked", query)
 		values := []int64{1, 2, 3, 4, 5, 6}
 		bindings := []tplan.Binding{tplan.BindValue(ids, values), tplan.BindValue(lower, int64(2))}
-		values[0] = 99 // Binding already captured the canonical input.
+		values[0] = 99
 		require.NoError(t, f.run(t.Context(), func(ctx context.Context, s session) error {
 			bound := plan.Bind(s)
 			rows, count, err := bound.List(ctx, tplan.RowChoice{Order: "position", Page: tplan.FirstPage, Limit: 2}, bindings...)
@@ -79,8 +79,6 @@ func TestQuerySetAndGroupedLists(t *testing.T) {
 				return nil
 			}))
 		}
-		// Grouping proves a result key even though the input relation has no
-		// uniqueness declaration (an array expansion can contain duplicates).
 		values := tplan.Input("values", q.ArrayOf(pg.Int8()))
 		value := tplan.UnnestColumn("value", values.Expr(), pg.Int8())
 		u := tplan.Unnest("u", value)

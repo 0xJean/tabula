@@ -55,14 +55,18 @@ func TestInventoryCLIWithComposedQuerySnapshot(t *testing.T) {
 		var role string
 		var binding sqlcheck.SQLBinding
 		switch site.QueryKey {
-		case "list":
-			require.Contains(t, []string{"notes_view", "labels_view"}, site.Definition)
-			role = site.Definition + "_reader"
-		case "list.recent":
+		case "notes.list":
+			require.Equal(t, "notes.list", site.Definition)
+			role = "notes_reader"
+		case "labels.list":
+			require.Equal(t, "labels.list", site.Definition)
+			role = "labels_reader"
+		case "notes.list.recent":
+			require.Equal(t, "notes.list.recent", site.Definition)
 			role = "recent_reader"
-		case "countby:category":
+		case "exists":
 			require.Empty(t, site.Definition, "rows are supplied by the caller")
-			role = "counts_reader"
+			role = "exists_reader"
 			binding.Definition = "records"
 		default:
 			t.Fatalf("unexpected site %+v", site)
@@ -93,30 +97,34 @@ func TestInventoryCLIWithComposedQuerySnapshot(t *testing.T) {
 	tables, views := reg.Defined(), reg.DefinedViews()
 	work := bind(render(tables, views), 0)
 	require.Len(t, work, 4)
-	for _, group := range []struct{ role, view, query, relation string }{
-		{"notes_view_reader", "notes_view", "list", "notes"},
-		{"labels_view_reader", "labels_view", "list", "labels"},
-		{"recent_reader", "notes_view", "list.recent", "recent_notes"},
+	for _, group := range []struct{ role, def, relation string }{
+		{"notes_reader", "notes.list", "notes"},
+		{"labels_reader", "labels.list", "labels"},
+		{"recent_reader", "notes.list.recent", "recent_notes"},
 	} {
 		stmts := work[group.role]
 		require.Len(t, stmts, 3)
 		for i, suffix := range []string{"count", "find", "page"} {
-			require.Equal(t, ids[group.role]+"/"+group.view+"/"+group.query+"."+suffix, stmts[i].Name)
+			require.Equal(t, ids[group.role]+"/"+group.def+"/"+suffix, stmts[i].Name)
 			require.Contains(t, stmts[i].SQL, "FROM "+group.relation)
 		}
 	}
-	require.Len(t, work["counts_reader"], 1)
-	require.Equal(t, ids["counts_reader"]+"/records/count_by_category", work["counts_reader"][0].Name)
+	require.Len(t, work["exists_reader"], 1)
+	require.Equal(t, ids["exists_reader"]+"/records/exists", work["exists_reader"][0].Name)
 
 	require.Nil(t, bind(render(tables, views[:1]), 1))
-	require.Contains(t, diag.String(), ids["labels_view_reader"])
-	require.Contains(t, diag.String(), "labels_view")
+	require.Contains(t, diag.String(), ids["labels_reader"])
+	require.Contains(t, diag.String(), "labels.list")
 	require.Nil(t, bind(render(nil, views), 1))
-	require.Contains(t, diag.String(), ids["counts_reader"])
+	require.Contains(t, diag.String(), ids["exists_reader"])
 	require.Contains(t, diag.String(), "records")
 
-	// The v0.3.0 renderer wrote the same fixture statements without query ownership.
-	require.Nil(t, bind(filepath.Join("testdata", "inventory-v0.3.0.sql"), 1))
+	noOwner := make([]tabula.ViewDefinition, len(views))
+	for i, v := range views {
+		v.StatementQueries = nil
+		noOwner[i] = v
+	}
+	require.Nil(t, bind(render(tables, noOwner), 1))
 	require.Contains(t, diag.String(), "no registered variants for")
 	require.Contains(t, diag.String(), "regenerate the snapshot or supply named Variants")
 }
@@ -156,7 +164,6 @@ func TestCheckLoginRoleCLI_Integration(t *testing.T) {
 	require.Equal(t, 0, code, diag.String())
 	require.Contains(t, out.String(), "passed hygiene checks")
 
-	// Failing case returns exit code 1.
 	out.Reset()
 	diag.Reset()
 	code = run(ctx, []string{"check-login-role", "--dsn", dsn, "--role", login, "--member-of", "other_role", "--schemas", schema}, &out, &diag)

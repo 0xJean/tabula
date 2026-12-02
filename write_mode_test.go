@@ -44,7 +44,11 @@ func TestWriteModeDefinitions(t *testing.T) {
 	table := Define(reg, TableSpec[modeItem, int64]{Name: name, WriteMode: WriteUpdateOnly, UpdateColumns: columns})
 	columns[1] = "label"
 	d := table.Definition()
-	require.Equal(t, []string{"count", "get", "list", "lock", "unscoped_get", "unscoped_lock", "update"}, slices.Sorted(maps.Keys(d.Statements)))
+	require.Equal(t, []string{
+		"count", "count_estimate", "exists", "get", "get_many", "list", "lock", "lock_many",
+		"unscoped_count", "unscoped_exists", "unscoped_get", "unscoped_get_many", "unscoped_list",
+		"unscoped_lock", "unscoped_lock_many", "update", "update_returning",
+	}, slices.Sorted(maps.Keys(d.Statements)))
 	require.Equal(t, "UPDATE public.items SET rank = $3, revision = $4 WHERE id = $1 AND scope_id = $2 AND removed = FALSE AND revision = $4 - 1", d.Statements["update"])
 	require.Equal(t, []DefinedPrivilege{
 		{Table: name, Privilege: "SELECT", Columns: []string{"id", "scope_id", "label", "rank", "source", "revision", "removed"}},
@@ -58,9 +62,6 @@ func TestWriteModeDefinitions(t *testing.T) {
 	require.NoError(t, rows.Save(t.Context(), row))
 	require.Equal(t, d.Statements["update"], sess.lastQuery)
 	require.Len(t, sess.lastArgs, 4)
-	require.NoError(t, rows.Set(t.Context(), row, "rank"))
-	require.Contains(t, sess.lastQuery, "SET rank = $3 WHERE")
-	require.NoError(t, rows.SetExpr(t.Context(), 7, Add("rank", 1)))
 	require.ErrorIs(t, rows.SoftDelete(t.Context(), modeItem{Removed: true}), ErrOperationDenied)
 
 	table = Define(reg, TableSpec[modeItem, int64]{Name: name, WriteMode: WriteInsertOnly})
@@ -97,8 +98,7 @@ func TestInvalidWriteModes(t *testing.T) {
 		{WriteMode: WriteUpdateOnly, AllowDelete: true}, {WriteMode: WriteInsertOnly, ReadOnly: true},
 		{UpdateColumns: []string{"rank"}}, {WriteMode: WriteInsertOnly, UpdateColumns: []string{"rank"}},
 		{WriteMode: WriteUpdateOnly, UpdateColumns: []string{}}, {WriteMode: WriteUpdateOnly, UpdateColumns: []string{"rank"}},
-		{WriteMode: WriteInsertOnly, Order: "id"}, {WriteMode: WriteInsertOnly, GroupBy: []string{"rank"}},
-		{WriteMode: WriteInsertOnly, Aggregates: ScalarAggregates{Max: []string{"rank"}}},
+		{WriteMode: WriteInsertOnly, Order: "id"},
 	} {
 		spec.Name = "public.items"
 		_, err := TryDefine(reg, spec)
@@ -151,22 +151,8 @@ func TestUpdateOnlyDenialsBeforeIO(t *testing.T) {
 		_, err = table.TryDefineUpsert("up", spec)
 		deny(err)
 	}
-	for _, col := range []string{"id", "scope_id", "source", "label", "removed"} {
-		deny(r.Set(ctx, row, col))
-		_, err := r.SetWhere(ctx, row, []string{col}, "")
-		deny(err)
-		deny(r.SetExpr(ctx, 1, Add(col, 1)))
-	}
 	deny(r.SoftDelete(ctx, row))
 	deny(r.Delete(ctx, 1))
-	_, err = r.DeleteWhere(ctx, "")
-	deny(err)
-	deny(r.Exec(ctx, 0, "SELECT 1"))
-	deny(r.Scan(ctx, "SELECT 1", nil))
-	_, err = r.Select(ctx, "SELECT 1")
-	deny(err)
-	_, err = collect(r.SelectIter(ctx, "SELECT 1"))
-	deny(err)
 }
 
 func TestInsertOnlyDenialsBeforeIO(t *testing.T) {
@@ -180,60 +166,30 @@ func TestInsertOnlyDenialsBeforeIO(t *testing.T) {
 		require.Empty(t, s.lastQuery)
 	}
 	row := modeItem{Scope: "other"}
-	filter := func(*Filter) { t.Fatal("denied read evaluated filter") }
 	_, err := r.Get(ctx, 1)
 	deny(err)
 	_, err = r.Lock(ctx, 1)
-	deny(err)
-	_, err = r.GetBy(ctx, "true")
-	deny(err)
-	_, err = r.LockBy(ctx, "true")
 	deny(err)
 	_, err = r.GetMany(ctx, nil)
 	deny(err)
 	_, err = r.LockMany(ctx, nil)
 	deny(err)
-	_, err = r.Exists(ctx, filter)
+	_, err = r.Exists(ctx)
 	deny(err)
-	_, err = r.ExistsBy(ctx, "")
+	_, err = r.Count(ctx)
 	deny(err)
-	_, _, err = r.List(ctx, filter, Listing{Count: CountEstimate})
+	_, err = r.CountEstimate(ctx)
 	deny(err)
-	_, err = r.Find(ctx, filter, Listing{Lock: LockUpdate})
+	_, err = r.All(ctx)
 	deny(err)
-	_, err = collect(r.Iter(ctx, filter, Listing{}))
-	deny(err)
-	_, err = r.ListKeyset(ctx, filter, KeysetListing{})
-	deny(err)
-	_, err = CountBy[int](ctx, r, "rank", filter)
-	deny(err)
-	_, _, err = Max[int](ctx, r, "rank", filter)
-	deny(err)
-	_, _, err = Min[int](ctx, r, "rank", filter)
-	deny(err)
-	_, _, err = Sum[int](ctx, r, "rank", filter)
-	deny(err)
-	_, _, err = Avg[float64](ctx, r, "rank", filter)
-	deny(err)
+	for _, iterErr := range r.Iter(ctx) {
+		deny(iterErr)
+	}
 	deny(r.InsertReturning(ctx, nil))
 	deny(r.Save(ctx, row))
 	deny(r.SaveReturning(ctx, nil, "missing"))
-	_, err = r.UpdateWhere(ctx, row, "")
-	deny(err)
-	_, err = r.SetWhere(ctx, row, nil, "")
-	deny(err)
-	deny(r.Set(ctx, row))
-	deny(r.SetExpr(ctx, 1))
 	deny(r.SoftDelete(ctx, row))
 	deny(r.Delete(ctx, 1))
-	_, err = r.DeleteWhere(ctx, "")
-	deny(err)
-	deny(r.Exec(ctx, 1, "UPDATE public.entries SET rank = 0"))
-	deny(r.Scan(ctx, "SELECT 1", nil))
-	_, err = r.Select(ctx, "SELECT 1")
-	deny(err)
-	_, err = collect(r.SelectIter(ctx, "SELECT 1"))
-	deny(err)
 	for _, spec := range []UpsertSpec{{Conflict: []string{"id"}}, {Update: []string{"rank"}}, {Returning: []string{"id"}}, {Where: "true"}} {
 		_, err := table.TryDefineUpsert("up", spec)
 		deny(err)

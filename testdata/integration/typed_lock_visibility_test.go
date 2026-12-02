@@ -30,8 +30,8 @@ func addStatusLock[V any](t *testing.T, db *sql.DB, f *effectFixture, name, sqlT
 		visibility.AliveValue = live
 	}
 	desc := q.Define(f.reg, q.TableSpec[record, int64]{Name: table, RelationScope: q.Global(), SoftDelete: visibility})
-	rel := plan.FromTable(desc, "r", q.Global())
-	source := plan.RowsFrom(desc, rel, plan.FieldOf(rel, "status", kind).Column())
-	f.statusLocks[name] = plan.DefineRows(f.view, name, source, plan.RowsSpec{Lock: plan.ForRows(plan.ForShare, rel, plan.Wait)},
-		plan.Project(plan.Output(f.view, "id", plan.Int8()), plan.FieldOf(rel, "id", plan.Int8()).Expr()))
+	source := plan.MapTable(desc, plan.ColumnType("status", kind)).As("r")
+	rel := source.Rel()
+	f.statusLocks[name] = plan.DefineRead(f.view, name, plan.Select(plan.Project(plan.Output(f.view, "id", plan.Int8()), plan.FieldOf(rel, "id", plan.Int8()).Expr())).
+		From(source).Lock(plan.ForRows(plan.ForShare, rel, plan.Wait)))
 }

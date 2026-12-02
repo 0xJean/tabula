@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Compare names on the disposable cluster so the check also works when other
-// tests have already populated the cache.
 func testClonesAndLogins(t *testing.T, admin *sql.DB) []string {
 	t.Helper()
 	var names pq.StringArray
@@ -52,7 +50,6 @@ func TestPrepareColdStartAndReuse(t *testing.T) {
 	})
 	cleanupDatabase(t, admin, template)
 
-	// Catch even a transient per-test copy that gets dropped before Prepare returns.
 	setup := f
 	setup.Backend = inspectCopy{f.Backend, template, func(context.Context, *sql.Conn) error {
 		return errors.New("unexpected physical copy from the published template")
@@ -69,7 +66,6 @@ func TestPrepareColdStartAndReuse(t *testing.T) {
 	const old = prefix + "2000-01-01T00:00:00Z"
 	_, err = admin.ExecContext(ctx, "COMMENT ON DATABASE "+pq.QuoteIdentifier(template)+" IS "+pq.QuoteLiteral(old))
 	require.NoError(t, err)
-	// A second install would also fail on the migration's CREATE ROLE.
 	require.NoError(t, setup.Prepare(ctx, plan))
 	var oid int64
 	require.NoError(t, admin.QueryRowContext(ctx, "SELECT oid FROM pg_catalog.pg_database WHERE datname=$1", template).Scan(&oid))
@@ -115,12 +111,10 @@ func TestPrepareConcurrentPublicationAndPrune(t *testing.T) {
 	backend := f.Backend.(*installer)
 	abandoned, err := backend.open(stage)
 	require.NoError(t, err)
-	// Reusing this interrupted build would conflict with the installation.
 	_, err = abandoned.ExecContext(ctx, "CREATE TABLE notes (partial text)")
 	require.NoError(t, abandoned.Close())
 	require.NoError(t, err)
 
-	// Hold the stage lock until both Prepare calls are waiting to publish.
 	gate, err := admin.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	var wg sync.WaitGroup
@@ -156,7 +150,6 @@ func TestPrepareConcurrentPublicationAndPrune(t *testing.T) {
 	require.True(t, cloneExists(t, admin, template))
 	require.False(t, cloneExists(t, admin, stage))
 
-	// Once both callers have returned, Prune can acquire the template lock.
 	_, err = admin.ExecContext(ctx, "COMMENT ON DATABASE "+pq.QuoteIdentifier(template)+" IS 'tabula fixture template; last used 2000-01-01T00:00:00Z'")
 	require.NoError(t, err)
 	dropped, err = f.Prune(ctx, time.Hour)

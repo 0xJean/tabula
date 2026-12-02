@@ -3,6 +3,20 @@
 All notable changes are listed here. The project follows semantic versioning; before
 v1.0 a minor version may contain breaking changes.
 
+## v0.7.0 — 2026-12-02
+
+- **Breaking (pre-v1.0 API & engine unification, zero feature loss)**:
+  - **Shared driver core (`tabula/txcore`) and bounded SQL guard cache (`internal/sqlcache`)**: Unify `stdsql` and `pgxdriver` runner, session locking, scope policy compilation, operation savepoints, and read-only `Direct` enforcement onto the stdlib-only `txcore` package, cutting guard hot-path latency by ~100x while preserving every transaction, savepoint, timeout, and read-only invariant.
+  - **Root `tabula` convergence onto `Table` CRUD + `DefineSQL*`**: Retire legacy `v0.3` string-fragment helpers (`Filter`, `OrderSpec`, `MustOrderSpec`, `Listing`, `KeysetListing`, `Rows.Find`/`List`/`ListKeyset`/`Select`/`Exec`/`Exists`, `Max`/`Min`/`Sum`/`Avg`/`CountBy`, `View.DefineQuery`/`QuerySpec`/`Statement`, and `UpsertSpec.Where`). All filtered/sorted/paginated lists, aggregates, and hand-written SQL use `DefineSQL`, `DefineSQLExec`, `DefineSQLReturning`, and `DefineSQLList` (with native `sqlcheck.CollectSQL` AST inventory and `SQLAuthority` enforcement). [Migration guide](docs/MIGRATION.md#from-v06-to-v07)
+  - **Unified `tabula/plan` IR & scalar catalog**: Consolidate `tabula/plan` from 88 production files into 18 cohesive files without removing any PostgreSQL feature:
+    - Merge `RowsPlan` into `ReadPlan` via `ReadSelect.WithList(ReadListSpec)` (including per-list `ReadListSpec.Forms`, `ExactCount`, and `WithExists`), retiring `RowsFrom`, `RowsSpec`, `RowsPlan`, `BoundRowsPlan`, `DefineRows*`, `DefineTableRows*`, and `GroupExpr` (pass `Expr` directly to `ReadSelect.GroupBy`).
+    - Merge `MutationPlan` and `MutationReturningPlan` into `WritePlan` and `ReturningPlan` via `UpdateStatement.Sets`/`Optional`/`AllowUnscoped`/`Budget` and `DeleteStatement.Optional`/`AllowUnscoped`/`Budget` (`ExecFor`, `AllFor`, `IterFor` with `WriteChoice`), retiring `MutationSpec`, `DefineUpdateMany`, `DefineDeleteMany`, `DefineUpdateReturning`, and `DefineDeleteReturning`.
+    - Replace the 13 `IndexPredicate` constructors with `Lit(kind, value)` plus standard `Pred` expressions in `ConflictTarget.WhereIndex`.
+    - Replace repetitive scalar wrappers with a table-driven `scalar_catalog.go`.
+  - **Security & invariant hardening**: Fix 9 edge-case invariants across `session_guard.go`, nullable `sql.Null*` keyset checks, case-insensitive `ScopePolicy.ManagedVars`, `SQLAction` parenthesized CTEs, `hasRowLock` scalar `FOR`, `sqlcheck` `inferAccess` casts/clauses, and `citext`/`timetz` keyset determinism. Documented in [docs/INVARIANTS.md](docs/INVARIANTS.md).
+  - **Verification & tooling consolidation**: Unify `sqlcheck` OID/result verification helpers, read-only transaction setup, login-role queries, `cmd/tabula` DB check runners, and `postgresfixture` row scanning/pruning helpers.
+  - **Zero-comments lint gate**: Remove all comments across Go source files (retaining only `//go:build` and `//go:embed` compiler directives), shell scripts, and Python scripts; enforce via the stdlib-only `scripts/nocomments` AST/shell checker, `TestRepoHasNoComments`, `scripts/check.sh --static`, and `gocheckcompilerdirectives` / `nolintlint` in `.golangci.yml`.
+
 ## v0.6.1 — 2026-11-28
 
 - Allow `DefineSQL`, `DefineSQLReturning` and `DefineSQLList` result `Row` structs (directly, via multi-level or unexported anonymous struct embedding, or under prefixed nested structs) to share table descriptors' `db` lifecycle options (`key`, `scope`, `deleted`, `version`, `once`, `serial`) as read-scan no-ops. Validation matches `Table` (`parseColumnTag`: duplicate roles, incompatible option combinations, unknown options, non-integer `version`, and non-key or non-integer `serial` remain rejected), while `Args` parameter structs continue to allow only `json`, `zero`, `array` and `secret`. Verified with custom `ScopeWrap` + `TypeFamilies` scope structs across `stdsql`, `pgxdriver` and `sqlcheck.VerifyStatementsUsing`.

@@ -100,7 +100,7 @@ func TestReadListJoinedProofAndCursor(t *testing.T) {
 	require.Equal(t, "id", out.Definition().StatementShapes["joined.scoped.list.data.sort.keys.after"].Keys[0].Columns[0])
 	spec.Orders[0].Terms = []RowTerm{Asc(aid)}
 	_, err = TryDefineRead(out, "incomplete", base.WithList(spec))
-	require.ErrorContains(t, err, "complete key")
+	require.ErrorContains(t, err, "complete result key")
 	require.Equal(t, def.Statements, out.Definition().Statements)
 }
 
@@ -123,7 +123,7 @@ func TestReadListPairValidationAndIndependentBindings(t *testing.T) {
 	require.Equal(t, 2, calls)
 	require.Equal(t, []int64{1, 2}, vals[0].value)
 	require.Len(t, session.calls, 2)
-	require.Len(t, session.calls[0].Args, 2) // scope and ids
+	require.Len(t, session.calls[0].Args, 2)
 	require.Len(t, session.calls[1].Args, 3)
 	for _, bad := range [][]Binding{nil, vals[:1], {vals[0], vals[1], vals[0]}, {BindValue(Input("ids", ArrayOf(Int8())), []int64{1}), vals[1]}, {vals[0], {input: extra.input, err: errors.New("encode")}}} {
 		before := len(session.calls)
@@ -139,5 +139,5 @@ func TestReadListPairValidationAndIndependentBindings(t *testing.T) {
 	require.Nil(t, rows)
 	require.Zero(t, total)
 	_, err = bound.Count(t.Context(), nil, vals...)
-	require.Error(t, err) // projection-only binding is extra for a standalone count
+	require.Error(t, err)
 }

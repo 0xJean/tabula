@@ -11,8 +11,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// Internal aliases to planrt so moved plan files stay concise while public
-// signatures expose tabula.* types directly.
 type (
 	catalogType             = planrt.CatalogType
 	physicalName            = planrt.PhysicalName
@@ -27,30 +25,22 @@ type (
 	column[T any]           = planrt.Column[T]
 )
 
-// Bool declares PostgreSQL boolean.
 func Bool() tabula.PGType[bool] { return tabula.CatalogType[bool]("pg_catalog", "bool", nil) }
 
-// Int4 declares PostgreSQL integer.
 func Int4() tabula.PGType[int32] { return tabula.CatalogType[int32]("pg_catalog", "int4", nil) }
 
-// Int8 declares PostgreSQL bigint.
 func Int8() tabula.PGType[int64] { return tabula.CatalogType[int64]("pg_catalog", "int8", nil) }
 
-// Text declares PostgreSQL text.
 func Text() tabula.PGType[string] { return tabula.CatalogType[string]("pg_catalog", "text", nil) }
 
-// Varchar declares PostgreSQL character varying with a column length in characters.
 func Varchar(n int) tabula.PGType[string] { return tabula.Varchar(n) }
 
-// Timestamptz declares PostgreSQL timestamp with time zone.
 func Timestamptz() tabula.PGType[time.Time] {
 	return tabula.CatalogType[time.Time]("pg_catalog", "timestamptz", nil)
 }
 
-// ArrayOf declares a PostgreSQL array of element.
 func ArrayOf[V any](element tabula.PGType[V]) tabula.PGType[[]V] { return tabula.ArrayOf(element) }
 
-// ArrayOfNullable declares a one-dimensional array with nullable elements.
 func ArrayOfNullable[V any](element tabula.PGType[V]) tabula.PGType[[]*V] {
 	return tabula.ArrayOfNullable(element)
 }
@@ -138,50 +128,13 @@ func appendKeyRequirements(dst []tabula.KeyRequirement, values ...tabula.KeyRequ
 	return dst
 }
 
-func cloneShape(s tabula.StatementShape) tabula.StatementShape {
-	s.Inputs = slices.Clone(s.Inputs)
-	for i := range s.Inputs {
-		s.Inputs[i].AllowedTypes = slices.Clone(s.Inputs[i].AllowedTypes)
-	}
-	s.Result = slices.Clone(s.Result)
-	for i := range s.Result {
-		s.Result[i].AllowedTypes = slices.Clone(s.Result[i].AllowedTypes)
-	}
-	s.Privileges = slices.Clone(s.Privileges)
-	for i := range s.Privileges {
-		s.Privileges[i].Columns = slices.Clone(s.Privileges[i].Columns)
-	}
-	s.Access = slices.Clone(s.Access)
-	s.PhysicalColumns = slices.Clone(s.PhysicalColumns)
-	for i, col := range s.PhysicalColumns {
-		if col.TypeMod != nil {
-			mod := *col.TypeMod
-			s.PhysicalColumns[i].TypeMod = &mod
+func appendComparisonRequirements(dst []tabula.ComparisonRequirement, values ...tabula.ComparisonRequirement) []tabula.ComparisonRequirement {
+	for _, v := range values {
+		if !slices.Contains(dst, v) {
+			dst = append(dst, v)
 		}
 	}
-	s.ForceRLS = slices.Clone(s.ForceRLS)
-	s.SchemaUsage = slices.Clone(s.SchemaUsage)
-	s.AnyColumnSelect = slices.Clone(s.AnyColumnSelect)
-	s.AnyColumnUpdate = slices.Clone(s.AnyColumnUpdate)
-	s.Routines = slices.Clone(s.Routines)
-	s.Keys = appendKeyRequirements(nil, s.Keys...)
-	s.Comparisons = slices.Clone(s.Comparisons)
-	s.UniqueMatches = slices.Clone(s.UniqueMatches)
-	for i := range s.UniqueMatches {
-		s.UniqueMatches[i].Columns = slices.Clone(s.UniqueMatches[i].Columns)
-	}
-	s.Defaults = slices.Clone(s.Defaults)
-	for i := range s.Defaults {
-		s.Defaults[i].Columns = slices.Clone(s.Defaults[i].Columns)
-		s.Defaults[i].InsertColumns = slices.Clone(s.Defaults[i].InsertColumns)
-	}
-	s.Conflicts = slices.Clone(s.Conflicts)
-	for i := range s.Conflicts {
-		s.Conflicts[i].Columns = slices.Clone(s.Conflicts[i].Columns)
-	}
-	s.ReturningRelations = slices.Clone(s.ReturningRelations)
-	s.ResultLineage = slices.Clone(s.ResultLineage)
-	return s
+	return dst
 }
 
 func combineStatementEffects(e, other statementEffects) (statementEffects, error) {

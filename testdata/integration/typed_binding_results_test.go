@@ -20,8 +20,6 @@ import (
 type clockText string
 type offsetClockText string
 
-// A descriptor may register a scanner for the driver's time-of-day result.
-// lib/pq represents 24:00 as midnight on January 2; pgx provides clock text.
 type clockScanner struct {
 	text   *string
 	offset bool
@@ -90,21 +88,21 @@ span interval, host inet, prefix inet, doc jsonb, short varchar(2) NOT NULL)`)
 				plan.ColumnType("host", pg.Inet()), plan.ColumnType("prefix", pg.InetPrefix()),
 				plan.ColumnType("doc", pg.JSONB[map[string]int]()), plan.ColumnType("short", pg.Varchar(2)))
 			src := layout.As("i")
-			p := plan.DefineTableRows(src, "values", plan.RowsSpec{}, plan.SelectAll())
+			p := plan.DefineTableRead(src, "values", plan.SelectAll(), plan.Select())
 			short := plan.MappedColumn[string](layout, "short")
 			id := plan.MappedColumn[int64](layout, "id")
 			boundID, shortText := id.Input("id"), short.Input("value")
 			lookup := plan.DefineExists(src, "lookup", plan.RowFilter{Where: plan.Eq(short.On(src.Rel()).Expr(), shortText.Expr())})
-			edit := plan.DefineUpdateMany(src, "set_label", plan.MutationSpec{
-				RowFilter: plan.RowFilter{Where: plan.Eq(id.On(src.Rel()).Expr(), boundID.Expr())},
-			}, plan.RowSet{Name: "label", Assignments: []plan.RowAssignment{plan.Assign(short.On(src.Rel()), shortText.Expr())}})
+			edit := plan.DefineWrite(src, "set_label", plan.UpdateOf(src).Where(plan.Eq(id.On(src.Rel()).Expr(), boundID.Expr())).Sets(
+				plan.RowSet{Name: "label", Assignments: []plan.RowAssignment{plan.Assign(short.On(src.Rel()), shortText.Expr())}},
+			))
 			run := authorizedEffectRunner(t, driver, db, pool, "", reg.SQLAuthority(), q.StatementPolicy{}, nil, false)
 			over := plan.BindValue(shortText, "abcd")
 			for _, style := range []string{"postgres", "iso_8601"} {
 				require.NoError(t, run(t.Context(), func(ctx context.Context, s session) error {
 					_, err := s.Exec(ctx, "SET LOCAL IntervalStyle = "+style)
 					require.NoError(t, err)
-					v, err := p.Bind(s).One(ctx, plan.RowChoice{})
+					v, err := p.Bind(s).One(ctx)
 					require.NoError(t, err)
 					require.Equal(t, uuid, v.UUID)
 					require.Equal(t, decimal, v.Amount)
@@ -124,12 +122,12 @@ AND $3::interval = '1 mon 2 days 03:04:05.123456'::interval`, []any{string(v.Clo
 				}))
 			}
 			err := run(t.Context(), func(ctx context.Context, s session) error {
-				_, err := edit.Bind(s).UpdateMany(ctx, "label", nil, plan.BindValue(boundID, 1), over)
+				_, err := edit.Bind(s).ExecFor(ctx, plan.WriteChoice{Set: "label"}, plan.BindValue(boundID, 1), over)
 				return err
 			})
 			require.Equal(t, "22001", q.SQLState(err))
 			require.NoError(t, run(t.Context(), func(ctx context.Context, s session) error {
-				row, err := p.Bind(s).One(ctx, plan.RowChoice{})
+				row, err := p.Bind(s).One(ctx)
 				require.NoError(t, err)
 				require.Equal(t, "ab", row.Short)
 				return nil

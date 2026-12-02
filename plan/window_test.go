@@ -20,7 +20,7 @@ func TestWindowNativeFamilies(t *testing.T) {
 		Over(ArrayAgg(i), spec), Over(StringAgg(Cast(Text(), i), Cast(Text(), b)), spec),
 	} {
 		v := value.scalarOperand()
-		c, err := newTypedCompiler(false)
+		c, err := newTestCompiler(false)
 		require.NoError(t, err)
 		query, err := v.part.render(c)
 		require.NoError(t, err)
@@ -45,7 +45,7 @@ func TestWindowFrameGrammar(t *testing.T) {
 	for _, mode := range []FrameMode{FrameRows, FrameRange, FrameGroups} {
 		for _, exclusion := range []FrameExclusion{ExcludeNoOthers, ExcludeCurrentRow, ExcludeGroup, ExcludeTies} {
 			frame := WindowFrame{Mode: mode, Start: Preceding(offset), End: Following(offset), Exclude: exclusion}
-			c, err := newTypedCompiler(false)
+			c, err := newTestCompiler(false)
 			require.NoError(t, err)
 			query, err := Over(CountAll(), WindowSpec{Order: []RowTerm{AscExpr(offset)}, Frame: frame}).part.render(c)
 			require.NoError(t, err)
@@ -67,13 +67,11 @@ func TestWindowFrameGrammar(t *testing.T) {
 		{Mode: FrameRows, Start: CurrentRow(), End: CurrentRow(), Exclude: 255},
 		{Start: CurrentRow()}, {Exclude: ExcludeGroup},
 	} {
-		c, err := newTypedCompiler(false)
+		c, err := newTestCompiler(false)
 		require.NoError(t, err)
 		_, err = Over(CountAll(), WindowSpec{Frame: frame}).part.render(c)
 		require.Error(t, err, "%+v", frame)
 	}
-	// Reversed distances in the same category can validly describe an empty
-	// frame; no comparison of runtime bind values belongs to SQL generation.
 	require.NoError(t, (WindowFrame{Mode: FrameRows, Start: Preceding(offset), End: Preceding(offset)}).validate(nil))
 	for _, pair := range []struct{ order, offset catalogType }{
 		{typeID(Int4()), typeID(Int8())}, {typeID(tabula.CatalogType[int16]("pg_catalog", "int2", nil)), typeID(Int4())}, {typeID(Timestamptz()), typeID(tabula.CatalogType[string]("pg_catalog", "interval", nil))},
@@ -121,7 +119,7 @@ func TestWindowPhaseAndGrouping(t *testing.T) {
 	agg := Over(SumOf(CountAll(), tabula.CatalogType[string]("pg_catalog", "numeric", nil)), WindowSpec{Order: []RowTerm{Asc(id)}})
 	require.True(t, hasAggregate(agg.part))
 	require.NoError(t, checkResultExpr(agg.part, func(expressionPart) error { return nil }))
-	c, err := newTypedCompiler(false, src.rel)
+	c, err := newTestCompiler(false, src.rel)
 	require.NoError(t, err)
 	_, err = agg.part.render(c)
 	require.NoError(t, err)
@@ -140,7 +138,7 @@ func TestWindowNamedSpecificationAndCopy(t *testing.T) {
 	spec.Partition[0] = TypedNull(Int8())
 	spec.Order[0] = DescExpr(i)
 	query := Select(Projection{part: a.part}, Projection{part: b.part})
-	c, err := newTypedCompiler(false)
+	c, err := newTestCompiler(false)
 	require.NoError(t, err)
 	sql, err := query.windowClause(c)
 	require.NoError(t, err)

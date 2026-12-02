@@ -10,7 +10,6 @@ import (
 )
 
 func TestCollectSQL_V031ComposedQueriesAggregatesAndSecurityCallSites(t *testing.T) {
-	// Point temp module at this checkout of tabula via GOWORK or replace in test dir.
 	repoRoot, err := filepath.Abs("..")
 	require.NoError(t, err)
 
@@ -25,7 +24,7 @@ func TestCollectSQL_V031ComposedQueriesAggregatesAndSecurityCallSites(t *testing
 	write("descriptors.go", `package audit
 import tb "github.com/0xJean/tabula"
 var registry = tb.NewRegistry(tb.RegistryConfig[string]{})
-var shared = tb.DefineView(registry, tb.ViewSpec[item]{Name: "shared_view"})
+var shared = tb.Define(registry, tb.TableSpec[item, int64]{Name: "shared_items"})
 var mutable = shared
 var Exported = shared
 `)
@@ -46,7 +45,7 @@ type item struct {
 	Kind   string `+"`db:\"kind\"`"+`
 }
 
-func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
+func setup(ctx context.Context, db *sql.DB, dynKey string) {
 	key := tb.NewSessionKey()
 	escapedKeyFn := tb.NewSessionKey
 	_ = escapedKeyFn
@@ -56,21 +55,29 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 	signFn := key.Sign
 	_ = signFn
 
-	tbl := tb.Define(reg, tb.TableSpec[item, int64]{Name: "items", GroupBy: []string{"kind"}})
-	view := tb.DefineView(reg, tb.ViewSpec[item]{Name: "items_view"})
-	mutable = view
-	_, _ = shared.TryDefineQuery("private", tb.QuerySpec{})
-	_, _ = mutable.TryDefineQuery("mutable", tb.QuerySpec{})
-	_, _ = Exported.TryDefineQuery("exported", tb.QuerySpec{})
-	_ = view.DefineQuery("items.search", tb.QuerySpec{
+	tbl := tb.Define(reg, tb.TableSpec[item, int64]{Name: "items"})
+	mutable = tbl
+	_, _ = tb.TryDefineSQL[item, tb.NoArgs](reg, tb.SQLSpec{
+		Name:  "items.max_rank",
+		SQL:   "SELECT id, tenant_id, rank, kind FROM items",
+		Scope: tb.ScopeByRLS(),
+	})
+	_ = tb.DefineSQLList[item, tb.NoArgs](reg, tb.SQLListSpec{
+		Name:     "items.search",
 		Select:   "SELECT id, tenant_id, rank, kind FROM items",
 		Scope:    tb.ScopeColumns("tenant_id"),
 		MaxLimit: 50,
 	})
-	_ = view.DefineQuery(dynKey, tb.QuerySpec{
+	_ = tb.DefineSQLList[item, tb.NoArgs](reg, tb.SQLListSpec{
+		Name:     dynKey,
 		Select:   "SELECT id, tenant_id, rank, kind FROM items",
 		Scope:    tb.ScopeColumns("tenant_id"),
 		MaxLimit: 50,
+	})
+	_ = tb.DefineSQLExec[tb.NoArgs](reg, tb.SQLSpec{
+		Name:  dynKey,
+		SQL:   "DELETE FROM items WHERE id = 0",
+		Scope: tb.ScopeGlobal(),
 	})
 
 	runner, _ := ss.NewRunner(db, ss.ScopePolicy[string]{}, ss.RunnerOptions{
@@ -83,11 +90,10 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 		_ = tb.InTransaction(detached)
 		_ = tb.MarkTransaction(detached)
 		rows := tbl.Bind(rs)
-		_, _, _ = tb.Max[int64](txCtx, rows, "rank", (nil))
-		_, _, _ = tb.Avg[float64](txCtx,rows,"rank",func(f *tb.Filter){f.And("rank > ?", 0)})
-		_, _ = tb.CountBy[string](txCtx, rows, "kind", nil)
-		_, _, _ = tb.Min[int64](txCtx, rows, dynCol, nil)
-		_, _ = rows.Exists(txCtx, nil)
+		_, _ = rows.Exists(txCtx)
+		_, _ = shared.Bind(rs).Exists(txCtx)
+		_, _ = mutable.Bind(rs).Exists(txCtx)
+		_, _ = Exported.Bind(rs).Exists(txCtx)
 		return nil
 	})
 	_, _ = ss.Direct("postgres", "postgres://localhost/db", ss.ScopePolicy[string]{}, ss.DirectSessionKey(key))
@@ -101,54 +107,43 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 	})
 	require.NoError(t, err)
 
-	// Verify composed query and aggregate SQL sites.
 	byMethod := map[string][]SQLSite{}
 	for _, s := range inv.Sites {
 		byMethod[s.Method] = append(byMethod[s.Method], s)
 	}
-	require.Len(t, byMethod["DefineQuery"], 2)
+	require.Len(t, byMethod["DefineSQLList"], 2)
 	var staticDQ, dynamicDQ int
-	for _, s := range byMethod["DefineQuery"] {
-		require.Equal(t, "composed_query", s.Kind)
+	for _, s := range byMethod["DefineSQLList"] {
+		require.Equal(t, "sql_declaration", s.Kind)
 		if s.Dynamic {
 			dynamicDQ++
 		} else {
 			staticDQ++
 			require.Equal(t, "items.search", s.QueryKey)
-			require.Equal(t, "items_view", s.Definition)
+			require.Equal(t, "items.search", s.Definition)
 		}
 	}
 	require.Equal(t, 1, staticDQ)
 	require.Equal(t, 1, dynamicDQ)
-	owners := map[string]string{}
-	for _, site := range byMethod["TryDefineQuery"] {
-		owners[site.QueryKey] = site.Definition
+
+	require.Len(t, byMethod["TryDefineSQL"], 1)
+	require.False(t, byMethod["TryDefineSQL"][0].Dynamic)
+	require.Equal(t, "items.max_rank", byMethod["TryDefineSQL"][0].QueryKey)
+	require.Equal(t, "items.max_rank", byMethod["TryDefineSQL"][0].Definition)
+
+	require.Len(t, byMethod["DefineSQLExec"], 1)
+	require.True(t, byMethod["DefineSQLExec"][0].Dynamic)
+
+	require.Len(t, byMethod["Exists"], 4)
+	var existsDefs []string
+	for _, s := range byMethod["Exists"] {
+		require.False(t, s.Dynamic)
+		existsDefs = append(existsDefs, s.Definition)
 	}
-	require.Equal(t, map[string]string{"private": "shared_view", "mutable": "", "exported": ""}, owners)
+	require.ElementsMatch(t, []string{"items", "shared_items", "", ""}, existsDefs)
 
-	require.Len(t, byMethod["Max"], 1)
-	require.False(t, byMethod["Max"][0].Dynamic)
-	require.Equal(t, "max:rank", byMethod["Max"][0].QueryKey)
-	require.True(t, byMethod["Max"][0].NoFilter)
-	require.Len(t, byMethod["Avg"], 1)
-	require.False(t, byMethod["Avg"][0].NoFilter)
-
-	require.Len(t, byMethod["CountBy"], 1)
-	require.False(t, byMethod["CountBy"][0].Dynamic)
-	require.Equal(t, "countby:kind", byMethod["CountBy"][0].QueryKey)
-	require.Equal(t, "items", byMethod["CountBy"][0].Definition)
-
-	require.Len(t, byMethod["Min"], 1)
-	require.True(t, byMethod["Min"][0].Dynamic)
-
-	require.Len(t, byMethod["Exists"], 1)
-	require.False(t, byMethod["Exists"][0].Dynamic)
-	require.Equal(t, "items", byMethod["Exists"][0].Definition)
-
-	// Verify dynamic sites generated findings.
 	require.Len(t, inv.Findings, 2)
 
-	// Verify typed security call sites (including aliases & escaped function/method values).
 	hasCall := func(sym string, escaped bool) bool {
 		for _, cs := range inv.CallSites {
 			if cs.Symbol == sym && cs.Escaped == escaped {
@@ -162,7 +157,7 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 	require.True(t, hasCall("github.com/0xJean/tabula.Registry.Seal", false))
 	require.True(t, hasCall("github.com/0xJean/tabula.SessionKey.Sign", true), "escaped method value must be flagged")
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.NewRunner", false))
-	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.RunnerOptions.ExposeTx", false))
+	require.True(t, hasCall("github.com/0xJean/tabula/txcore.RunnerOptions.ExposeTx", false))
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.Runner.WithinRaw", false))
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.RawSession.Tx", false))
 	require.True(t, hasCall("github.com/0xJean/tabula.WithoutTransaction", false))
@@ -171,17 +166,21 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.DirectSessionKey", false))
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.NewSession", false))
 
-	// Verify BindRolesWithDefinitions expands composed-query C3 variants without manual listing.
 	type viewRow struct {
 		ID   int64  `db:"id"`
 		Kind string `db:"kind"`
 	}
+	type searchArgs struct {
+		Kind string `db:"kind"`
+	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[string]{})
-	v := tabula.DefineView(reg, tabula.ViewSpec[viewRow]{Name: "items_view"})
-	v.DefineQuery("items.search", tabula.QuerySpec{
-		Select:  "SELECT id, kind FROM items",
-		Scope:   tabula.ScopeColumns("tenant_id"),
-		Filters: []tabula.QueryFilter{{Name: "kind", SQL: "kind = $1"}},
+	tabula.DefineSQLList[viewRow, searchArgs](reg, tabula.SQLListSpec{
+		Name:   "items.search",
+		Select: "SELECT id, kind FROM items",
+		Scope:  tabula.ScopeColumns("tenant_id"),
+		Filters: []tabula.SQLFilter{
+			{Name: "kind", When: "kind", SQL: "kind = @kind"},
+		},
 		Order: tabula.QueryOrderSpec{
 			Default:          "id",
 			DefaultDirection: tabula.SortAsc,
@@ -196,13 +195,14 @@ func setup(ctx context.Context, db *sql.DB, dynKey, dynCol string) {
 
 	cleanInv := SQLInventory{
 		Sites: []SQLSite{{
-			ID:       "app.go#dq-1",
-			Kind:     "composed_query",
-			QueryKey: "items.search",
+			ID:         "app.go#dq-1",
+			Kind:       "sql_declaration",
+			Definition: "items.search",
+			QueryKey:   "items.search",
 		}},
 	}
 	bound, err := cleanInv.BindRolesWithDefinitions(
-		map[string]SQLBinding{"app.go#dq-1": {Roles: []string{"scope_reader"}, Definition: "items_view"}},
+		map[string]SQLBinding{"app.go#dq-1": {Roles: []string{"scope_reader"}}},
 		nil,
 		reg.DefinedViews(),
 	)

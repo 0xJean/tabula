@@ -72,7 +72,6 @@ func TestMultipleRowLocks(t *testing.T) {
 				}
 			}
 			query := view.Definition().Statements["locked.rls.data"]
-			// Native savepoint rollback releases both locks acquired inside it.
 			var command func(string) error
 			var rollback func() error
 			if driver == "pq" {
@@ -106,8 +105,6 @@ func TestMultipleRowLocks(t *testing.T) {
 					rows, err := read(skip)
 					require.NoError(t, err)
 					require.Empty(t, rows)
-					// Parse/Describe the original multiple-lock statement while
-					// both possible targets are contended. No Execute is sent.
 					conn, err := pool.Acquire(t.Context())
 					require.NoError(t, err)
 					defer conn.Release()

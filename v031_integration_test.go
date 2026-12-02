@@ -22,7 +22,6 @@ import (
 	"github.com/0xJean/tabula/stdsql"
 )
 
-// cents exercises C1 custom codec reuse on aggregate result types.
 type cents int64
 
 func (c cents) Value() (driver.Value, error) { return int64(c), nil }
@@ -121,22 +120,43 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[scope]{
 		RequireSealed: true,
 		ScopeID:       func(s scope) any { return string(s) },
+		TypeFamilies: []tabula.TypeFamily{
+			tabula.TypeFamilyOf[cents]("smallint", "integer", "bigint", "numeric"),
+		},
 	})
 	tabula.RegisterType(reg, func(p *cents) any { return p })
 	labelsTbl := tabula.Define(reg, tabula.TableSpec[label, int64]{Name: schema + ".labels", Order: "id ASC"})
 	notesTbl := tabula.Define(reg, tabula.TableSpec[note, int64]{
-		Name:       schema + ".notes",
-		Order:      "id ASC",
-		GroupBy:    []string{"category"},
-		Aggregates: tabula.ScalarAggregates{Max: []string{"rank"}, Min: []string{"rank"}, Sum: []string{"amount"}, Avg: []string{"amount"}},
+		Name:  schema + ".notes",
+		Order: "id ASC",
 	})
 
-	// C4: embedded SQL files feed Select and CountBase.
+	type scalarAggRow struct {
+		MinAmount *cents   `db:"min_amount"`
+		SumAmount *cents   `db:"sum_amount"`
+		MaxRank   *int64   `db:"max_rank"`
+		AvgRank   *float64 `db:"avg_rank"`
+	}
+	type catCountRow struct {
+		Category string `db:"category"`
+		Total    int64  `db:"total"`
+	}
+	aggQuery := tabula.DefineSQL[scalarAggRow, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  schema + ".notes_agg",
+		SQL:   "SELECT min(amount) AS min_amount, sum(amount) FILTER (WHERE category = 'ops') AS sum_amount, max(rank) AS max_rank, (avg(rank) FILTER (WHERE visible))::float8 AS avg_rank FROM " + schema + ".notes WHERE tenant_id = @tenant AND deleted_at IS NULL",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+	countByCatQuery := tabula.DefineSQL[catCountRow, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  schema + ".notes_count_by_cat",
+		SQL:   "SELECT category, count(*) AS total FROM " + schema + ".notes WHERE tenant_id = @tenant AND deleted_at IS NULL GROUP BY category ORDER BY category",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+
 	sqlFS := fstest.MapFS{
 		"sql/notes_select.sql": &fstest.MapFile{Data: []byte(`
-			SELECT n.id, n.rank, n.due_at <= $1 AS due, coalesce(l.caption, '') AS caption
+			SELECT n.id, n.rank, n.due_at <= @as_of AS due, coalesce(l.caption, '') AS caption
 			FROM ` + schema + `.notes n
-			LEFT JOIN ` + schema + `.labels l ON l.id = n.label_id AND l.tenant_id = n.tenant_id AND $2::boolean
+			LEFT JOIN ` + schema + `.labels l ON l.id = n.label_id AND l.tenant_id = n.tenant_id AND @join_labels::boolean
 		`)},
 		"sql/notes_count.sql": &fstest.MapFile{Data: []byte(`
 			SELECT count(*) FROM ` + schema + `.notes n
@@ -144,17 +164,25 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 	}
 	sqlFiles := tabula.MustSQLFiles(sqlFS, "sql")
 
-	view := tabula.DefineView(reg, tabula.ViewSpec[noteView]{Name: schema + ".notes_view"})
-	composed := view.DefineQuery("notes.search", tabula.QuerySpec{
+	type searchArgs struct {
+		AsOf       time.Time `db:"as_of"`
+		JoinLabels bool      `db:"join_labels"`
+		Query      *string   `db:"q"`
+		Category   *string   `db:"category"`
+		MetaKey    *string   `db:"meta_key"`
+		OnlyPinned bool      `db:"-"`
+	}
+	composed := tabula.DefineSQLList[noteView, searchArgs](reg, tabula.SQLListSpec{
+		Name:      schema + ".notes_search",
 		Select:    sqlFiles.Get("notes_select.sql"),
 		CountBase: sqlFiles.Get("notes_count.sql"),
 		Where:     "(n.visible OR n.pinned) AND n.deleted_at IS NULL",
 		Scope:     tabula.ScopeColumns("n.tenant_id"),
-		Filters: []tabula.QueryFilter{
-			{Name: "q", SQL: "n.title ILIKE $1 OR n.code ILIKE $1", Secret: true},
-			{Name: "category", SQL: "n.category = $1"},
-			{Name: "meta_key", SQL: "n.meta ? $1"},
-			{Name: "only_pinned", SQL: "n.pinned"},
+		Filters: []tabula.SQLFilter{
+			{Name: "q", SQL: "n.title ILIKE @q OR n.code ILIKE @q", Secret: true},
+			{Name: "category", SQL: "n.category = @category"},
+			{Name: "meta_key", SQL: "n.meta ? @meta_key"},
+			{Name: "only_pinned", SQL: "n.pinned", When: "OnlyPinned"},
 		},
 		Order: tabula.QueryOrderSpec{
 			Default:          "rank",
@@ -171,16 +199,18 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		Keyset:    true,
 	})
 
-	// Grouped query with Tail (GROUP BY / HAVING) + wrapped count.
 	type catSummary struct {
 		Category string `db:"category"`
 		Total    int64  `db:"total"`
 	}
-	summaryView := tabula.DefineView(reg, tabula.ViewSpec[catSummary]{Name: schema + ".notes_summary"})
-	summaryQuery := summaryView.DefineQuery("notes.by_cat", tabula.QuerySpec{
+	type catSummaryArgs struct {
+		MinCount int64 `db:"min_count"`
+	}
+	summaryQuery := tabula.DefineSQLList[catSummary, catSummaryArgs](reg, tabula.SQLListSpec{
+		Name:   schema + ".notes_by_cat",
 		Select: "SELECT n.category, count(*) AS total FROM " + schema + ".notes n",
 		Where:  "n.deleted_at IS NULL",
-		Tail:   "GROUP BY n.category HAVING count(*) >= $1",
+		Tail:   "GROUP BY n.category HAVING count(*) >= @min_count",
 		Scope:  tabula.ScopeColumns("n.tenant_id"),
 		Order: tabula.QueryOrderSpec{
 			Default:          "category",
@@ -194,7 +224,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 
 	require.NoError(t, reg.Seal(key))
 
-	// C3 + C1: VerifyStatements & VerifyViewStatements prepare ALL generated variants on real PG 17!
 	tblFailures, err := sqlcheck.VerifyStatements(ctx, db, reg.Defined(), "")
 	require.NoError(t, err)
 	require.Empty(t, tblFailures)
@@ -205,37 +234,31 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 	runner, err := stdsql.NewRunner(db, stdsql.ScopePolicy[scope]{
 		IsUnscoped: func(s scope) bool { return s == "all" },
 	}, stdsql.RunnerOptions{
-		Unscoped:   stdsql.UnscopedReadWrite,
-		SessionKey: key,
+		Unscoped:     stdsql.UnscopedReadWrite,
+		SessionKey:   key,
+		SQLAuthority: reg.SQLAuthority(),
 	})
 	require.NoError(t, err)
 
 	now := time.Now().UTC().Truncate(time.Second)
 
-	// 1. C1 on empty table: SQL NULL -> (zero, false, nil); CountBy -> empty map; Exists -> false.
 	require.NoError(t, runner.Within(ctx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		r := notesTbl.Bind(s)
-		peak, ok, err := tabula.Max[int64](txCtx, r, "rank", nil)
+		agg, err := aggQuery.Bind(s).One(txCtx, tabula.NoArgs{})
 		require.NoError(t, err)
-		require.False(t, ok)
-		require.Zero(t, peak)
+		require.Nil(t, agg.MaxRank)
+		require.Nil(t, agg.SumAmount)
 
-		sumVal, ok, err := tabula.Sum[cents](txCtx, r, "amount", nil)
-		require.NoError(t, err)
-		require.False(t, ok)
-		require.Zero(t, sumVal)
-
-		counts, err := tabula.CountBy[string](txCtx, r, "category", nil)
+		counts, err := countByCatQuery.Bind(s).All(txCtx, tabula.NoArgs{})
 		require.NoError(t, err)
 		require.Empty(t, counts)
 
-		exists, err := r.Exists(txCtx, nil)
+		exists, err := r.Exists(txCtx)
 		require.NoError(t, err)
 		require.False(t, exists)
 		return nil
 	}))
 
-	// 2. Seed two tenants including zero-amount row, tied rank values, JSONB keys, and soft-deleted row.
 	require.NoError(t, runner.Within(ctx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		lbl := label{Tenant: "t1", Caption: "Urgent"}
 		require.NoError(t, labelsTbl.Bind(s).Insert(txCtx, &lbl))
@@ -249,7 +272,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		for i := range seed {
 			require.NoError(t, r.Insert(txCtx, &seed[i]))
 		}
-		// Soft-delete an extra row to verify aggregates exclude deleted rows.
 		delRow := note{Tenant: "t1", Code: "N-DEL", Title: "Deleted", Category: "ops", Rank: 999, Amount: 9999, Visible: true, DueAt: now, Meta: json.RawMessage(`{}`)}
 		require.NoError(t, r.Insert(txCtx, &delRow))
 		delRow.DeletedAt = &now
@@ -261,88 +283,57 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		return notesTbl.Bind(s).Insert(txCtx, &other)
 	}))
 
-	// 3. C1 aggregates with data (genuine zero vs NULL, custom codec, CountBy, Exists, Rows.ListKeyset Next).
 	require.NoError(t, runner.WithinReadOnly(ctx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		r := notesTbl.Bind(s)
-
-		// Genuine zero returns present=true.
-		minAmt, ok, err := tabula.Min[cents](txCtx, r, "amount", nil)
+		agg, err := aggQuery.Bind(s).One(txCtx, tabula.NoArgs{})
 		require.NoError(t, err)
-		require.True(t, ok)
-		require.Equal(t, cents(0), minAmt)
+		require.NotNil(t, agg.MinAmount)
+		require.Equal(t, cents(0), *agg.MinAmount)
+		require.NotNil(t, agg.SumAmount)
+		require.Equal(t, cents(250), *agg.SumAmount)
+		require.NotNil(t, agg.MaxRank)
+		require.Equal(t, int64(10), *agg.MaxRank)
+		require.NotNil(t, agg.AvgRank)
+		require.InDelta(t, 25.0/3.0, *agg.AvgRank, 0.01)
 
-		sumAmt, ok, err := tabula.Sum[cents](txCtx, r, "amount", func(f *tabula.Filter) { f.And("category = ?", "ops") })
+		counts, err := countByCatQuery.Bind(s).All(txCtx, tabula.NoArgs{})
 		require.NoError(t, err)
-		require.True(t, ok)
-		require.Equal(t, cents(250), sumAmt)
+		require.Equal(t, []catCountRow{{Category: "eng", Total: 2}, {Category: "ops", Total: 2}}, counts)
 
-		maxRank, ok, err := tabula.Max[int64](txCtx, r, "rank", nil)
-		require.NoError(t, err)
-		require.True(t, ok)
-		require.Equal(t, int64(10), maxRank)
-
-		avgRank, ok, err := tabula.Avg[float64](txCtx, r, "rank", func(f *tabula.Filter) { f.And("visible = ?", true) })
-		require.NoError(t, err)
-		require.True(t, ok)
-		require.InDelta(t, 25.0/3.0, avgRank, 0.01)
-
-		counts, err := tabula.CountBy[string](txCtx, r, "category", nil)
-		require.NoError(t, err)
-		require.Equal(t, map[string]int64{"ops": 2, "eng": 2}, counts)
-
-		ok, err = r.Exists(txCtx, func(f *tabula.Filter) { f.And("pinned = ?", true) })
+		ok, err := r.Exists(txCtx)
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		// Rows.ListKeyset auto-populates KeysetPage.Next for continuous paging.
-		page1, err := r.ListKeyset(txCtx, nil, tabula.KeysetListing{Limit: 2})
-		require.NoError(t, err)
-		require.Len(t, page1.Items, 2)
-		require.True(t, page1.HasMore)
-		require.Equal(t, []any{page1.Items[1].ID}, page1.Next)
-
-		page2, err := r.ListKeyset(txCtx, nil, tabula.KeysetListing{Limit: 2, After: page1.Next})
-		require.NoError(t, err)
-		require.Len(t, page2.Items, 2)
-		require.False(t, page2.HasMore)
-		require.Nil(t, page2.Next)
-
-		// 4. C2 Composed query: 1-value multi-column ILIKE, JSONB ?, CountBase remapping, tied-key ListKeyset!
 		q := composed.Bind(s)
 
-		// Multi-column search reusing $1 + projection/JOIN base args ($1=now, $2=true).
-		pSearch := tabula.NewQueryParams(now, true).With("q", "%alpha%")
-		items, total, err := q.List(txCtx, pSearch, tabula.QueryPage{Size: 10})
+		searchStr := "%alpha%"
+		items, total, err := q.List(txCtx, searchArgs{AsOf: now, JoinLabels: true, Query: &searchStr}, tabula.QueryPage{Size: 10})
 		require.NoError(t, err)
 		require.Equal(t, int64(2), total)
 		require.Len(t, items, 2)
 		require.Equal(t, "Urgent", items[0].Caption)
 		require.True(t, items[0].Due)
 
-		// JSONB ? operator round-trip without escaping.
-		pJSON := tabula.NewQueryParams(now, true).With("meta_key", "priority")
-		jsonCount, err := q.Count(txCtx, pJSON)
+		metaKey := "priority"
+		jsonCount, err := q.Count(txCtx, searchArgs{AsOf: now, JoinLabels: true, MetaKey: &metaKey})
 		require.NoError(t, err)
 		require.Equal(t, int64(2), jsonCount)
 
-		// Zero-arg toggle filter.
-		pPinned := tabula.NewQueryParams(now, true).With("only_pinned")
-		pinnedItems, err := q.Find(txCtx, pPinned, tabula.QueryOrder{})
+		pinnedItems, err := q.All(txCtx, searchArgs{AsOf: now, JoinLabels: true, OnlyPinned: true}, tabula.QueryOrder{})
 		require.NoError(t, err)
 		require.Len(t, pinnedItems, 1)
 		require.False(t, pinnedItems[0].Due)
 
-		// Tied rank values (two rows with rank=10, one with rank=5): continuous keyset paging with limit=1!
-		pAll := tabula.NewQueryParams(now, true)
-		_, _, err = q.List(txCtx, pAll, tabula.QueryPage{Size: 1, Offset: 21})
+		baseArgs := searchArgs{AsOf: now, JoinLabels: true}
+		_, _, err = q.List(txCtx, baseArgs, tabula.QueryPage{Size: 1, Offset: 21})
 		require.ErrorContains(t, err, "MaxOffset")
-		last, _, err := q.List(txCtx, pAll, tabula.QueryPage{Size: 1, Offset: 20, Count: tabula.CountNone})
+		last, _, err := q.List(txCtx, baseArgs, tabula.QueryPage{Size: 1, Offset: 20, Count: tabula.CountNone})
 		require.NoError(t, err)
 		require.Empty(t, last)
 		var pagedIDs []int64
 		var cursor []any
 		for {
-			kp, err := q.ListKeyset(txCtx, pAll, tabula.QueryKeyset{Limit: 1, After: cursor})
+			kp, err := q.ListKeyset(txCtx, baseArgs, tabula.QueryKeyset{Limit: 1, After: cursor})
 			require.NoError(t, err)
 			require.Len(t, kp.Items, 1)
 			pagedIDs = append(pagedIDs, kp.Items[0].ID)
@@ -355,27 +346,24 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		}
 		require.Len(t, pagedIDs, 3)
 
-		// Iter with early exit closes cursor cleanly.
 		var iterCount int
-		for _, iterErr := range q.Iter(txCtx, pAll, tabula.QueryOrder{}) {
+		for _, iterErr := range q.Iter(txCtx, baseArgs, tabula.QueryOrder{}) {
 			require.NoError(t, iterErr)
 			iterCount++
 			break
 		}
 		require.Equal(t, 1, iterCount)
 
-		// Grouped query with Tail + wrapped count.
 		sq := summaryQuery.Bind(s)
-		groups, groupTotal, err := sq.List(txCtx, tabula.NewQueryParams(2), tabula.QueryPage{Size: 5})
+		groups, groupTotal, err := sq.List(txCtx, catSummaryArgs{MinCount: 2}, tabula.QueryPage{Size: 5})
 		require.NoError(t, err)
 		require.Equal(t, int64(2), groupTotal)
 		require.Len(t, groups, 2)
 		return nil
 	}))
 
-	// 5. Unscoped session omits ScopeColumns predicate and sees both tenants.
 	require.NoError(t, runner.WithinReadOnly(ctx, "all", func(txCtx context.Context, s *stdsql.Session[scope]) error {
-		total, err := composed.Bind(s).Count(txCtx, tabula.NewQueryParams(now, true))
+		total, err := composed.Bind(s).Count(txCtx, searchArgs{AsOf: now, JoinLabels: true})
 		require.NoError(t, err)
 		require.Equal(t, int64(4), total)
 		return nil
@@ -388,8 +376,6 @@ func TestComposedKeysetDirectionPostgres(t *testing.T) {
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	runner, err := stdsql.NewRunner(db, stdsql.NoScopePolicy(), stdsql.RunnerOptions{})
-	require.NoError(t, err)
 
 	type row struct {
 		ID   int64 `db:"id"`
@@ -410,8 +396,10 @@ func TestComposedKeysetDirectionPostgres(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
-			view := tabula.DefineView(reg, tabula.ViewSpec[row]{Name: "ranked"})
-			query := view.DefineQuery("page", tabula.QuerySpec{
+			runner, err := stdsql.NewRunner(db, stdsql.NoScopePolicy(), stdsql.RunnerOptions{SQLAuthority: reg.SQLAuthority()})
+			require.NoError(t, err)
+			query := tabula.DefineSQLList[row, tabula.NoArgs](reg, tabula.SQLListSpec{
+				Name:   "page",
 				Select: "SELECT id, rank FROM (VALUES (1::bigint,20::bigint),(2,10),(3,20),(4,10)) AS v(id,rank)",
 				Scope:  tabula.ScopeGlobal(),
 				Order: tabula.QueryOrderSpec{
@@ -427,7 +415,7 @@ func TestComposedKeysetDirectionPostgres(t *testing.T) {
 				rows := query.Bind(s)
 				request := tabula.QueryKeyset{Limit: 1, Direction: tc.request}
 				for i, id := range tc.want {
-					page, err := rows.ListKeyset(ctx, nil, request)
+					page, err := rows.ListKeyset(ctx, tabula.NoArgs{}, request)
 					require.NoError(t, err)
 					require.Len(t, page.Items, 1)
 					item := page.Items[0]

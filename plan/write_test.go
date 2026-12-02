@@ -124,7 +124,7 @@ func TestWriteIndexPredicatesAndExcluded(t *testing.T) {
 	table, src := statementSource(reg, tabula.WriteDefault)
 	id, rank, label := FieldOf(src.Rel(), "id", Int8()), FieldOf(src.Rel(), "rank", Int4()), FieldOf(src.Rel(), "label", Text())
 	key, value, text := Input("id", Int8()), Input("rank", Int4()), Input("label", Text())
-	index := ConflictColumns(id.Column()).WhereIndex(IndexAnd(IndexGt(rank, int32(1)), IndexEq(label, "'\\; --")))
+	index := ConflictColumns(id.Column()).WhereIndex(And(Gt(rank.Expr(), Lit(Int4(), int32(1))), Eq(label.Expr(), Lit(Text(), "'\\; --"))))
 	insert := InsertInto(src).Values(Assign(id, key.Expr()), Assign(rank, value.Expr()), Assign(label, text.Expr())).
 		OnConflict(index).DoUpdate(Assign(rank, Excluded(rank))).UpdateWhere(Ne(rank.Expr(), Excluded(rank)))
 	_, err := TryDefineWrite(src, "put", insert)
@@ -134,6 +134,11 @@ func TestWriteIndexPredicatesAndExcluded(t *testing.T) {
 	require.Contains(t, query, `"rank" = excluded."rank"`)
 	require.Len(t, table.Definition().StatementShapes["put.global.write"].Inputs, 3)
 	require.True(t, table.Definition().StatementShapes["put.global.write"].Conflicts[0].DoUpdate)
+	_, err = TryDefineWrite(src, "lit_runtime", UpdateOf(src).Set(Assign(rank, Lit(Int4(), int32(1)))).AllRows())
+	require.ErrorContains(t, err, "WhereIndex")
+	_, err = TryDefineWrite(src, "param_index", InsertInto(src).Values(Assign(id, key.Expr())).
+		OnConflict(ConflictColumns(id.Column()).WhereIndex(Eq(rank.Expr(), value.Expr()))).DoNothing())
+	require.ErrorContains(t, err, "Lit schema constant")
 	_, err = TryDefineWrite(src, "wrong_phase", UpdateOf(src).Set(Assign(rank, Excluded(rank))).AllRows())
 	require.ErrorContains(t, err, "EXCLUDED")
 	_, err = TryDefineWrite(src, "protected", insert.DoUpdate(Assign(id, Excluded(id))))
@@ -146,10 +151,9 @@ func TestWriteIndexPredicatesAndExcluded(t *testing.T) {
 	require.NoError(t, err)
 	_, err = TryDefineWrite(src, "nothing", insert.DoUpdate(Assign(rank,
 		Coalesce(ScalarSubquery(SelectValue(Excluded(rank))), value.Expr()))).DoNothing())
-	// UpdateWhere remains an explicit invalid phase when DoNothing is selected.
 	require.ErrorContains(t, err, "UpdateWhere")
 	_, err = TryDefineWrite(src, "empty_predicate", InsertInto(src).Values(Assign(id, key.Expr())).
-		OnConflict(ConflictColumns(id.Column()).WhereIndex(IndexPredicate{})).DoNothing())
+		OnConflict(ConflictColumns(id.Column()).WhereIndex(Pred{})).DoNothing())
 	require.ErrorContains(t, err, "undeclared index predicate")
 	notes := MapTable(tabula.DefinePlanSource(reg, tabula.TableSpec[statementItem, int64]{Name: "public.notes", RelationScope: tabula.Global()})).As("n")
 	oldValue := Coalesce(ScalarSubquery(SelectValue(FieldOf(notes.Rel(), "rank", Int4()).Expr()).From(notes)), value.Expr())
@@ -161,17 +165,14 @@ func TestWriteIndexPredicatesAndExcluded(t *testing.T) {
 	for _, access := range shape.Access {
 		require.NotEqual(t, `"public"."notes"`, access.Relation)
 	}
-	for _, predicate := range []IndexPredicate{{}, IndexEq(label, "\x00"), IndexAnd(IndexGt(rank, int32(1)), IndexPredicate{})} {
-		if predicate.node == nil {
-			predicate = IndexNot(predicate)
-		}
+	for _, predicate := range []Pred{Not(Pred{}), Eq(label.Expr(), Lit(Text(), "\x00")), And(Gt(rank.Expr(), Lit(Int4(), int32(1))), Pred{})} {
 		_, err := TryDefineWrite(src, "invalid_predicate", InsertInto(src).Values(Assign(id, key.Expr())).OnConflict(ConflictColumns(id.Column()).WhereIndex(predicate)).DoNothing())
 		require.Error(t, err)
 	}
 	var secret = *label.ref
 	secret.secret = true
 	_, err = TryDefineWrite(src, "secret", InsertInto(src).Values(Assign(id, key.Expr())).OnConflict(
-		ConflictColumns(id.Column()).WhereIndex(IndexEq(Field[string]{ref: &secret, kind: Text()}, "private"))).DoNothing())
+		ConflictColumns(id.Column()).WhereIndex(Eq(Field[string]{ref: &secret, kind: Text()}.Expr(), Lit(Text(), "private")))).DoNothing())
 	require.ErrorContains(t, err, "non-secret")
 	_, err = TryDefineWrite(src, "constraint", InsertInto(src).Values(Assign(id, key.Expr())).OnConflict(ConflictConstraint(`items"key`)).DoNothing())
 	require.NoError(t, err)
@@ -232,9 +233,12 @@ func TestWriteNestedLocksAndOptionalSources(t *testing.T) {
 	jobID := FieldOf(scoped.Rel(), "id", Int8())
 	key, value := Input("id", Int8()), Input("rank", Int4())
 	out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
-	_, err = TryDefineUpdateReturning(src, out, "optional", MutationSpec{RowFilter: RowFilter{
-		Where: Eq(id.Expr(), key.Expr()), Optional: []RowPredicate{{Name: "exists", When: ExistsQuery(Select(Export("id", jobID.Expr()).Project()).From(scoped))}},
-	}}, []RowSet{{Name: "rank", Assignments: []RowAssignment{Assign(rank, value.Expr())}}}, Project(Output(out, "id", Int8()), id.Expr()))
+	_, err = TryDefineReturning(out, "optional", WithReturning(
+		UpdateOf(src).Where(Eq(id.Expr(), key.Expr())).
+			Optional(RowPredicate{Name: "exists", When: ExistsQuery(Select(Export("id", jobID.Expr()).Project()).From(scoped))}).
+			Sets(RowSet{Name: "rank", Assignments: []RowAssignment{Assign(rank, value.Expr())}}),
+		Project(Output(out, "id", Int8()), id.Expr()),
+	))
 	require.NoError(t, err)
 	for key, shape := range out.Definition().StatementShapes {
 		if strings.Contains(key, ".where.") {

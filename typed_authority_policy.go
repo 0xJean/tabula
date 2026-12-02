@@ -7,21 +7,22 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// CheckAuthorized verifies the registry, receiving session and method before
-// applying the policy to a registered call. Opt-in exceptions inspect the
-// immutable compiled effects, never an application-editable AuthorizedSQL.
-// Drivers also Open the call and enforce transaction, context and session guards.
+const authCacheWriteRoutineMethod uint8 = 0xfe
+
 func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, method CallMethod, call AuthorizedStatement) error {
 	if err := authority.checkCall(owner, method, call); err != nil {
 		return err
 	}
-	shape := call.shape
-	policy := callPolicyMethod(method)
-	if ShapeEffects(shape.Effects)&EffectWrite == 0 || method != CallExec && method != CallReturning && method != CallReturningEach {
-		return g.Check(policy, shape.SQL)
+	if !g.single {
+		return nil
 	}
-	// A signed graph can reveal additional native commands, notably the UPDATE
-	// half of an upsert, that are not separate leading tokens in its SQL.
+	shape := call.shape
+	if ShapeEffects(shape.Effects)&EffectWrite == 0 || method != CallExec && method != CallReturning && method != CallReturningEach {
+		if ok, err := g.authCache.Lookup(uint8(method), shape.SQL); ok {
+			return err
+		}
+		return g.authCache.Store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
+	}
 	if g.write != nil {
 		for _, write := range shape.WriteEffects.Writes {
 			if !g.write[strings.ToLower(write.Command)] {
@@ -29,7 +30,10 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 			}
 		}
 	}
-	err := g.Check(policy, shape.SQL)
+	ok, err := g.authCache.Lookup(uint8(method), shape.SQL)
+	if !ok {
+		err = g.authCache.Store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
+	}
 	if err == nil {
 		return nil
 	}
@@ -38,18 +42,28 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 		return g.checkWriteCTE(shape)
 	}
 	if effects.WriteRoutine && g.allowWriteRoutine && signedWriteRoutines(shape) {
-		tokens, ok := pgstmt.SingleDML(shape.SQL)
-		if !ok {
-			return singleStatementDenied
+		if rOK, rErr := g.authCache.Lookup(authCacheWriteRoutineMethod, shape.SQL); rOK {
+			return rErr
 		}
-		var bodies [][]pgstmt.Token
-		main := outerCommand(statementHead(tokens), &bodies)
-		if !isWord(main, "select") || len(bodies) != 0 || hasClause(main, "into") {
-			return statementDenial("expected a registered write routine call")
-		}
-		return nil
+		return g.authCache.Store(authCacheWriteRoutineMethod, shape.SQL, checkWriteRoutineSQL(shape.SQL))
 	}
 	return err
+}
+
+func checkWriteRoutineSQL(sql string) error {
+	var buf [128]pgstmt.Token
+	tokens, ok := pgstmt.SingleDMLInto(buf[:0], sql)
+	if !ok {
+		return singleStatementDenied
+	}
+	head := statementHeadIndex(tokens, 0, len(tokens))
+	var bodiesBuf [4]tokenSpan
+	mainStart, mainEnd, bodies := outerCommandSpan(tokens, head, len(tokens), bodiesBuf[:0])
+	main := tokens[mainStart:mainEnd]
+	if !isWord(main, "select") || len(bodies) != 0 || hasClause(main, "into") {
+		return statementDenial("expected a registered write routine call")
+	}
+	return nil
 }
 
 func callPolicyMethod(method CallMethod) string {
@@ -74,30 +88,29 @@ func (g StatementGuard) checkWriteCTE(shape *planrt.CompiledShape) error {
 	if shape.WriteEffects.WriteRoutine && (!g.allowWriteRoutine || !signedWriteRoutines(shape)) {
 		return statementDenial("registered write routines are not enabled for this session")
 	}
-	tokens, ok := pgstmt.SingleDML(shape.SQL)
+	var buf [128]pgstmt.Token
+	tokens, ok := pgstmt.SingleDMLInto(buf[:0], shape.SQL)
 	if !ok {
 		return singleStatementDenied
 	}
-	if !isWord(statementHead(tokens), "with") {
+	head := statementHeadIndex(tokens, 0, len(tokens))
+	if !isWord(tokens[head:], "with") {
 		return statementDenial("expected a registered WITH statement")
 	}
-	pending := [][]pgstmt.Token{statementHead(tokens)}
-	for len(pending) > 0 {
-		i := len(pending) - 1
-		body := pending[i]
-		pending = pending[:i]
-		cmd := outerCommand(statementHead(body), &pending)
+	var pendingBuf [8]tokenSpan
+	pending := append(pendingBuf[:0], tokenSpan{start: head, end: len(tokens)})
+	return walkCTEBodies(tokens, pending, func(cmd []pgstmt.Token) error {
 		if len(cmd) == 0 {
 			return statementDenial("unsupported common table expression")
 		}
 		if readCommand(cmd[0].Text) && !hasClause(cmd, "into") {
-			continue
+			return nil
 		}
 		if !writeCommand(cmd[0].Text) || !g.write[cmd[0].Text] {
 			return statementDenial("registered write CTE uses a disallowed command")
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func signedWriteRoutines(shape *planrt.CompiledShape) bool {

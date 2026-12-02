@@ -1,12 +1,11 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,10 +18,10 @@ func TestDistinctSelectionAndWinnerProof(t *testing.T) {
 	label := FieldOf(src.Rel(), "label", Text())
 	_, err := TryDefineTableRead(src, "distinct", SelectColumns(label.Column()), Select().Distinct().OrderBy(Asc(label)))
 	require.NoError(t, err)
-	require.Equal(t, `SELECT DISTINCT "i"."label" AS "label" FROM "public"."items" AS "i" ORDER BY "i"."label" ASC NULLS LAST`, table.Definition().Statements["distinct.global.data"])
+	require.Equal(t, `SELECT DISTINCT "_tabula_0"."label" AS "label" FROM "public"."items" AS "_tabula_0" ORDER BY "_tabula_0"."label" ASC NULLS LAST`, table.Definition().Statements["distinct.global.data"])
 	_, err = TryDefineTableRead(src, "winner", SelectAll(), Select().DistinctOn(label.Expr()).OrderBy(Asc(label).NullsFirst(), Desc(rank), Asc(id)))
 	require.NoError(t, err)
-	require.Contains(t, table.Definition().Statements["winner.global.data"], `DISTINCT ON ("i"."label")`)
+	require.Contains(t, table.Definition().Statements["winner.global.data"], `DISTINCT ON ("_tabula_0"."label")`)
 	for i, q := range []ReadSelect{
 		Select().Distinct().Distinct(),
 		Select().Distinct().DistinctOn(label.Expr()),
@@ -62,8 +61,12 @@ func TestComputedOrderCursorMapping(t *testing.T) {
 	table := tabula.DefinePlanSource(r, tabula.TableSpec[groupingItem, int64]{Name: "public.items", RelationScope: tabula.Global()})
 	src := MapTable(table).As("i")
 	id, label := FieldOf(src.Rel(), "id", Int8()), FieldOf(src.Rel(), "label", Text())
-	spec := RowsSpec{Orders: []RowOrder{{"key", []RowTerm{DescExpr(label.Expr()).NullsLast(), Asc(id)}}}, Pages: RowPages{Keyset: true, MaxLimit: 5}}
-	plan := DefineTableRows(src, "page", spec, SelectColumns(label.Column(), id.Column()))
+	listSpec := ReadListSpec{
+		Orders:     []RowOrder{{"key", []RowTerm{DescExpr(label.Expr()).NullsLast(), Asc(id)}}},
+		Pages:      RowPages{Keyset: true, MaxLimit: 5},
+		ExactCount: true,
+	}
+	plan := DefineTableRead(src, "page", SelectColumns(label.Column(), id.Column()), Select().WithList(listSpec))
 	row := groupingItem{ID: 7, Label: new("b"), Rank: 100}
 	manual, err := plan.Cursor("key", AtExpr(label.Expr(), "b"), At(id, 7))
 	require.NoError(t, err)
@@ -79,19 +82,19 @@ func TestComputedOrderCursorMapping(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, manual, decoded)
 	def := table.Definition()
-	for _, key := range []string{"page.global.data.sort.key.first", "page.global.data.sort.key.after"} {
+	for _, key := range []string{"page.global.list.data.sort.key.first", "page.global.list.data.sort.key.after"} {
 		meta := def.StatementShapes[key]
 		require.Equal(t, []tabula.KeyRequirement{{Relation: `"public"."items"`, Columns: []string{"id"}}}, meta.Keys)
 		require.Len(t, meta.Comparisons, 2)
 	}
-	require.Empty(t, def.StatementShapes["page.global.count"].Keys)
-	require.Contains(t, def.Statements["page.global.data.sort.key.after"], `"i"."label" OPERATOR(pg_catalog.<) CAST($1 AS "pg_catalog"."text")`)
+	require.Empty(t, def.StatementShapes["page.global.list.count"].Keys)
+	require.Contains(t, def.Statements["page.global.list.data.sort.key.after"], `"_tabula_0"."label" OPERATOR(pg_catalog.<) CAST($1 AS "pg_catalog"."text")`)
 	_, err = plan.CursorFrom("unknown", row)
 	require.Error(t, err)
 	unstable := label.Expr()
 	unstable.part = unstableOrdering{unstable.part}
-	spec.Orders[0].Terms[0] = AscExpr(unstable)
-	_, err = TryDefineTableRows(src, "unstable", spec, SelectAll())
+	listSpec.Orders = []RowOrder{{"key", []RowTerm{AscExpr(unstable), Asc(id)}}}
+	_, err = TryDefineTableRead(src, "unstable", SelectAll(), Select().WithList(listSpec))
 	require.ErrorContains(t, err, "repeatable")
 	_, err = TryDefineTableRead(src, "unstable_winner", SelectAll(), Select().DistinctOn(label.Expr()).OrderBy(Asc(label), AscExpr(unstable), Asc(id)))
 	require.ErrorContains(t, err, "repeatable")
@@ -111,14 +114,10 @@ func TestPhysicalCatalogNameKeepsFieldOrdering(t *testing.T) {
 	layout := MapTable(table, ColumnType("label", tabula.CatalogType[string]("pg_catalog", "name", nil)))
 	src := layout.As("i")
 	label := MappedColumn[string](layout, "label").On(src.Rel())
-	spec := RowsSpec{GroupBy: []RowColumn{label.Column()}, Orders: []RowOrder{{Name: "label", Terms: []RowTerm{Asc(label)}}}}
-	_, err := TryDefineTableRows(src, "names", spec, SelectColumns(label.Column()))
-	require.NoError(t, err)
-	want := `SELECT "i"."label" AS "label" FROM "public"."items" AS "i" GROUP BY "i"."label" ORDER BY "i"."label" ASC NULLS LAST`
-	require.Equal(t, want, table.Definition().Statements["names.global.data.sort.label"])
 	query := Select().GroupBy(label.Expr()).OrderBy(Asc(label))
-	_, err = TryDefineTableRead(src, "fixed", SelectColumns(label.Column()), query)
+	_, err := TryDefineTableRead(src, "fixed", SelectColumns(label.Column()), query)
 	require.NoError(t, err)
+	want := `SELECT "_tabula_0"."label" AS "label" FROM "public"."items" AS "_tabula_0" GROUP BY "_tabula_0"."label" ORDER BY "_tabula_0"."label" ASC NULLS LAST`
 	require.Equal(t, want, table.Definition().Statements["fixed.global.data"])
 }
 
@@ -162,14 +161,15 @@ func TestRowSummariesRequireStableMembership(t *testing.T) {
 	table := tabula.DefinePlanSource(r, tabula.TableSpec[groupingItem, int64]{Name: "public.items", RelationScope: tabula.Global()})
 	src := MapTable(table).As("i")
 	condition := Eq(GenRandomUUID(), GenRandomUUID())
-	for _, filter := range []RowFilter{
-		{Where: condition},
-		{Optional: []RowPredicate{{Name: "match", When: condition}}},
-	} {
-		_, err := TryDefineTableRows(src, "sample", RowsSpec{RowFilter: filter}, SelectAll())
-		require.ErrorContains(t, err, "volatile")
-		require.Empty(t, table.Definition().StatementShapes)
-	}
-	_, err := TryDefineTableRead(src, "read", SelectAll(), Select().Where(condition))
+	_, err := TryDefineTableRead(src, "sample_where", SelectAll(), Select().Where(condition).WithList(ReadListSpec{ExactCount: true}))
+	require.ErrorContains(t, err, "volatile")
+	require.Empty(t, table.Definition().StatementShapes)
+	_, err = TryDefineTableRead(src, "sample_opt", SelectAll(), Select().WithList(ReadListSpec{
+		Optional:   []RowPredicate{{Name: "match", When: condition}},
+		ExactCount: true,
+	}))
+	require.ErrorContains(t, err, "volatile")
+	require.Empty(t, table.Definition().StatementShapes)
+	_, err = TryDefineTableRead(src, "read", SelectAll(), Select().Where(condition))
 	require.NoError(t, err)
 }

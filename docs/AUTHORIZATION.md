@@ -51,13 +51,13 @@ Use the same field on `pgxdriver.RunnerOptions`. For a read-only pool, use `stds
 
 The registry signs each call for the receiving session, method, statement and ordered parameters. Registered executions still pass through the session guard, method policy, role and observability hooks. Streams returning rows from a write use the Returning policy. Direct rejects writes, row locks and transaction-level advisory locks before acquiring a connection.
 
-Fixed generated operations include primary-key reads and locks, insert, save, soft delete, physical delete, declared single-row upserts, and declared scalar and grouped aggregates. Registered named-parameter SQL declarations (`DefineSQL`, `DefineSQLExec`, `DefineSQLReturning`, `DefineSQLList`) also sign through the registry's `SQLAuthority` and execute under `DenyLegacySQL`, carrying `AllowedTypes` metadata for bidirectional parameter and result verification. A baseline list or find uses the default ordering and the session's live-row predicate. Strict declarations accept table and column identifiers and default ordering over declared columns with optional direction and null placement. Filter callbacks, run-time string order, dynamic column lists and batch sizes require an explicitly compiled alternative. A fragment-based upsert, `QuerySpec`, hand-written `Statement`, and raw transaction entry are rejected. `ErrLegacySQL` matches `ErrCapabilityDenied`.
+Fixed generated operations include primary-key reads and locks, insert, save, soft delete, physical delete, and declared single-row upserts. Registered named-parameter SQL declarations (`DefineSQL`, `DefineSQLExec`, `DefineSQLReturning`, `DefineSQLList`) and `tabula/plan` declarations also sign through the registry's `SQLAuthority` and execute under `DenyLegacySQL`. Raw SQL text calls and raw transaction entry are rejected with `ErrLegacySQL` (which matches `ErrCapabilityDenied`).
 
 PostgreSQL grants and RLS still apply. A separately acquired database connection has its own privileges. The binary COPY protocol retains its descriptor and session checks, including the independent `DenyCopy` capability.
 
 ## Physical sources for typed plans
 
-`tabula.DefinePlanSource(reg, spec)` registers the table's physical columns and keys. Its baseline privilege list is explicitly empty. Typed plans in `github.com/0xJean/tabula/plan` record their grants on the owning descriptor: `plan.DefineRows` and `plan.DefineRead` record physical grants on their output view's shapes; `plan.DefineTableRows`, `plan.DefineExists`, `plan.DefineUpdateMany` and `plan.DefineDeleteMany` register their shapes on the source table. Mapping a table alone adds no grants. A partial projection requests SELECT on the fields it reads, including any predicate, order and soft-delete fields. A column-free existence query requires SELECT on any column. Bounded exact and first-row reads inherit the same role, scope and locking requirements as their data query. `CollectPrivilegeNeeds` takes the union across the supplied definitions. Use the role's selected shapes from `RoleStatements.Readiness(role)` for `CheckReadiness`, then verify the same assignments with `VerifyRoleStatements`.
+`tabula.DefinePlanSource(reg, spec)` registers the table's physical columns and keys. Its baseline privilege list is explicitly empty. Typed plans in `github.com/0xJean/tabula/plan` record their grants on the owning descriptor: `plan.DefineRead` and `plan.DefineReturning` record physical grants on their output view's shapes; `plan.DefineTableRead`, `plan.DefineExists`, `plan.DefineWrite` and `plan.DefineTableReturning` register their shapes on the source table. Mapping a table alone adds no grants. A partial projection requests SELECT on the fields it reads, including any predicate, order and soft-delete fields. A column-free existence query requires SELECT on any column. Bounded exact and first-row reads inherit the same role, scope and locking requirements as their data query. `CollectPrivilegeNeeds` takes the union across the supplied definitions. Use the role's selected shapes from `RoleStatements.Readiness(role)` for `CheckReadiness`, then verify the same assignments with `VerifyRoleStatements`.
 
 For `UPDATE items SET rank = $1 WHERE id = $2`, the role needs column privileges `UPDATE(rank)` and `SELECT(id)`. A plan that also reads the old rank needs `SELECT(rank)`. Scope-column filters, live-row predicates and version comparisons contribute the columns they read. A `ByRLS` source records the requirement for enabled and forced row security on its physical relation.
 
@@ -108,7 +108,7 @@ Assign each site ID to an entry such as `{"Roles":["docs_reader"]}` in a binding
 
 Inventory records declarations and uses of typed row locks, transaction advisory locks and routine calls. For an indirect plan, supply its owning `Definition` and `Plan`. The registered effect and result cardinality must match the source method. A row lock contributes both SELECT and UPDATE policy access. A routine needs reviewed `Access` or `NoAccess` for its body. Role readiness uses its exact function signature, and a dedicated advisory lock records the privilege for its built-in overload.
 
-For composed queries and aggregates, add `--snapshot statements.sql`, generated with `sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())`. The collector resolves literal descriptor names in direct declarations and single-assignment local or private package handles. A query key such as `list` can be reused on several views. Each role receives the variants registered for its own view and query. An optional `Prefix` selects a subset of those variants.
+For named SQL declarations (`DefineSQL`, `DefineSQLExec`, `DefineSQLReturning`, `DefineSQLList`) and `Rows.Exists`, add `--snapshot statements.sql`, generated with `sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())`. The collector resolves literal descriptor names in direct declarations and single-assignment local or private package handles. An optional `Prefix` selects a subset of registered variants for a `DefineSQLList` declaration.
 
 Use `Definition` for an injected, mutable or exported handle. For example, another package can reassign the exported variable `Items` below. Here `reg` has scope type `struct{}` and `item` maps the `id` key and the `kind` column.
 
@@ -118,25 +118,24 @@ Use `Definition` for an injected, mutable or exported handle. For example, anoth
 var Items = tabula.Define(reg, tabula.TableSpec[item, int64]{
 	Name:     "public.items",
 	ReadOnly: true,
-	GroupBy:  []string{"kind"},
 })
 
-func CountsByKind(ctx context.Context, sess tabula.Session[struct{}]) (map[string]int64, error) {
-	return tabula.CountBy[string](ctx, Items.Bind(sess), "kind", nil)
+func HasItems(ctx context.Context, sess tabula.Session[struct{}]) (bool, error) {
+	return Items.Bind(sess).Exists(ctx)
 }
 ```
 
-Copy the `CountBy` site's `ID` from `tabula inventory --config inventory.json` into the bindings file. Set `Definition` to the descriptor's `TableSpec.Name`. This assigns the registered `public.items/count_by_kind` statement to `items_reader`.
+Copy the `Exists` site's `ID` from `tabula inventory --config inventory.json` into the bindings file. Set `Definition` to the descriptor's `TableSpec.Name`. This assigns the registered `public.items/exists` statement to `items_reader`.
 
 `bindings.json`
 
 ```json
 {
-  "<CountBy site ID>": {"Roles":["items_reader"], "Definition":"public.items"}
+  "<Exists site ID>": {"Roles":["items_reader"], "Definition":"public.items"}
 }
 ```
 
-A missing definition or statement fails the command with the site ID. Declare the pairs needed for automatic scalar verification with, for example, `Aggregates: tabula.ScalarAggregates{Max: []string{"id"}}` in `TableSpec`. The snapshot records the query for live rows and, on a scoped table, both scope variants. Automatic scalar verification requires a literal `nil` filter at the call site. Recollect any inventory saved by an earlier version. Supply named `Variants` for calls with a filter callback, undeclared scalar aggregates, unregistered `Exists` statements, queries compiled with `TryDefineQuery`, or helpers used across several descriptors. Put explicit `Access` requirements on each manual variant. To skip a site verified elsewhere, register the reason in `Exceptions` and use `{"Skip":true}` as its binding.
+A missing definition or statement fails the command with the site ID. On a scoped table, `Exists` expands to both the scoped and unscoped statement variants. Supply named `Variants` for dynamic declaration names or helpers used across several descriptors. Put explicit `Access` requirements on each manual variant. To skip a site verified elsewhere, register the reason in `Exceptions` and use `{"Skip":true}` as its binding.
 
 Consumers can also supply ordinary named statements under each execution role. Both routes use the same workload format.
 
@@ -352,22 +351,24 @@ A live lease keeps its clones between connections. After a worker exits, `PruneC
 
 ## Bind a typed row plan to roles
 
-`CollectSQL` records row-plan declarations and the calls to `Find`, `List`,
-`Count`, `UpdateMany` and `DeleteMany`. For a direct declaration or a
-single-assignment handle it records the owner and plan name. When a factory,
-parameter or mutable handle hides them, set `SQLBinding.Definition` and
-`SQLBinding.Plan` to the reviewed owner and plan name. A binding can use
-`Prefix` to select a registered shape or a dotted key prefix. A `List` site
-includes the matching count for each selected data shape.
+`CollectSQL` records typed plan declarations (`DefineRead`, `DefineTableRead`,
+`DefineExists`, `DefineWrite`, `DefineReturning`, `DefineTableReturning`) and
+bound calls (`Find`, `Page`, `List`, `Count`, `Exists`, `One`, `MaybeOne`,
+`First`, `MaybeFirst`, `*For`, `Exec`, `ExecFor`, `ExecBatch`, `All`, `AllFor`,
+`AllBatch`, `Iter`, `IterFor`) as well as `DefineSQL*` declarations. For a direct
+declaration or a single-assignment handle it records the owner and plan name.
+When a factory, parameter or mutable handle hides them, set
+`SQLBinding.Definition` and `SQLBinding.Plan` to the reviewed owner and plan
+name. A binding can use `Prefix` to select a registered shape or a dotted key
+prefix. A `List` site includes the matching count for each selected data shape.
 
 Typed writes follow the same owner and plan binding. `DefineWrite`,
-`DefineReturning`, `DefineTableReturning`, `DefineUpdateReturning` and
-`DefineDeleteReturning` register complete families, including their `Try`
-partners. `Exec` selects one statement; `ExecBatch` and `AllBatch` select only
-the declared row-count forms. `All` and `Iter` select a non-batch result, while
-the finite mutation methods select their assignment and filter alternatives.
-The output view owns a returned mutation's shapes even when it writes another
-physical relation. Intermediate write builders and common tables are not
+`DefineReturning` and `DefineTableReturning` register complete families,
+including their `Try` partners. `Exec` selects the fixed write shape; `ExecFor`,
+`AllFor` and `IterFor` select named assignment sets and optional filter
+combinations; `ExecBatch` and `AllBatch` select only the declared row-count
+forms. The output view owns a returned mutation's shapes even when it writes
+another physical relation. Intermediate write builders and common tables are not
 separate execution sites; the final shape carries every nested effect and grant.
 
 `BindRolesWithDefinitions` expands the registered keys from the live registry

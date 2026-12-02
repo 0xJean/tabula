@@ -1,53 +1,56 @@
 package tabula
 
-import "strings"
-
-func (d *Table[T, K, S]) record(spec TableSpec[T, K]) {
+func (d *Table[T, K, S]) record() {
 	cols := d.definedColumns()
 	stmts := make(map[string]string)
 	if d.mode.allows(selectOp) {
-		stmts["get"], stmts["count"], stmts["list"] = d.stmt.get, d.stmt.count, d.stmt.list
-		if d.stmt.unscopedGet != d.stmt.get {
+		stmts["get"] = d.stmt.get
+		stmts["count"] = d.stmt.count
+		stmts["count_estimate"] = d.stmt.countEst
+		stmts["list"] = d.stmt.list
+		stmts["exists"] = d.stmt.exists
+		if d.stmt.getMany != "" {
+			stmts["get_many"] = d.stmt.getMany
+		}
+		if d.scope >= 0 {
 			stmts["unscoped_get"] = d.stmt.unscopedGet
+			stmts["unscoped_count"] = d.stmt.unscopedCount
+			stmts["unscoped_list"] = d.stmt.unscopedList
+			stmts["unscoped_exists"] = d.stmt.unscopedExists
+			if d.stmt.unscopedGetMany != "" {
+				stmts["unscoped_get_many"] = d.stmt.unscopedGetMany
+			}
 		}
 	}
 	if !d.readOnly && d.mode.allows(updateOp) {
-		stmts["update"], stmts["lock"] = d.stmt.update, d.stmt.lock
-		if d.stmt.unscopedLock != d.stmt.lock {
+		stmts["update"] = d.stmt.update
+		stmts["update_returning"] = d.stmt.updateRet
+		stmts["lock"] = d.stmt.lock
+		if d.stmt.lockMany != "" {
+			stmts["lock_many"] = d.stmt.lockMany
+		}
+		if d.scope >= 0 {
 			stmts["unscoped_lock"] = d.stmt.unscopedLock
+			if d.stmt.unscopedLockMany != "" {
+				stmts["unscoped_lock_many"] = d.stmt.unscopedLockMany
+			}
 		}
 	}
 	if !d.readOnly && d.mode.allows(insertOp) {
 		stmts["insert"] = d.stmt.insert
+		if d.stmt.insertRet != "" {
+			stmts["insert_returning"] = d.stmt.insertRet
+		}
 	}
 	if d.allowDelete {
 		stmts["delete"] = d.stmt.deleteStmt
-		if d.stmt.unscopedDelete != d.stmt.deleteStmt {
+		if d.scope >= 0 {
 			stmts["unscoped_delete"] = d.stmt.unscopedDelete
 		}
 	}
-	for _, col := range d.groupByOrder {
-		stmts["count_by_"+col] = "SELECT " + col + ", count(*) FROM " + d.name + " WHERE true GROUP BY " + col
-	}
-	var owners map[string]string
-	for fn, col := range spec.Aggregates.columns {
-		if owners == nil {
-			owners = make(map[string]string)
-		}
-		op := strings.ToLower(fn)
-		key := op + "_" + col
-		base := scalarSQL(fn, col, d.name)
-		owner := op + ":" + col
-		stmts[key] = base + d.liveFilter(d.scope >= 0, nil).Where()
-		owners[key] = owner
-		if d.scope >= 0 {
-			stmts["unscoped_"+key] = base + d.liveFilter(false, nil).Where()
-			owners["unscoped_"+key] = owner
-		}
-	}
-	owners = d.registerFixedStatements(stmts, owners)
+	d.registerFixedStatements(stmts)
 	d.entry = d.reg.record(Definition{
-		Name: d.name, Columns: cols, Statements: stmts, StatementQueries: owners,
+		Name: d.name, Columns: cols, Statements: stmts,
 		Privileges: d.derivePrivileges(),
 	}, false)
 }

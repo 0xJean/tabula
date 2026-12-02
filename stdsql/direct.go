@@ -1,32 +1,16 @@
 package stdsql
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/url"
 	"time"
 
 	"github.com/0xJean/tabula"
-	"github.com/0xJean/tabula/internal/direct"
+	"github.com/0xJean/tabula/txcore"
 )
 
-type readQueries struct {
-	db interface {
-		QueryRowContext(context.Context, string, ...any) *sql.Row
-		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	}
-	guard func(string) error
-}
-
-// DirectOption customizes a read-only DirectPool created by Direct.
 type DirectOption func(*directConfig)
-
-// DirectSQLAuthority binds the pool to registered calls issued by a registry.
-// A strict credential also rejects direct SQL text on every session of the pool.
-func DirectSQLAuthority(a tabula.SQLAuthority) DirectOption {
-	return func(c *directConfig) { c.authority = a }
-}
 
 type directConfig struct {
 	authority tabula.SQLAuthority
@@ -34,49 +18,37 @@ type directConfig struct {
 	obs       *tabula.Observer
 }
 
-// DirectSessionKey binds a SessionKey to a DirectPool so every pointer
-// returned by DirectPool.Session carries a valid SessionProof for A4 sealed
-// registries.
+func DirectSQLAuthority(a tabula.SQLAuthority) DirectOption {
+	return func(c *directConfig) { c.authority = a }
+}
+
 func DirectSessionKey(key tabula.SessionKey) DirectOption {
 	return func(c *directConfig) { c.key = key }
 }
 
-// DirectObserver attaches a session-level Observer to a DirectPool.
 func DirectObserver(obs *tabula.Observer) DirectOption {
 	return func(c *directConfig) { c.obs = obs }
 }
 
-// DirectPool owns a database/sql pool of read-only PostgreSQL connections.
 type DirectPool[S any] struct {
 	db   *sql.DB
-	pool *direct.Pool[S]
+	pool *txcore.DirectPool[S]
 }
 
-// Session binds the scope without opening a transaction or checking out a connection.
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S] { return p.pool.Session(scope) }
 
-// SetMaxOpenConns sets the maximum number of open connections to the database.
 func (p *DirectPool[S]) SetMaxOpenConns(n int) { p.db.SetMaxOpenConns(n) }
 
-// SetMaxIdleConns sets the maximum number of idle connections in the pool.
 func (p *DirectPool[S]) SetMaxIdleConns(n int) { p.db.SetMaxIdleConns(n) }
 
-// SetConnMaxLifetime sets the maximum amount of time a connection may be reused.
 func (p *DirectPool[S]) SetConnMaxLifetime(d time.Duration) { p.db.SetConnMaxLifetime(d) }
 
-// SetConnMaxIdleTime sets the maximum amount of time a connection may be idle.
 func (p *DirectPool[S]) SetConnMaxIdleTime(d time.Duration) { p.db.SetConnMaxIdleTime(d) }
 
-// Stats returns database/sql pool statistics.
 func (p *DirectPool[S]) Stats() sql.DBStats { return p.db.Stats() }
 
-// Close releases the underlying connection pool.
 func (p *DirectPool[S]) Close() error { return p.pool.Close() }
 
-// Direct opens a dedicated read-only pool from a PostgreSQL URL and a
-// registered database/sql driver (for example "postgres"). Call Session to
-// bind each request and Close at shutdown. Managed transaction-local variables
-// require a Runner.
 func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts ...DirectOption) (*DirectPool[S], error) {
 	if len(policy.ManagedVars) > 0 || policy.ScopeVars != nil || policy.ContextVars != nil || len(policy.UnscopedVars) > 0 {
 		return nil, errors.New("stdsql.Direct: transaction-local scope variables require a Runner")
@@ -103,14 +75,16 @@ func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts .
 	}
 	return &DirectPool[S]{
 		db: db,
-		pool: direct.NewPoolWithOptions(
-			readQueries{db: db, guard: direct.Guard(policy.GuardQuery)},
-			policy.IsUnscoped,
-			policy.ScopeLog,
-			cfg.key,
-			cfg.authority,
-			cfg.obs,
-			db.Close,
-		),
+		pool: txcore.NewDirectPool(txcore.DirectPoolConfig[S]{
+			Reader:       sqlQueryer{db: db},
+			Guard:        policy.GuardQuery,
+			Hooks:        driverHooks,
+			IsUnscoped:   policy.IsUnscoped,
+			ScopeLog:     policy.ScopeLog,
+			SessionKey:   cfg.key,
+			SQLAuthority: cfg.authority,
+			Observer:     cfg.obs,
+			Close:        db.Close,
+		}),
 	}, nil
 }

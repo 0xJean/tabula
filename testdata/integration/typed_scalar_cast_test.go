@@ -29,8 +29,6 @@ func TestScalarCastMatrix(t *testing.T) {
 		} {
 			from, to := q.CatalogType[string]("pg_catalog", c.from, nil), q.CatalogType[string]("pg_catalog", c.to, nil)
 			slot := plan.Input("value", from)
-			// The textual projection also tests the destination's native output
-			// conversion; dedicated temporal tests scan native time.Time results.
 			value := plan.Cast(to, slot.Expr())
 			if c.to == "date" {
 				c.want = "2024-03-10"

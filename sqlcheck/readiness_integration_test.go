@@ -61,7 +61,6 @@ func TestReadinessPostgres(t *testing.T) {
 	} {
 		mustExec(q)
 	}
-	// A PUBLIC overload, inherited grants and an identity-owned sequence.
 	sig := fn + "(integer, " + schema + ".kind[])"
 	privs, _ := CollectPrivilegeNeeds([]tabula.Definition{{Name: items, Privileges: []tabula.DefinedPrivilege{
 		{Table: items, Privilege: "SELECT", Columns: []string{"id"}},
@@ -77,7 +76,6 @@ func TestReadinessPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, found)
 
-	// The connection checking readiness has no privileges on the target schema.
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()

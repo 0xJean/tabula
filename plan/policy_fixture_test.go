@@ -4,15 +4,13 @@ package plan
 
 import "github.com/0xJean/tabula"
 
-// SignedPolicyFixture exercises the driver policy channel without depending on
-// the graph-builder package. It is absent from production builds and GoDoc.
 func SignedPolicyFixture(name string) (tabula.SQLAuthority, func(tabula.Session[struct{}], int64) (tabula.AuthorizedStatement, error), error) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	table := tabula.DefinePlanSource(reg, tabula.TableSpec[typedItem, int64]{Name: name, RelationScope: tabula.Global()})
 	rel := FromTable(table, "i", tabula.Global())
 	out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	owner := planView(out)
-	c, err := newTypedCompiler(true, rel.source)
+	c, err := newTestCompiler(true, rel.source)
 	if err != nil {
 		return tabula.SQLAuthority{}, nil, err
 	}

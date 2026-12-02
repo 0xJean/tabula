@@ -1,4 +1,3 @@
-// Package joinplans provides registered reads for inventory tests.
 package joinplans
 
 import (
@@ -25,7 +24,6 @@ var id = tplan.FieldOf(i, "id", tplan.Int8())
 var plan, _ = tplan.TryDefineRead(out, "match", tplan.Select(tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr())).
 	From(i).InnerJoin(n, tplan.Eq(id.Expr(), tplan.FieldOf(n, "id", tplan.Int8()).Expr())))
 
-// Definitions returns the registered outputs for role-bound verification.
 func Definitions() []q.ViewDefinition { return registry.DefinedViews() }
 
 func use(ctx context.Context, s q.Session[struct{}]) { _, _ = plan.Bind(s).Find(ctx) }

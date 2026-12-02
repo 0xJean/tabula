@@ -50,8 +50,6 @@ func (r *pgxTraceRec) snapshot() []pgxTraceEvent {
 	return out
 }
 
-// The caller holds an open cursor. Timing out unwinds the iteration so a
-// regression can release the blocked operation and finish the test.
 func requireSessionBusy(t *testing.T, op func() error) {
 	t.Helper()
 	result := make(chan error, 1)
@@ -128,7 +126,6 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	tbl := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: schema + ".items", Order: "id ASC"})
 	require.NoError(t, reg.Seal(key))
 
-	// Registry denying CopyFrom and unscoped writes (A6).
 	denyReg := tabula.NewRegistry(tabula.RegistryConfig[scope]{
 		SessionKey: key,
 		Deny:       tabula.DenyCopy | tabula.DenyUnscopedWrites,
@@ -181,20 +178,18 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Separate stdsql runner to verify cross-module ErrNested detection (A1).
 	stdRunner, err := stdsql.NewRunner(new(sql.DB), stdsql.ScopePolicy[scope]{}, stdsql.RunnerOptions{})
 	require.NoError(t, err)
 
 	reqCtx := context.WithValue(ctx, ctxKey{}, "pgx-req-7")
 
-	// 1. Role, timeouts, guard, cross-module ErrNested, Savepoint child proof, CopyFrom checks, BeforeCommit.
 	var retained *pgxdriver.Session[scope]
 	var retainedChildSP *pgxdriver.Session[scope]
 	require.NoError(t, runner.WithinWith(reqCtx, "t1", pgxdriver.RunOptions[scope]{
 		BeforeCommit: func(bCtx context.Context, bs *pgxdriver.Session[scope]) error {
 			_, closedErr := retained.Exec(bCtx, "SELECT 1")
 			require.ErrorIs(t, closedErr, tabula.ErrSessionClosed)
-			_, cnt, err := tbl.Bind(bs).List(bCtx, nil, tabula.Listing{})
+			cnt, err := tbl.Bind(bs).Count(bCtx)
 			require.NoError(t, err)
 			require.Equal(t, int64(2), cnt)
 			return nil
@@ -209,7 +204,6 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		require.Equal(t, "scoped", appMode)
 		require.Equal(t, "pgx-req-7", appReq)
 
-		// Built-in guard rejects SET ROLE, set_config, timeout overrides, and transaction-ending commands.
 		for _, bad := range []string{
 			"SET ROLE postgres",
 			"SELECT set_config('demo.scope', 't2', true)",
@@ -222,22 +216,19 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 			_, gErr := s.Exec(txCtx, bad)
 			require.ErrorIs(t, gErr, tabula.ErrForbiddenStatement, bad)
 		}
-		// Transaction role and scope variables must remain intact after rejected transaction control.
 		require.NoError(t, s.Scan(txCtx, `SELECT current_user, current_setting('demo.scope')`, nil, &curRole, &appScope))
 		require.Equal(t, roleName, curRole)
 		require.Equal(t, "t1", appScope)
 
-		// Cross-module ErrNested: stdsql runner must reject pgxdriver's marked context before BEGIN.
 		require.ErrorIs(t, stdRunner.Within(txCtx, "t1", func(context.Context, *stdsql.Session[scope]) error {
 			return nil
 		}), tabula.ErrNested)
 
-		// Savepoint child receives fresh proof (A4) and is closed after Savepoint returns.
 		require.NoError(t, s.Savepoint(txCtx, func(spCtx context.Context, child *pgxdriver.Session[scope]) error {
 			retainedChildSP = child
 			row := item{Tenant: "t1", Label: "sp-child", SecretToken: "hidden-secret"}
 			require.NoError(t, tbl.Bind(child).Insert(spCtx, &row))
-			for got, err := range tbl.Bind(child).Iter(spCtx, nil, tabula.Listing{}) {
+			for got, err := range tbl.Bind(child).Iter(spCtx) {
 				require.NoError(t, err)
 				requireSessionBusy(t, func() error {
 					_, err := tbl.Bind(child).Get(spCtx, got.ID)
@@ -257,11 +248,9 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		_, childClosedErr := retainedChildSP.Exec(txCtx, "SELECT 1")
 		require.ErrorIs(t, childClosedErr, tabula.ErrSessionClosed)
 
-		// CopyFrom checks DenyCopy BEFORE empty-input shortcut (A6).
 		_, err := pgxdriver.CopyFrom(txCtx, s, denyTbl, nil)
 		require.ErrorIs(t, err, tabula.ErrCapabilityDenied)
 
-		// CopyFrom checks ErrForeignSession BEFORE empty-input shortcut (A4).
 		unsealedTx, err := pool.Begin(tabula.WithoutTransaction(txCtx))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = unsealedTx.Rollback(context.Background()) })
@@ -269,7 +258,6 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		_, err = pgxdriver.CopyFrom(txCtx, unsealedSess, tbl, nil)
 		require.ErrorIs(t, err, tabula.ErrForeignSession)
 
-		// CopyFrom succeeds with sealed session.
 		n, err := pgxdriver.CopyFrom(txCtx, s, tbl, []item{{Tenant: "t1", Label: "copied"}})
 		require.NoError(t, err)
 		require.Equal(t, int64(1), n)
@@ -277,24 +265,20 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	}))
 	_, err = retained.Exec(ctx, "SELECT 1")
 	require.ErrorIs(t, err, tabula.ErrSessionClosed)
-	// Empty CopyFrom on closed valid session returns ErrSessionClosed.
 	_, err = pgxdriver.CopyFrom(ctx, retained, tbl, nil)
 	require.ErrorIs(t, err, tabula.ErrSessionClosed)
 
-	// B1: Runner owned Tracer so Registry didn't double-trace; secrets redacted.
 	require.Empty(t, regTrace.snapshot())
 	require.NotEmpty(t, runnerTrace.snapshot())
 	require.NotContains(t, runnerLogBuf.String(), "hidden-secret")
 	require.Contains(t, runnerLogBuf.String(), "[redacted]")
 
-	// 2. CopyFrom enforces DenyUnscopedWrites before empty-input shortcut.
 	require.NoError(t, runner.Within(reqCtx, "all", func(txCtx context.Context, s *pgxdriver.Session[scope]) error {
 		_, err := pgxdriver.CopyFrom(txCtx, s, unscopedDenyTbl, nil)
 		require.ErrorIs(t, err, tabula.ErrCapabilityDenied)
 		return nil
 	}))
 
-	// 3. A3 WithinShared: scoped -> unscoped -> scoped + savepoint rollback + same handle + child invalidation.
 	var sharedChild *pgxdriver.Session[scope]
 	require.NoError(t, runner.WithinShared(reqCtx, func(txCtx context.Context, sh *pgxdriver.Shared[scope]) error {
 		s1 := sh.Scoped("t1")
@@ -312,7 +296,7 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		checkVars(all, "", "unscoped")
 		checkVars(s2, "t2", "scoped")
 
-		for got, err := range tbl.Bind(s1).Iter(txCtx, nil, tabula.Listing{}) {
+		for got, err := range tbl.Bind(s1).Iter(txCtx) {
 			require.NoError(t, err)
 			requireSessionBusy(t, func() error {
 				_, err := tbl.Bind(sh.Unscoped()).Get(txCtx, got.ID)
@@ -325,7 +309,6 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 		}
 		checkVars(s1, "t1", "scoped")
 
-		// Nested savepoint rollback inside WithinShared followed by reusing s1.
 		spErr := s2.Savepoint(txCtx, func(spCtx context.Context, child *pgxdriver.Session[scope]) error {
 			checkVars(child, "t2", "scoped")
 			return errors.New("rollback pgx sp")
@@ -337,7 +320,6 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	_, err = sharedChild.Exec(ctx, "SELECT 1")
 	require.ErrorIs(t, err, tabula.ErrSessionClosed)
 
-	// 4. A5 ExposeTx: WithinRaw.
 	rawRunner, err := pgxdriver.NewRunner(pool, policy, pgxdriver.RunnerOptions{
 		Role:       roleName,
 		SessionKey: key,
@@ -346,15 +328,14 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rawRunner.WithinRaw(reqCtx, "t1", func(txCtx context.Context, rs *pgxdriver.RawSession[scope]) error {
 		require.NotNil(t, rs.Tx())
-		_, c1, err := tbl.Bind(rs).List(txCtx, nil, tabula.Listing{})
+		c1, err := tbl.Bind(rs).Count(txCtx)
 		require.NoError(t, err)
-		_, c2, err := tbl.Bind(rs.Session()).List(txCtx, nil, tabula.Listing{})
+		c2, err := tbl.Bind(rs.Session()).Count(txCtx)
 		require.NoError(t, err)
 		require.Equal(t, c1, c2)
 		return nil
 	}))
 
-	// 5. A4 Keyed DirectWithConfig preserves native pgxpool.Config options + read-only + signing.
 	keyedDirect, err := pgxdriver.DirectWithConfig(ctx, dsn, pgxdriver.ScopePolicy[scope]{}, pgxdriver.DirectConfig{
 		SessionKey: key,
 	}, func(cfg *pgxpool.Config) {
@@ -364,21 +345,19 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = keyedDirect.Close() })
 	require.Equal(t, int32(3), keyedDirect.Stat().MaxConns())
-	_, c, err := tbl.Bind(keyedDirect.Session("t1")).List(ctx, nil, tabula.Listing{})
+	c, err := tbl.Bind(keyedDirect.Session("t1")).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), c)
 	var roOn bool
 	require.NoError(t, keyedDirect.Session("t1").Scan(ctx, "SELECT current_setting('transaction_read_only')::bool", nil, &roOn))
 	require.True(t, roOn)
 
-	// Unkeyed Direct is rejected by sealed registry.
 	unkeyedDirect, err := pgxdriver.Direct(ctx, dsn, pgxdriver.ScopePolicy[scope]{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = unkeyedDirect.Close() })
-	_, _, err = tbl.Bind(unkeyedDirect.Session("t1")).List(ctx, nil, tabula.Listing{})
+	_, err = tbl.Bind(unkeyedDirect.Session("t1")).Count(ctx)
 	require.ErrorIs(t, err, tabula.ErrForeignSession)
 
-	// 6. A7 WithinRetry retries and invalidates prior handle.
 	var retryAttempts int
 	var prevSess *pgxdriver.Session[scope]
 	transient := errors.New("pgx transient")
@@ -398,7 +377,6 @@ func TestV031PgxRoleRunnerSharedSealedCopyAndCrossDriverNesting(t *testing.T) {
 	}))
 	require.Equal(t, 2, retryAttempts)
 
-	// Verify trace captured CopyFrom and inline SQL.
 	var sawCopy, sawInline bool
 	for _, ev := range runnerTrace.snapshot() {
 		if ev.info.Action == "copy" {

@@ -11,34 +11,22 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// MinimizeConfig selects one role and its complete planning workload. Keep
-// pins runtime requirements, including requirements from outside the workload.
-// Granularity defaults to GranularityAll (TABLE, COLUMN, SEQUENCE, FUNCTION)
-// and may be set to GranularityTable to trial only TABLE, SEQUENCE and FUNCTION grants.
 type MinimizeConfig struct {
 	Role        string
 	Schemas     []string
 	Granularity GrantGranularity `json:",omitempty"`
 	Statements  []Statement
 	Keep        []Grant
-	// Current, if supplied, must match the live direct ACL exactly.
-	Current []Grant
-	// Runtime probes supplement planning for specified privileges.
-	Runtime []RuntimeProbe
+	Current     []Grant
+	Runtime     []RuntimeProbe
 }
 
-// RuntimeProbe is a positive execution witness on a disposable fixture. Covers
-// names the runtime privileges for which the application considers it evidence.
-// Each probe runs as Role with Vars in a separate rolled-back savepoint.
 type RuntimeProbe struct {
 	BehaviorStatement
 	Vars   map[string]string
 	Covers []Grant
 }
 
-// Minimum records a deterministic, inclusion-minimal set for the tested DML
-// privileges, plus pinned and unobservable privileges. Unverified lists
-// surviving privileges for which planning alone is insufficient evidence.
 type Minimum struct {
 	Kept, Removed, Unverified []Grant
 	GrantSQL, RevokeSQL       []string
@@ -70,9 +58,6 @@ func (cfg MinimizeConfig) verify(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// MinimizeGrants tries cumulative RESTRICT revocations in an always-rolled-back
-// transaction. It verifies the baseline, each candidate and the final workload.
-// A trial that fails for a non-permission reason aborts the audit.
 func MinimizeGrants(ctx context.Context, db *sql.DB, cfg MinimizeConfig) (Minimum, error) {
 	var result Minimum
 	if err := (RoleStatements{cfg.Role: cfg.Statements}).validate(); err != nil {
@@ -135,7 +120,6 @@ func MinimizeGrants(ctx context.Context, db *sql.DB, cfg MinimizeConfig) (Minimu
 		}
 	}
 	kept := slices.Clone(original)
-	// Try removing broad table-level grants before their narrower alternatives.
 	trials := slices.Clone(original)
 	slices.SortStableFunc(trials, func(a, b Grant) int {
 		if a.Kind == b.Kind {

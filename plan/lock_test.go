@@ -1,13 +1,12 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,23 +18,23 @@ func TestTypedRowLockModes(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[customTenant]{})
 	view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	table := tabula.Define(reg, tabula.TableSpec[typedItem, int64]{Name: "public.items", RelationScope: tabula.Global()})
-	src := FromTable(table, `i"d`, tabula.Global())
+	layout := MapTable(table)
+	source := layout.As(`i"d`)
+	src := source.Rel()
 	id := FieldOf(src, "id", Int8()).Expr()
 	slot := Input("id", Int8())
-	source := RowsFrom(table, src)
 	projection := Project(Output(view, "id", Int8()), id)
-	spec := RowsSpec{RowFilter: RowFilter{Where: Eq(id, slot.Expr())}}
+	base := Select(projection).From(source).Where(Eq(id, slot.Expr()))
 	for strength, prefix := range map[RowLockStrength]string{ForUpdate: "UPDATE", ForNoKeyUpdate: "NO KEY UPDATE", ForShare: "SHARE", ForKeyShare: "KEY SHARE"} {
 		for wait, suffix := range map[LockWait]string{Wait: "", SkipLocked: " SKIP LOCKED", NoWait: " NOWAIT"} {
-			spec.Lock = ForRows(strength, src, wait)
 			key := fmt.Sprintf("lock_%d_%d", strength, wait)
-			p := DefineRows(view, key, source, spec, projection)
+			p := DefineRead(view, key, base.Lock(ForRows(strength, src, wait)))
 			shape, err := p.family.variant(false, nil, "data")
 			require.NoError(t, err)
-			require.Equal(t, `SELECT "i""d"."id" AS "id" FROM "public"."items" AS "i""d" WHERE ("i""d"."id" = CAST($1 AS "pg_catalog"."int8")) FOR `+prefix+` OF "i""d"`+suffix, shape.compiled.SQL)
+			require.Equal(t, `SELECT "_tabula_0"."id" AS "id" FROM "public"."items" AS "_tabula_0" WHERE ("_tabula_0"."id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."int8")) FOR `+prefix+` OF "_tabula_0"`+suffix, shape.compiled.SQL)
 			require.Equal(t, []string{`"public"."items"`}, shape.shape.AnyColumnUpdate)
 			require.Equal(t, tabula.EffectRowLock|tabula.EffectRead, shape.shape.Effects)
-			require.Equal(t, []tabula.DefinedPrivilege{{Table: `"public"."items"`, Privilege: "SELECT", Columns: []string{"id"}}}, shape.shape.Privileges)
+			require.Contains(t, shape.shape.Privileges, tabula.DefinedPrivilege{Table: `"public"."items"`, Privilege: "SELECT", Columns: []string{"id"}})
 			require.Equal(t, []tabula.ShapeAccess{{Relation: `"public"."items"`, Command: "SELECT"}}, shape.shape.Access)
 			require.Equal(t, key, view.Definition().StatementQueries[shape.compiled.Key])
 		}
@@ -43,32 +42,26 @@ func TestTypedRowLockModes(t *testing.T) {
 
 	before := view.Definition()
 	for _, lock := range []RowLock{ForRows(0, src, Wait), ForRows(ForUpdate, src, Try), ForRows(0, Rel[typedItem]{}, 0)} {
-		spec.Lock = lock
-		_, err := TryDefineRows(view, "invalid", source, spec, projection)
+		_, err := TryDefineRead(view, "invalid", base.Lock(lock))
 		require.Error(t, err)
 	}
 	another := FromTable(table, `i"d`, tabula.Global())
-	spec.Lock = ForRows(ForUpdate, another, Wait)
-	_, err := TryDefineRows(view, "invalid", source, spec, projection)
-	require.ErrorContains(t, err, "outside")
-	c, err := newTypedCompiler(false, src.source)
+	badLock := ForRows(ForUpdate, another, Wait)
+	_, err := TryDefineRead(view, "invalid", base.Lock(badLock))
+	require.ErrorContains(t, err, "visible physical occurrence")
+	c, err := newTestCompiler(false, src.source)
 	require.NoError(t, err)
-	_, err = spec.Lock.clause(c, new(tabula.StatementShape))
+	_, err = badLock.clause(c, new(tabula.StatementShape))
 	require.ErrorContains(t, err, "outside")
 	require.Equal(t, before, view.Definition())
-	spec.Lock = ForRows(ForShare, src, Wait)
-	_, err = TryDefineRows(view, "aggregate", source, spec, Project(Output(view, "id", Int8()), CountAll()))
-	require.ErrorContains(t, err, "aggregate")
-	spec.GroupBy = []RowColumn{FieldOf(src, "id", Int8()).Column()}
-	_, err = TryDefineRows(view, "grouped", source, spec, projection)
+	shareLock := ForRows(ForShare, src, Wait)
+	_, err = TryDefineRead(view, "aggregate", Select(Project(Output(view, "id", Int8()), CountAll())).From(source).Lock(shareLock))
+	require.ErrorContains(t, err, "row locks")
+	_, err = TryDefineRead(view, "grouped", base.GroupBy(FieldOf(src, "id", Int8()).Column()).Lock(shareLock))
 	require.ErrorContains(t, err, "ungrouped")
-	spec.GroupBy = nil
-	spec.WithExists = true
-	_, err = TryDefineRows(view, "summary", source, spec, projection)
+	_, err = TryDefineRead(view, "summary", base.Lock(shareLock).WithList(ReadListSpec{WithExists: true}))
 	require.ErrorContains(t, err, "WithExists")
-	spec.WithExists = false
-	spec.Where = Input("flag", tabula.CatalogType[bool]("public", "choice", nil)).Expr()
-	_, err = TryDefineRows(view, "not_boolean", source, spec, projection)
+	_, err = TryDefineRead(view, "not_boolean", Select(projection).From(source).Where(Input("flag", tabula.CatalogType[bool]("public", "choice", nil)).Expr()).Lock(shareLock))
 	require.ErrorContains(t, err, "pg_catalog.bool")
 	require.Equal(t, before, view.Definition())
 
@@ -77,9 +70,9 @@ func TestTypedRowLockModes(t *testing.T) {
 		{Name: "public.notes", RelationScope: tabula.Global(), WriteMode: tabula.WriteInsertOnly},
 	} {
 		table := tabula.Define(reg, mode)
-		src := FromTable(table, "i", tabula.Global())
-		_, err := TryDefineRows(view, "denied", RowsFrom(table, src), RowsSpec{Lock: ForRows(ForShare, src, Wait)},
-			Project(Output(view, "id", Int8()), FieldOf(src, "id", Int8()).Expr()))
+		s := MapTable(table).As("i")
+		_, err := TryDefineRead(view, "denied",
+			Select(Project(Output(view, "id", Int8()), FieldOf(s.Rel(), "id", Int8()).Expr())).From(s).Lock(ForRows(ForShare, s.Rel(), Wait)))
 		if mode.ReadOnly {
 			require.ErrorIs(t, err, tabula.ErrReadOnly)
 		} else {
@@ -97,19 +90,18 @@ func TestTypedRowLockScopeAndVisibility(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[customTenant]{})
 	view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	table := tabula.Define(reg, tabula.TableSpec[scoped, int64]{Name: "public.items", SoftDelete: &tabula.SoftDelete{DeletedValue: "removed", AliveValue: `open'\entry`}})
-	src := FromTable(table, "i", tabula.ByScopeColumn())
+	require.Panics(t, func() { MapTable(table) })
+	source := MapTable(table, ColumnType("group_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil))).As("i")
+	src := source.Rel()
 	id := FieldOf(src, "id", Int8()).Expr()
 	slot := Input("id", Int8())
-	require.Panics(t, func() { RowsFrom(table, src) })
-	source := RowsFrom(table, src, FieldOf(src, "group_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil)).Column())
-	spec := RowsSpec{Lock: ForRows(ForUpdate, src, Wait), RowFilter: RowFilter{Where: Eq(id, slot.Expr())}}
-	plan := DefineRows(view, "scoped", source, spec, Project(Output(view, "id", Int8()), id))
+	plan := DefineRead(view, "scoped", Select(Project(Output(view, "id", Int8()), id)).From(source).Where(Eq(id, slot.Expr())).Lock(ForRows(ForUpdate, src, Wait)))
 	def := view.Definition()
-	require.Contains(t, def.Statements["scoped.scoped.data"], `("i"."group_id" = CAST($1 AS "pg_catalog"."text")) AND ("i"."status" = CAST($2 AS "pg_catalog"."text")) AND ("i"."id" = CAST($3 AS "pg_catalog"."int8"))`)
-	require.Equal(t, []string{"group_id", "id", "status"}, def.StatementShapes["scoped.scoped.data"].Privileges[0].Columns)
+	require.Contains(t, def.Statements["scoped.scoped.data"], `("_tabula_0"."group_id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."text")) AND ("_tabula_0"."status" OPERATOR(pg_catalog.=) CAST($2 AS "pg_catalog"."text")) AND ("_tabula_0"."id" OPERATOR(pg_catalog.=) CAST($3 AS "pg_catalog"."int8"))`)
+	require.Contains(t, def.StatementShapes["scoped.scoped.data"].Privileges, tabula.DefinedPrivilege{Table: `"public"."items"`, Privilege: "SELECT", Columns: []string{"group_id", "id", "status"}})
 	s := &routineSession{authority: reg.SQLAuthority(), method: tabula.CallEach}
 	s.unscoped = true
-	_, err := plan.Bind(s).Find(t.Context(), RowChoice{}, BindValue(slot, 1))
+	_, err := plan.Bind(s).Find(t.Context(), BindValue(slot, 1))
 	require.ErrorContains(t, err, "unregistered")
 	require.Zero(t, s.calls)
 }
@@ -123,25 +115,22 @@ func lockStatusSnapshot[V any](t *testing.T, kind tabula.PGType[V], deleted, ali
 	reg := tabula.NewRegistry(tabula.RegistryConfig[customTenant]{})
 	view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	table := tabula.Define(reg, tabula.TableSpec[record, int64]{Name: "public.items", RelationScope: tabula.Global(), SoftDelete: &tabula.SoftDelete{DeletedValue: deleted, AliveValue: alive}})
-	rel := FromTable(table, "i", tabula.Global())
-	id := FieldOf(rel, "id", Int8())
-	status := FieldOf(rel, "status", kind)
-	spec := RowsSpec{Lock: ForRows(ForUpdate, rel, Wait)}
-	p := DefineRows(view, "visible", RowsFrom(table, rel, status.Column()), spec, Project(Output(view, "id", Int8()), id.Expr()))
+	source := MapTable(table, ColumnType("status", kind)).As("i")
+	id := FieldOf(source.Rel(), "id", Int8())
+	p := DefineRead(view, "visible", Select(Project(Output(view, "id", Int8()), id.Expr())).From(source).Lock(ForRows(ForUpdate, source.Rel(), Wait)))
 	def := view.Definition()
 	shape := def.StatementShapes["visible.global.data"]
-	require.Contains(t, def.Statements["visible.global.data"], `("i"."status" `+operator+" CAST($1 AS "+typeID(kind).Qualified()+"))")
-	require.Equal(t, []tabula.ShapeInput{{Name: "@live", Type: typeID(kind).Qualified(), Secret: true}}, shape.Inputs)
+	require.Contains(t, def.Statements["visible.global.data"], `("_tabula_0"."status" OPERATOR(pg_catalog.`+operator+`) CAST($1 AS `+typeID(kind).Qualified()+`))`)
+	require.Equal(t, []tabula.ShapeInput{{Name: "@1:@live", Type: typeID(kind).Qualified(), Secret: true}}, shape.Inputs)
 	require.Contains(t, shape.PhysicalColumns, tabula.ShapeColumn{Relation: `"public"."items"`, Name: "status", Type: typeID(kind).Qualified()})
 	require.Contains(t, shape.SchemaUsage, typeID(kind).Schema)
 	s := &routineSession{authority: reg.SQLAuthority(), method: tabula.CallEach}
-	_, err := p.Bind(s).Find(t.Context(), RowChoice{})
+	_, err := p.Bind(s).Find(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []any{want}, s.lastArgs)
-	_, err = p.Bind(s).Find(t.Context(), RowChoice{}, BindValue(Input("@live", kind), *new(V)))
+	_, err = p.Bind(s).Find(t.Context(), BindValue(Input("@live", kind), *new(V)))
 	require.Error(t, err)
 	require.Equal(t, 1, s.calls)
-	require.Panics(t, func() { RowsFrom(table, rel, id.Column()) })
 	return def
 }
 
@@ -164,13 +153,12 @@ func TestTypedLockTimestampVisibility(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[customTenant]{})
 	view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	table := tabula.Define(reg, tabula.TableSpec[record, int64]{Name: "public.items", RelationScope: tabula.Global()})
-	rel := FromTable(table, "i", tabula.Global())
-	id := FieldOf(rel, "id", Int8()).Expr()
-	DefineRows(view, "visible", RowsFrom(table, rel), RowsSpec{Lock: ForRows(ForShare, rel, Wait)},
-		Project(Output(view, "id", Int8()), id))
+	source := MapTable(table).As("i")
+	id := FieldOf(source.Rel(), "id", Int8()).Expr()
+	DefineRead(view, "visible", Select(Project(Output(view, "id", Int8()), id)).From(source).Lock(ForRows(ForShare, source.Rel(), Wait)))
 	def := view.Definition()
 	const key = "visible.global.data"
-	require.Contains(t, def.Statements[key], `("i"."removed" IS NULL)`)
+	require.Contains(t, def.Statements[key], `("_tabula_0"."removed" IS NULL)`)
 	require.Empty(t, def.StatementShapes[key].Inputs)
 	require.Contains(t, def.StatementShapes[key].PhysicalColumns, tabula.ShapeColumn{Relation: `"public"."items"`, Name: "removed", Type: typeID(Timestamptz()).Qualified()})
 }

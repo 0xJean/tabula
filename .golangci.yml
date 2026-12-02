@@ -7,7 +7,9 @@ linters:
   default: standard
   enable:
     - errorlint
+    - gocheckcompilerdirectives
     - misspell
+    - nolintlint
     - revive
     - rowserrcheck
     - sqlclosecheck
@@ -51,6 +53,9 @@ linters:
           - errorlint
           - rowserrcheck
           - sqlclosecheck
+      - path: ^stdsql/stdsql\.go$
+        linters:
+          - rowserrcheck
 
 formatters:
   enable:

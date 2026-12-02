@@ -44,7 +44,6 @@ func TestIsRetryableAndRetry(t *testing.T) {
 	require.Equal(t, 3, attempts)
 	require.Equal(t, []time.Duration{10 * time.Millisecond, 20 * time.Millisecond}, sleeps)
 
-	// Non-retryable error stops immediately without sleeping.
 	sleeps = nil
 	attempts = 0
 	err = Retry(t.Context(), RetryConfig{
@@ -61,7 +60,6 @@ func TestIsRetryableAndRetry(t *testing.T) {
 	require.Equal(t, 1, attempts)
 	require.Empty(t, sleeps)
 
-	// Exhausting MaxAttempts returns the final error.
 	attempts = 0
 	err = Retry(t.Context(), RetryConfig{
 		MaxAttempts: 2,
@@ -73,7 +71,6 @@ func TestIsRetryableAndRetry(t *testing.T) {
 	require.ErrorIs(t, err, ErrDeadlock)
 	require.Equal(t, 2, attempts)
 
-	// Canceled context stops immediately.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err = Retry(ctx, RetryConfig{MaxAttempts: 3}, func(_ context.Context) error {

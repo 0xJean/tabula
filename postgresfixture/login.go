@@ -18,17 +18,11 @@ import (
 	"unicode/utf8"
 )
 
-// LoginRoleOptions configures a temporary LOGIN on a disposable cluster.
-// MemberOf lists exact catalog names of existing roles. Inherit defaults to
-// false. ConnectionLimit defaults to unlimited (nil or -1); zero denies
-// ordinary connections. The login receives no administrative attributes.
 type LoginRoleOptions struct {
 	MemberOf        []string
 	Inherit         bool
 	ConnectionLimit *int
-	// Label optionally appends 1–25 ASCII lowercase letters, digits or
-	// underscores to the generated name. Empty preserves the unlabeled form.
-	Label string
+	Label           string
 }
 
 const (
@@ -83,9 +77,6 @@ func quoteLoginIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// LoginRole owns a session advisory lock on a dedicated maintenance connection.
-// It can be used across multiple clones and test cases until Release. The
-// admin pool needs one slot per live login in addition to its working slots.
 type LoginRole struct {
 	name  string
 	lease *loginLease
@@ -100,12 +91,8 @@ type loginLease struct {
 	released bool
 }
 
-// Name returns the generated PostgreSQL login name.
 func (r *LoginRole) Name() string { return r.name }
 
-// Password returns the random login password. It returns an empty string
-// after Release has been called. Pass it directly to the test client's
-// connection settings and keep credentials out of logs and fixture files.
 func (r *LoginRole) Password() string {
 	if r == nil || r.lease == nil {
 		return ""
@@ -115,10 +102,6 @@ func (r *LoginRole) Password() string {
 	return r.lease.password
 }
 
-// AcquireLoginRole creates a fresh process login. Supply a direct or
-// session-pooled connection to the same maintenance database used by Prune.
-// The host grants CONNECT to the login when preparing each test database.
-// Losing the pinned server connection ends the lease.
 func (f Fixture) AcquireLoginRole(ctx context.Context, opts LoginRoleOptions) (*LoginRole, error) {
 	if f.Admin == nil {
 		return nil, errors.New("fixture login requires Admin")
@@ -142,7 +125,6 @@ func (f Fixture) AcquireLoginRole(ctx context.Context, opts LoginRoleOptions) (*
 	}
 	oid, err := createLogin(ctx, conn, name, attrs, verifier)
 	if err != nil {
-		// Includes an ambiguous commit: a committed role already has its mark.
 		discardConn(conn)
 		return nil, err
 	}
@@ -150,8 +132,6 @@ func (f Fixture) AcquireLoginRole(ctx context.Context, opts LoginRoleOptions) (*
 }
 
 func createLogin(ctx context.Context, conn *sql.Conn, name, attrs, verifier string) (int64, error) {
-	// This connection is discarded at lease end. Its session settings and
-	// advisory lock must never be inherited by another pool user.
 	if _, err := conn.ExecContext(ctx, "SET idle_session_timeout = 0"); err != nil {
 		return 0, err
 	}
@@ -163,8 +143,6 @@ func createLogin(ctx context.Context, conn *sql.Conn, name, attrs, verifier stri
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// CREATE ROLE accepts no bind parameters. The name and verifier use fixed
-	// generated alphabets; attrs quotes each validated membership identifier.
 	if _, err = tx.ExecContext(ctx, "CREATE ROLE "+quoteLoginIdent(name)+" "+attrs+" PASSWORD '"+verifier+"'"); err != nil {
 		return 0, err
 	}
@@ -179,16 +157,11 @@ func createLogin(ctx context.Context, conn *sql.Conn, name, attrs, verifier stri
 	return oid, tx.Commit()
 }
 
-// Only validated fixture names, numeric OIDs and server timestamps enter marks.
 func commentLogin(ctx context.Context, tx *sql.Tx, name, mark string) error {
 	_, err := tx.ExecContext(ctx, "COMMENT ON ROLE "+quoteLoginIdent(name)+" IS '"+mark+"'")
 	return err
 }
 
-// Release removes the login and its direct database CONNECT grants. Close
-// its business connections first. The first call retires the credentials and
-// disposes of the pinned backend even on error. A later Release or Prune can
-// retry cleanup. Releasing an already removed login succeeds.
 func (r *LoginRole) Release(ctx context.Context) error {
 	if r == nil || r.lease == nil {
 		return errors.New("uninitialized fixture login")
@@ -216,8 +189,6 @@ func (r *LoginRole) Release(ctx context.Context) error {
 	return err
 }
 
-// PostgreSQL accepts a SCRAM verifier in CREATE ROLE. Only this verifier,
-// never the randomly generated plaintext password, is sent in utility SQL.
 func scramVerifier(password string) (string, error) {
 	const iterations = 4096
 	var salt [16]byte

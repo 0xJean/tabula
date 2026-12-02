@@ -1,10 +1,9 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"testing"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,10 +31,10 @@ func TestExplicitJoinScopeAndNullability(t *testing.T) {
 	def := out.Definition()
 	require.Len(t, def.Statements, 2)
 	const shape = "pairs.scoped.data"
-	require.Equal(t, `SELECT "a"."id" AS "id", "b"."id" AS "other" FROM "public"."items" AS "a" LEFT JOIN "public"."items" AS "b" ON ("a"."id" = "b"."id") AND ("b"."scope_id" = CAST($1 AS "pg_catalog"."int4")) WHERE ("a"."scope_id" = CAST($1 AS "pg_catalog"."int4")) AND ("a"."id" >= CAST($2 AS "pg_catalog"."int8")) ORDER BY "a"."id" ASC NULLS LAST`, def.Statements[shape])
+	require.Equal(t, `SELECT "_tabula_0"."id" AS "id", "_tabula_1"."id" AS "other" FROM "public"."items" AS "_tabula_0" LEFT JOIN "public"."items" AS "_tabula_1" ON ("_tabula_0"."id" OPERATOR(pg_catalog.=) "_tabula_1"."id") AND ("_tabula_1"."scope_id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."int4")) WHERE ("_tabula_0"."scope_id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."int4")) AND ("_tabula_0"."id" OPERATOR(pg_catalog.>=) CAST($2 AS "pg_catalog"."int8")) ORDER BY "_tabula_0"."id" ASC NULLS LAST`, def.Statements[shape])
 	s := def.StatementShapes[shape]
 	require.Equal(t, []tabula.ShapeField{{Name: "id", Type: typeID(Int8()).Qualified()}, {Name: "other", Type: typeID(Int8()).Qualified(), Nullable: true}}, s.Result)
-	require.Equal(t, []tabula.ShapeInput{{Name: "scope", Type: typeID(Int4()).Qualified(), Scope: true}, {Name: "key", Type: typeID(Int8()).Qualified()}}, s.Inputs)
+	require.Equal(t, []tabula.ShapeInput{{Name: "scope", Type: typeID(Int4()).Qualified(), Scope: true}, {Name: "@2:key", Type: typeID(Int8()).Qualified()}}, s.Inputs)
 	require.Equal(t, []tabula.ShapeAccess{{Relation: `"public"."items"`, Command: "SELECT"}}, s.Access)
 	require.True(t, def.StatementShapes["pairs.unscoped.data"].UnscopedOnly)
 	require.NotContains(t, def.Statements["pairs.unscoped.data"], "scope_id")
@@ -64,21 +63,22 @@ func TestExplicitJoinScopeAndNullability(t *testing.T) {
 	_, err = TryDefineRead(strict, "count", Select(Project(Output(strict, "id", Int8()), CountOf(other.Expr()))).
 		From(a).LeftJoin(b, Eq(id.Expr(), other.Expr())).GroupBy(id.Column()).Having(Ge(CountOf(other.Expr()), key.Expr())).OrderBy(Desc(id)))
 	require.NoError(t, err)
-	require.Contains(t, strict.Definition().Statements["count.scoped.data"], `GROUP BY "a"."id" HAVING (pg_catalog.count("b"."id") >= CAST($2 AS "pg_catalog"."int8")) ORDER BY "a"."id" DESC`)
+	require.Contains(t, strict.Definition().Statements["count.scoped.data"], `GROUP BY "_tabula_0"."id" HAVING (pg_catalog.count("_tabula_1"."id") OPERATOR(pg_catalog.>=) CAST($2 AS "pg_catalog"."int8")) ORDER BY "_tabula_0"."id" DESC`)
 }
 
 func TestTypedMembershipAndPatterns(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[int32]{})
 	table := tabula.Define(reg, tabula.TableSpec[joinItem, int64]{Name: "public.items", RelationScope: tabula.ByRLS()})
-	r := FromTable(table, "i", tabula.ByRLS())
-	id, label := FieldOf(r, "id", Int8()), FieldOf(r, "name", Varchar(20))
+	layout := MapTable(table, ColumnType("name", Varchar(20)))
+	src := layout.As("i")
+	id, label := FieldOf(src.Rel(), "id", Int8()), FieldOf(src.Rel(), "name", Varchar(20))
 	out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 	project := Project(Output(out, "id", Int8()), id.Expr())
 	first, second := Input("first", Int8()), Input("second", Int8())
 	ids, pattern := Input("ids", ArrayOf(Int8())), Input("pattern", Text())
 	where := And(In(id.Expr(), first.Expr(), second.Expr(), first.Expr()), Any(id.Expr(), ids.Expr()),
 		Or(Like(label.Expr(), pattern.Expr()), ILike(label.Expr(), pattern.Expr())))
-	DefineRows(out, "match", RowsFrom(table, r), RowsSpec{RowFilter: RowFilter{Where: where}}, project)
+	DefineRead(out, "match", Select(project).From(src).Where(where))
 	def := out.Definition()
 	sql := def.Statements["match.rls.data"]
 	require.Contains(t, sql, `IN (CAST($1 AS "pg_catalog"."int8"), CAST($2 AS "pg_catalog"."int8"), CAST($1 AS "pg_catalog"."int8"))`)
@@ -94,7 +94,7 @@ func TestTypedMembershipAndPatterns(t *testing.T) {
 		ILike(Input("uuid", tabula.CatalogType[string]("pg_catalog", "uuid", nil)).Expr(), pattern.Expr()),
 		In(id.Expr(), CountAll()),
 	} {
-		_, err := TryDefineRows(out, "bad", RowsFrom(table, r), RowsSpec{RowFilter: RowFilter{Where: bad}}, project)
+		_, err := TryDefineRead(out, "bad", Select(project).From(src).Where(bad))
 		require.Error(t, err)
 		require.Equal(t, def, out.Definition())
 	}
@@ -124,13 +124,13 @@ func TestJoinBindsPrivateValuesPerOccurrence(t *testing.T) {
 	require.NotContains(t, def.Statements[key], "'visible'")
 	require.NotContains(t, def.Statements[key], "'open'")
 	require.Equal(t, []tabula.ShapeInput{
-		{Name: "@live.1", Type: typeID(Text()).Qualified(), Secret: true},
-		{Name: "@live", Type: typeID(Text()).Qualified(), Secret: true},
+		{Name: "@1:@live", Type: typeID(Text()).Qualified(), Secret: true},
+		{Name: "@2:@live", Type: typeID(Text()).Qualified(), Secret: true},
 	}, def.StatementShapes[key].Inputs)
 	s := &routineSession{authority: reg.SQLAuthority(), method: tabula.CallEach}
 	_, err := plan.Bind(s).Find(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, []any{"visible", "open"}, s.lastArgs)
+	require.Equal(t, []any{"open", "visible"}, s.lastArgs)
 	_, err = plan.Bind(s).Find(t.Context(), BindValue(Input("@live.1", Text()), "other"))
 	require.Error(t, err)
 	require.Equal(t, 1, s.calls)

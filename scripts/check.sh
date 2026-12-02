@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Shared local and CI verification gate for Tabula.
-#
-# Usage:
-#   scripts/check.sh [--static | --unit | --all]
-#
-# Modes:
-#   --static  Formatting, dependency/module boundaries, go vet, public reference and builds.
-#   --unit    --static plus unit tests (-race) and 1s fuzz runs across all targets.
-#   --all     --unit plus real PostgreSQL integration tests (-race), coverage gate,
-#             and comparison benchmark smoke test (requires TABULA_TEST_DSN).
-#
-# With no flag, runs --unit and automatically promotes to --all when TABULA_TEST_DSN is set.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,8 +26,34 @@ if [[ -n "$unformatted" ]]; then
   exit 1
 fi
 
+echo "==> Checking no-comments lint gate"
+go run ./scripts/nocomments .
+python3 -IB - <<'PY'
+import ast, io, sys, tokenize
+from pathlib import Path
+
+findings = []
+for p in sorted(Path(".").rglob("*.py")):
+    if any(part.startswith(".") or part in ("vendor", "node_modules") for part in p.parts):
+        continue
+    src = p.read_text(encoding="utf-8")
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type == tokenize.COMMENT and not (tok.start[0] == 1 and tok.string.startswith("#!")):
+            findings.append(f"{p.as_posix()}:{tok.start[0]}:{tok.start[1] + 1}: comment is forbidden")
+    tree = ast.parse(src, filename=str(p))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if ast.get_docstring(node) is not None:
+                doc = node.body[0]
+                findings.append(f"{p.as_posix()}:{doc.lineno}:{doc.col_offset + 1}: docstring comment is forbidden")
+for f in sorted(findings):
+    print(f)
+if findings:
+    sys.exit(1)
+PY
+
 echo "==> Checking core zero-third-party-dependency red line"
-core_deps=$(go list -f '{{range .Deps}}{{println .}}{{end}}' . ./plan ./stdsql ./sqlcheck ./postgresfixture ./pgtype ./internal/... | sort -u)
+core_deps=$(go list -f '{{range .Deps}}{{println .}}{{end}}' . ./plan ./txcore ./stdsql ./sqlcheck ./postgresfixture ./pgtype ./internal/... | sort -u)
 non_std=$(xargs go list -f '{{if not .Standard}}{{.ImportPath}}{{end}}' <<< "$core_deps")
 bad_deps=$(grep -v '^github\.com/0xJean/tabula\(/\|$\)' <<< "$non_std" || true)
 if [[ -n "$bad_deps" ]]; then
@@ -86,7 +100,7 @@ go test -race -count=1 ./...
 (cd oteltabula && go test -race -count=1 ./...)
 
 echo "==> Running fuzz targets (1s each)"
-for target in FuzzParseColumnTag FuzzFilterAnd FuzzOrderSpecResolve FuzzGuardNoSessionEscape FuzzCompileQueryFragment FuzzDefineSQL; do
+for target in FuzzParseColumnTag FuzzGuardNoSessionEscape FuzzCompileNamedFragment FuzzDefineSQL; do
   go test -run='^$' -fuzz="^${target}$" -fuzztime=1s .
 done
 go test -run='^$' -fuzz='^FuzzRewriteNamedSQL$' -fuzztime=1s ./internal/pgstmt

@@ -13,80 +13,52 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// LogLevel controls which statement executions are emitted to the configured
-// slog.Logger.
 type LogLevel int32
 
 const (
-	// LogOff disables statement logging completely (default).
 	LogOff LogLevel = iota
-	// LogErrors logs failed statements only.
 	LogErrors
-	// LogSlow logs failed statements and statements slower than SlowThreshold.
 	LogSlow
-	// LogAll logs every statement (for debugging; not for production traffic).
 	LogAll
 )
 
-// LogValues controls whether bound argument values appear in statement logs.
 type LogValues int
 
 const (
-	// ValuesNever omits all bound argument values from log output (default).
 	ValuesNever LogValues = iota
-	// ValuesRedacted logs only each argument's Go type and length.
 	ValuesRedacted
-	// ValuesAllowed logs bound argument values except secret columns and
-	// statements marked with Secret(), which are always replaced by "[redacted]".
 	ValuesAllowed
 )
 
-// LogLevelVar is an atomic runtime switch for LogLevel that can be shared
-// across one or more registries or adjusted without restarting.
 type LogLevelVar struct {
 	v atomic.Int32
 }
 
-// NewLogLevelVar creates a LogLevelVar initialized to level.
 func NewLogLevelVar(level LogLevel) *LogLevelVar {
 	lv := &LogLevelVar{}
 	lv.Set(level)
 	return lv
 }
 
-// Level returns the current LogLevel.
 func (l *LogLevelVar) Level() LogLevel { return LogLevel(l.v.Load()) }
 
-// Set atomically updates the active LogLevel.
 func (l *LogLevelVar) Set(level LogLevel) { l.v.Store(int32(level)) }
 
-// LogConfig configures opt-in structured logging via log/slog on a Registry.
-// Logging requires a registry or binding logger and a level other than LogOff.
 type LogConfig struct {
 	Logger        *slog.Logger
 	Level         LogLevel
 	LevelVar      *LogLevelVar
 	SlowThreshold time.Duration
 	Values        LogValues
-	// Sample applies to LogAll only (0 < Sample < 1 samples that fraction;
-	// 0 or >= 1 logs all statements). Errors and slow statements are never sampled.
-	Sample float64
-	// SQL includes the statement SQL as "tabula.sql" when Level is LogAll.
-	SQL bool
-	// Now supplies the clock for statement duration, defaulting to time.Now.
-	// Active logging or a Metrics hook enables timing.
-	Now func() time.Time
+	Sample        float64
+	SQL           bool
+	Now           func() time.Time
 }
 
-// StatementOption configures per-statement logging behavior at registration time.
 type StatementOption func(*stmtMeta)
 
-// Quiet suppresses non-error logging for a registered statement (never logged
-// under LogSlow or LogAll; errors are still logged).
 func Quiet() StatementOption { return func(m *stmtMeta) { m.quiet = true } }
 
-// Secret forces every bound argument of a registered statement to be redacted
-// as "[redacted]" even when LogConfig.Values is ValuesAllowed.
 func Secret() StatementOption { return func(m *stmtMeta) { m.secret = true } }
 
 type stmtMeta struct {
@@ -102,7 +74,7 @@ type logEvent struct {
 	action    string
 	sql       string
 	duration  time.Duration
-	rows      int64 // < 0 when unknown
+	rows      int64
 	err       error
 	args      []any
 	secretArg []bool
@@ -149,10 +121,6 @@ func (r *Registry[S]) effectiveLogger(override *slog.Logger) *slog.Logger {
 		return nil
 	}
 	return r.log.logger
-}
-
-func (r *Registry[S]) logEmit(ctx context.Context, override *slog.Logger, scopeStr string, ev logEvent) {
-	emitLog(ctx, r.log, r.effectiveLogger(override), r.errors.Sanitize, scopeStr, "", ev)
 }
 
 func emitLog(ctx context.Context, ls *logState, logger *slog.Logger, sanitize func(error) string, scopeStr, role string, ev logEvent) {
@@ -231,8 +199,6 @@ func (ls *logState) shouldSample() bool {
 	if ls.sample <= 0 || ls.sample >= 1 {
 		return true
 	}
-	// Deterministic fractional sampling using floor(n*p) > floor((n-1)*p):
-	// race-free, zero RNG state, and exact rate over any run length.
 	n := ls.sampleCounter.Add(1)
 	return math.Floor(float64(n)*ls.sample) > math.Floor(float64(n-1)*ls.sample)
 }

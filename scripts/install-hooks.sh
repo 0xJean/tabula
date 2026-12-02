@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Install the policy hooks for this clone and all its linked worktrees.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 common=$(git rev-parse --path-format=absolute --git-common-dir)

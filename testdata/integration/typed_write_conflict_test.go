@@ -29,7 +29,7 @@ GRANT INSERT(id,rank,label), UPDATE(rank), SELECT(id,rank,label) ON ` + schema +
 			id, rank, label := tplan.FieldOf(src.Rel(), "id", tplan.Int8()), tplan.FieldOf(src.Rel(), "rank", tplan.Int4()), tplan.FieldOf(src.Rel(), "label", tplan.Text())
 			key, value, text := tplan.Input("id", tplan.Int8()), tplan.Input("rank", tplan.Int4()), tplan.Input("label", tplan.Text())
 			base := tplan.InsertInto(src).Values(tplan.Assign(id, key.Expr()), tplan.Assign(rank, value.Expr()), tplan.Assign(label, text.Expr()))
-			partial := tplan.DefineWrite(src, "partial", base.OnConflict(tplan.ConflictColumns(rank.Column()).WhereIndex(tplan.IndexEq(label, "note'\\entry"))).DoNothing())
+			partial := tplan.DefineWrite(src, "partial", base.OnConflict(tplan.ConflictColumns(rank.Column()).WhereIndex(tplan.Eq(label.Expr(), tplan.Lit(tplan.Text(), "note'\\entry")))).DoNothing())
 			def := table.Definition()
 			statement := def.Statements["partial.global.write"]
 			conn, err := db.Conn(ctx)
@@ -96,7 +96,7 @@ GRANT INSERT(id,rank,label), UPDATE(rank), SELECT(id,rank,label) ON ` + schema +
 			var current int32
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT rank FROM "+schema+".items WHERE id=1").Scan(&current))
 			require.EqualValues(t, 8, current)
-			require.False(t, strings.Contains(statement, "note'\\entry")) // schema text is escaped
+			require.False(t, strings.Contains(statement, "note'\\entry"))
 		})
 	}
 }

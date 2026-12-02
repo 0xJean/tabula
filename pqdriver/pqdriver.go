@@ -1,4 +1,3 @@
-// Package pqdriver provides lib/pq-backed array converters for Tabula.
 package pqdriver
 
 import (
@@ -9,18 +8,12 @@ import (
 	"github.com/lib/pq"
 )
 
-// TextArray addresses a text[] column, including named string elements.
 func TextArray[E ~string](p *[]E) any { return arrayOf[string](reflect.TypeFor[[]E]())(p) }
 
-// Int64Array addresses a bigint[] column, including named int64 elements.
 func Int64Array[E ~int64](p *[]E) any { return arrayOf[int64](reflect.TypeFor[[]E]())(p) }
 
-// Array wraps a Go slice for PostgreSQL "= ANY($n)" binding via lib/pq.
 func Array(v any) any { return pq.Array(v) }
 
-// ArrayColumn resolves one-dimensional bool, string, int16, int32, int64,
-// uint32, float32 and float64 slices, including slices of scalar pointers.
-// Named types and NULL elements retain their identities when scanned.
 func ArrayColumn(ft reflect.Type) (func(any) any, error) {
 	if ft.Kind() != reflect.Slice {
 		return nil, fmt.Errorf("array option requires a slice type, got %s", ft)
@@ -49,7 +42,6 @@ func ArrayColumn(ft reflect.Type) (func(any) any, error) {
 	}
 }
 
-// lib/pq provides optimized scanners for the built-in slice types.
 func arrayOf[E any](ft reflect.Type) func(any) any {
 	if ft == reflect.TypeFor[[]E]() {
 		return func(p any) any { return pq.Array(p) }

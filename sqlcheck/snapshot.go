@@ -8,8 +8,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Query ownership lives in the file preamble, which older snapshot readers
-// already ignore. Ordinary statement keys and SQL keep their original format.
 const queryHeader = "-- tabula:statement-queries "
 
 type snapshotQueries struct {
@@ -25,10 +23,6 @@ func writeQueryHeader(b *strings.Builder, d tabula.Definition) {
 	b.WriteByte('\n')
 }
 
-// ParseSnapshot parses a SQL snapshot previously rendered by RenderSnapshot
-// into named statements and their recorded query ownership. Standalone tools
-// such as tabula check can verify the snapshot against PostgreSQL without
-// importing the application's Go packages.
 func ParseSnapshot(content string) ([]tabula.Definition, error) {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	queries := make(map[string]snapshotQueries)
@@ -90,7 +84,6 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 				curDef = &defs[len(defs)-1]
 				continue
 			}
-			// Before the first table header, comment lines are file-level headers.
 			if curDef == nil {
 				if data, ok := strings.CutPrefix(trimmed, queryHeader); ok {
 					var h snapshotQueries
@@ -134,9 +127,6 @@ func isCommentLine(trimmed string) bool {
 	return strings.HasPrefix(trimmed, "-- ") || trimmed == "--"
 }
 
-// isTableHeader reports whether lines[i] opens a table section: it is a
-// comment line immediately followed by a statement-key comment line and then
-// a non-empty SQL line.
 func isTableHeader(lines []string, i int) bool {
 	if i+2 >= len(lines) {
 		return false

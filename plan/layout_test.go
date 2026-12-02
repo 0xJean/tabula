@@ -98,17 +98,16 @@ func TestTableLayoutRejectsInvalidDeclarations(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, layout)
 	}
-	// An unknown named scalar can be left out of a narrow read.
 	layout := MapTable(table)
 	src := layout.As("i")
 	unused := table.Definition()
-	full, err := TryDefineTableRows(src, "all", RowsSpec{}, SelectAll())
+	full, err := TryDefineTableRead(src, "all", SelectAll(), Select())
 	require.Error(t, err)
 	require.Nil(t, full)
 	require.Equal(t, unused, table.Definition())
 	require.Panics(t, func() { MappedColumn[layoutLabel](layout, "note") })
 	id := MappedColumn[int64](layout, "id").On(src.Rel())
-	narrow := DefineTableRows(src, "by_id", RowsSpec{}, SelectColumns(id.Column()))
+	narrow := DefineTableRead(src, "by_id", SelectColumns(id.Column()), Select())
 	require.NotNil(t, narrow)
 	require.Empty(t, table.Definition().Privileges)
 }
@@ -128,16 +127,15 @@ func TestTableLayoutConventionalTypes(t *testing.T) {
 	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	table := tabula.Define(reg, tabula.TableSpec[plainFields, int64]{Name: "public.items", RelationScope: tabula.Global()})
-	for _, src := range []RowSource[plainFields, struct{}]{MapTable(table).As("m"), RowsFrom(table, FromTable(table, "r", tabula.Global()))} {
-		name := "all_" + src.rel.alias
-		DefineTableRows(src, name, RowsSpec{}, SelectAll())
-		fields := table.Definition().StatementShapes[name+".global.data"].Result
-		want := []string{"int8", "int2", "int4", "float4", "float8", "text", "bool", "bytea", "timestamptz", "text"}
-		require.Len(t, fields, len(want))
-		for i, typ := range want {
-			require.Equal(t, `"pg_catalog".`+typedQuote(typ), fields[i].Type)
-			require.Equal(t, i == len(want)-1, fields[i].Nullable)
-		}
+	src := MapTable(table).As("m")
+	name := "all_" + src.rel.alias
+	DefineTableRead(src, name, SelectAll(), Select())
+	fields := table.Definition().StatementShapes[name+".global.data"].Result
+	want := []string{"int8", "int2", "int4", "float4", "float8", "text", "bool", "bytea", "timestamptz", "text"}
+	require.Len(t, fields, len(want))
+	for i, typ := range want {
+		require.Equal(t, `"pg_catalog".`+typedQuote(typ), fields[i].Type)
+		require.Equal(t, i == len(want)-1, fields[i].Nullable)
 	}
 	type tagged struct {
 		ID  int64  `db:"id,key"`
@@ -145,10 +143,10 @@ func TestTableLayoutConventionalTypes(t *testing.T) {
 	}
 	other := tabula.DefinePlanSource(reg, tabula.TableSpec[tagged, int64]{Name: "public.notes", RelationScope: tabula.Global()})
 	l := MapTable(other)
-	_, err := TryDefineTableRows(l.As("n"), "all", RowsSpec{}, SelectAll())
+	_, err := TryDefineTableRead(l.As("n"), "all", SelectAll(), Select())
 	require.Error(t, err)
 	l = MapTable(other, ColumnType("body", tabula.CatalogType[[]byte]("pg_catalog", "jsonb", nil)))
-	require.NotNil(t, DefineTableRows(l.As("n"), "all", RowsSpec{}, SelectAll()))
+	require.NotNil(t, DefineTableRead(l.As("n"), "all", SelectAll(), Select()))
 }
 
 func TestTableLayoutValidatesPrivateLiveValue(t *testing.T) {
@@ -203,8 +201,8 @@ func TestTableLayoutPointerScope(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[*layoutLabel]{DefaultTypes: []tabula.TypeDefault{tabula.TypeMapping(kind)}})
 	table := tabula.DefinePlanSource(reg, tabula.TableSpec[scoped, int64]{Name: "public.items"})
 	src := MapTable(table).As("i")
-	read := DefineTableRows(src, "scoped", RowsSpec{}, SelectAll())
-	shape, err := read.family.variant(false, nil, "count")
+	read := DefineTableRead(src, "scoped", SelectAll(), Select().WithList(ReadListSpec{ExactCount: true}))
+	shape, err := read.family.variant(false, nil, "list.count")
 	require.NoError(t, err)
 	s := &pointerLayoutSession{scope: new(layoutLabel("first"))}
 	for _, want := range []any{"FIRST", nil} {

@@ -56,32 +56,6 @@ func (b *benchSession) Each(_ context.Context, _ string, _ []any, decode func(fu
 	return nil
 }
 
-func BenchmarkFilterBuild(b *testing.B) {
-	b.ReportAllocs()
-	for b.Loop() {
-		f := NewFilter("t1")
-		f.And("status = ?", "active")
-		f.AndIf(true, "code = ?", "ITEM-001")
-		f.In("region", "us-east", "eu-west", "ap-south")
-		f.Range("amount", int64(10), int64(1000))
-		_ = f.Where() + f.Page(20, 40)
-		_ = f.Args()
-	}
-}
-
-func BenchmarkOrderSpecResolve(b *testing.B) {
-	spec := MustOrderSpec(OrderSpec{
-		Columns:          map[string]string{"id": "id", "createdAt": "created_at", "code": "code"},
-		DefaultColumn:    "created_at",
-		DefaultDirection: "DESC",
-		TieBreaker:       "id ASC",
-	})
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = spec.Resolve("createdAt", "asc")
-	}
-}
-
 func BenchmarkRowsGet_Tabula(b *testing.B) {
 	reg := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
@@ -114,7 +88,7 @@ func BenchmarkRowsGet_RawManualScan(b *testing.B) {
 	}
 }
 
-func BenchmarkRowsSelect100_Tabula(b *testing.B) {
+func BenchmarkRowsAll100_Tabula(b *testing.B) {
 	reg := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
 	})
@@ -122,11 +96,10 @@ func BenchmarkRowsSelect100_Tabula(b *testing.B) {
 	sess := &benchSession{rows: make([][]any, 100)}
 	rows := tbl.Bind(sess)
 	ctx := b.Context()
-	const q = "SELECT id, tenant_id, code, name, amount, created_by, version FROM public.bench_items WHERE tenant_id = $1"
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		out, err := rows.Select(ctx, q, "t1")
+		out, err := rows.All(ctx)
 		if err != nil || len(out) != 100 {
 			b.Fatal(err)
 		}

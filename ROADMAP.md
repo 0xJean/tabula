@@ -70,11 +70,24 @@ Note: expression-level `COLLATE`, recursive `SEARCH`/`CYCLE` clauses and native 
 are already usable via `DefineSQL*` and remain optional future AST additions rather than
 blockers for `v1.0`.
 
+## v0.7 — released (`v0.7.0`)
+
+- **Shared driver engine (`github.com/0xJean/tabula/txcore`) & bounded SQL guard cache**:
+  unify `stdsql` and `pgxdriver` transaction lifecycle, session locking, scope policy
+  compilation, operation savepoints, and read-only `Direct` enforcement onto stdlib-only
+  `txcore` and `internal/sqlcache`.
+- **Three-tier API convergence (zero feature loss)**: retire legacy `v0.3` string-fragment
+  helpers on root `tabula` in favor of `DefineSQL*`; consolidate `tabula/plan` onto unified
+  `ReadPlan` (with `ReadSelect.WithList`), `WritePlan`/`ReturningPlan` (`WriteChoice`),
+  `Lit` + `Pred` partial-index predicates, and a table-driven scalar catalog.
+- **Invariant hardening & tooling consolidation**: fix 9 edge-case invariants documented in
+  [docs/INVARIANTS.md](docs/INVARIANTS.md), unify `sqlcheck`/`cmd/tabula`/`postgresfixture`
+  verification scaffolding, and enforce the repository-wide zero-comments lint gate.
+
 ## v1.0 — stability checklist
 
 - Freeze public APIs and semver guarantees across `tabula`, `tabula/plan`, `tabula/pgtype`,
-  `tabula/stdsql`, `tabula/sqlcheck`, `tabula/pgxdriver` and `tabula/oteltabula`.
-- Retire or clearly quarantine deprecated `v0.3` string-fragment helpers if needed prior to freeze.
+  `tabula/txcore`, `tabula/stdsql`, `tabula/sqlcheck`, `tabula/pgxdriver` and `tabula/oteltabula`.
 - Optional Prometheus adapter module over `Metrics`.
 - Optional prepared-statement cache.
 

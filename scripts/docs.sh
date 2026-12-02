@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Regenerate the public reference from this checkout, or check the committed copy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:---check}
@@ -17,7 +16,6 @@ esac
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-# Product libraries live in the core, pgxdriver and oteltabula modules. Examples are commands.
 go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./... ./pgxdriver/... ./oteltabula/... |
   awk '$0 !~ /\/internal(\/|$)/ && NF' | LC_ALL=C sort > "$scratch/packages"
 go build -o "$scratch/tabula" ./cmd/tabula
@@ -27,7 +25,6 @@ test -s "$scratch/packages"
 test -s "$scratch/commands"
 
 if [[ "$mode" == --check ]]; then
-  # Check both directions so deleting a command also retires its guide link.
   {
     awk -F/ '{print $NF}' "$scratch/packages"
     sed 's/^/tabula-/' "$scratch/commands"
@@ -40,7 +37,6 @@ if [[ "$mode" == --check ]]; then
     exit 1
   fi
 
-  # Verify cross-document version consistency across INTEGRATION, MIGRATION, README and CHANGELOG.
   IFS= read -r mig_title < docs/MIGRATION.md
   if [[ "$mig_title" != "# Migrating to Tabula $series" ]]; then
     echo "docs/MIGRATION.md title must be '# Migrating to Tabula $series' (got '$mig_title')." >&2

@@ -39,15 +39,12 @@ func TestCompareGrantsGranularityTable(t *testing.T) {
 	require.Equal(t, []Grant{tblUpdate}, diff.Extra)
 	require.Equal(t, []string{`REVOKE UPDATE ON TABLE "app"."items" FROM "reader" RESTRICT;`}, diff.SQL)
 
-	// Column grants in manifest are rejected under GranularityTable.
 	_, err = CompareGrants(GrantManifest{CatalogScope: scope, Grants: []Grant{colSelect}}, []Grant{tblSelect})
 	require.ErrorContains(t, err, "GranularityTable")
 
-	// Column grants in actual are also rejected under GranularityTable.
 	_, err = CompareGrants(GrantManifest{CatalogScope: scope, Grants: []Grant{tblSelect}}, []Grant{tblSelect, colSelect})
 	require.ErrorContains(t, err, "GranularityTable")
 
-	// Invalid granularity rejected.
 	badScope := scope
 	badScope.Granularity = GrantGranularity("invalid")
 	_, err = CompareGrants(GrantManifest{CatalogScope: badScope}, nil)

@@ -1,6 +1,5 @@
 //go:build integration
 
-// Package integration_test exercises the released adapters together in the Go workspace.
 package integration_test
 
 import (
@@ -44,7 +43,6 @@ func databases(t *testing.T) (*sql.DB, *pgxpool.Pool) {
 	return db, pool
 }
 
-// Inspect the public hook before the OpenTelemetry adapter receives it.
 type checkingTracer struct {
 	tabula.Tracer
 	t          *testing.T
@@ -83,11 +81,14 @@ func TestDatabaseErrorTelemetry(t *testing.T) {
 	_, err := db.ExecContext(ctx, "CREATE TABLE "+table+` (label text CONSTRAINT "`+constraint+`" UNIQUE, short varchar(2))`)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = db.Exec("DROP TABLE " + table) })
-	cases := []struct{ state, marker, query string }{
-		{"22P02", "probe_value_uuid_493", "SELECT $1::text::uuid"},
-		{"22003", "98765432109876543210987654321", "SELECT $1::text::bigint"},
-		{"22001", "probe_value_length_851", "INSERT INTO " + table + "(short) VALUES ($1) RETURNING short"},
-		{"23505", "probe_value_unique_624", "INSERT INTO " + table + "(label) VALUES ($1) RETURNING label"},
+	cases := []struct {
+		state, marker, query, namedSQL string
+		returning                      bool
+	}{
+		{"22P02", "probe_value_uuid_493", "SELECT $1::text::uuid", "SELECT @val::text::uuid AS value", false},
+		{"22003", "98765432109876543210987654321", "SELECT $1::text::bigint", "SELECT @val::text::bigint AS value", false},
+		{"22001", "probe_value_length_851", "INSERT INTO " + table + "(short) VALUES ($1) RETURNING short", "INSERT INTO " + table + "(short) VALUES (@val) RETURNING short AS value", true},
+		{"23505", "probe_value_unique_624", "INSERT INTO " + table + "(label) VALUES ($1) RETURNING label", "INSERT INTO " + table + "(label) VALUES (@val) RETURNING label AS value", true},
 	}
 	_, err = db.ExecContext(ctx, "INSERT INTO "+table+"(label) VALUES ($1)", cases[3].marker)
 	require.NoError(t, err)
@@ -119,23 +120,44 @@ func TestDatabaseErrorTelemetry(t *testing.T) {
 					type projection struct {
 						Value string `db:"value,zero"`
 					}
-					view := tabula.DefineView(tabula.NewRegistry(regCfg), tabula.ViewSpec[projection]{Name: table})
+					type markerArgs struct {
+						Val string `db:"val"`
+					}
+					reg := tabula.NewRegistry(regCfg)
+					readPlans := make([]*tabula.SQLQuery[projection, markerArgs, struct{}], len(cases))
+					retPlans := make([]*tabula.SQLReturning[projection, markerArgs, struct{}], len(cases))
+					for i, tc := range cases {
+						if tc.returning {
+							retPlans[i] = tabula.DefineSQLReturning[projection, markerArgs](reg, tabula.SQLSpec{
+								Name: fmt.Sprintf("case_%d", i), SQL: tc.namedSQL,
+							})
+						} else {
+							readPlans[i] = tabula.DefineSQL[projection, markerArgs](reg, tabula.SQLSpec{
+								Name: fmt.Sprintf("case_%d", i), SQL: tc.namedSQL,
+							})
+						}
+					}
 					std, err := stdsql.NewRunner(db, stdsql.NoScopePolicy(), stdsql.RunnerOptions{
-						Tracer: runnerCfg.Tracer, Metrics: runnerCfg.Metrics, Log: runnerCfg.Log, Sanitize: runnerCfg.Errors.Sanitize, RawErrorDiagnostics: runnerCfg.RawErrorDiagnostics,
+						Tracer: runnerCfg.Tracer, Metrics: runnerCfg.Metrics, Log: runnerCfg.Log, Sanitize: runnerCfg.Errors.Sanitize, RawErrorDiagnostics: runnerCfg.RawErrorDiagnostics, SQLAuthority: reg.SQLAuthority(),
 					})
 					require.NoError(t, err)
 					native, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{
-						Tracer: runnerCfg.Tracer, Metrics: runnerCfg.Metrics, Log: runnerCfg.Log, Sanitize: runnerCfg.Errors.Sanitize, RawErrorDiagnostics: runnerCfg.RawErrorDiagnostics,
+						Tracer: runnerCfg.Tracer, Metrics: runnerCfg.Metrics, Log: runnerCfg.Log, Sanitize: runnerCfg.Errors.Sanitize, RawErrorDiagnostics: runnerCfg.RawErrorDiagnostics, SQLAuthority: reg.SQLAuthority(),
 					})
 					require.NoError(t, err)
 					var driverMessages []string
-					for _, tc := range cases {
+					for i, tc := range cases {
 						run := func(ctx context.Context, s tabula.Session[struct{}]) error {
 							var value string
 							if source == "runner" {
 								return s.Scan(ctx, tc.query, []any{tc.marker}, &value)
 							}
-							return view.Bind(s).Scan(ctx, tc.query, []any{tc.marker}, &value)
+							if tc.returning {
+								_, err := retPlans[i].Bind(s).One(ctx, markerArgs{Val: tc.marker})
+								return err
+							}
+							_, err := readPlans[i].Bind(s).One(ctx, markerArgs{Val: tc.marker})
+							return err
 						}
 						if driver == "pgx" {
 							err = native.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error { return run(ctx, s) })

@@ -190,7 +190,6 @@ func TestSharedTableRowTagsAndScopeWrapDualDriver(t *testing.T) {
 				Keyset:   true,
 			})
 
-			// Non-executing catalog verification over both Define table and DefineSQL* views.
 			defs := append(reg.Defined(), sqlcheck.ViewsToDefinitions(reg.DefinedViews())...)
 			findings, err := sqlcheck.VerifyStatementsUsing(ctx, pgxdriver.SQLVerifier(pool), defs, appRole)
 			require.NoError(t, err)
@@ -239,7 +238,6 @@ func TestSharedTableRowTagsAndScopeWrapDualDriver(t *testing.T) {
 
 			var firstID, secondID int64
 			require.NoError(t, runTx(scopeA, false, func(c context.Context, s tabula.Session[wrappedTenantScope]) error {
-				// 1. Insert via Define table using sharedItem, then update via Save (optimistic version).
 				row := sharedItem{
 					ScopeID:     scopeA,
 					Code:        "A-1",
@@ -264,7 +262,6 @@ func TestSharedTableRowTagsAndScopeWrapDualDriver(t *testing.T) {
 				gotTable.Version++
 				require.NoError(t, items.Bind(s).Save(c, *gotTable))
 
-				// 2. Insert second row via DefineSQLReturning using the same sharedItem struct.
 				note := "second-note"
 				created, err := qInsert.Bind(s).One(c, insertArgs{
 					Code: "B-2",
@@ -285,7 +282,6 @@ func TestSharedTableRowTagsAndScopeWrapDualDriver(t *testing.T) {
 			}))
 
 			require.NoError(t, runTx(scopeA, true, func(c context.Context, s tabula.Session[wrappedTenantScope]) error {
-				// 3. Read via DefineSQL into the same sharedItem struct.
 				byCode, err := qByCode.Bind(s).One(c, codeArgs{Code: "A-1"})
 				require.NoError(t, err)
 				require.Equal(t, firstID, byCode.ID)
@@ -295,7 +291,6 @@ func TestSharedTableRowTagsAndScopeWrapDualDriver(t *testing.T) {
 				require.Equal(t, []string{"green"}, byCode.Tags)
 				require.Equal(t, map[string]any{"stage": "one"}, byCode.Meta)
 
-				// 4. List + keyset pagination via DefineSQLList into anonymously embedded sharedItemListRow.
 				rows, total, err := qList.Bind(s).List(c, listArgs{}, tabula.QueryPage{Sort: "id", Direction: tabula.SortAsc, Size: 10})
 				require.NoError(t, err)
 				require.Equal(t, int64(2), total)
@@ -339,14 +334,12 @@ func TestChoosingAnAPIGuideStarter(t *testing.T) {
 	require.Len(t, block, 2, "missing package db starter block in docs/CHOOSING-AN-API.md")
 	starterSrc := string(block[1])
 
-	// Extract pgx/v5 version from pgxdriver/go.mod so temp builds stay fully offline.
 	pgxModBytes, err := os.ReadFile(filepath.Join(repo, "pgxdriver", "go.mod"))
 	require.NoError(t, err)
 	pgxVerMatch := regexp.MustCompile(`github\.com/jackc/pgx/v5\s+(v[^\s]+)`).FindSubmatch(pgxModBytes)
 	require.Len(t, pgxVerMatch, 2, "cannot determine pgx/v5 version from pgxdriver/go.mod")
 	pgxVersion := string(pgxVerMatch[1])
 
-	// 1. Compile the unmodified starter block verbatim to prevent documentation drift.
 	compileDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(compileDir, "db"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(compileDir, "db", "db.go"), []byte(starterSrc), 0o600))
@@ -366,7 +359,6 @@ func TestChoosingAnAPIGuideStarter(t *testing.T) {
 	buildCmd.Stderr = &buildOut
 	require.NoError(t, buildCmd.Run(), "docs/CHOOSING-AN-API.md starter failed to compile:\n%s", buildOut.String())
 
-	// 2. Run the same starter against an isolated disposable PostgreSQL schema.
 	sqlDB, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })

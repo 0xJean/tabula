@@ -2,114 +2,11 @@ package tabula
 
 import (
 	"context"
-	"math"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
-
-func TestFilterHelpersAndIfInRange(t *testing.T) {
-	f := NewFilter("t1")
-	f.AndIf(false, "ignored = ?", "x")
-	f.AndIf(true, "status = ?", "active")
-	f.In("code", "alpha", "beta")
-	var nilTime *time.Time
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	f.Range("created_at", start, nilTime)
-	require.Equal(t, " AND (status = $2) AND (code IN ($3, $4)) AND (created_at >= $5)", f.Where())
-	require.Equal(t, []any{"t1", "active", "alpha", "beta", start}, f.Args())
-
-	empty := NewFilter()
-	empty.In("code")
-	require.Equal(t, " AND (FALSE)", empty.Where())
-	require.Empty(t, empty.Args())
-}
-
-func TestCountModesAndKeysetPagination(t *testing.T) {
-	reg := NewRegistry(RegistryConfig[customTenant]{
-		ScopeID: func(s customTenant) any { return string(s) },
-	})
-	tbl := Define(reg, TableSpec[customRow, int64]{
-		Name:  "public.custom_items",
-		Order: "id ASC",
-	})
-
-	var queries []string
-	sess := &queryRecorderSession{
-		fakeSession: fakeSession{
-			tenant: "t-1",
-			scanFn: func(dest ...any) error {
-				*dest[0].(*int64) = 1234
-				return nil
-			},
-			eachRows: [][]any{
-				{int64(30), customTenant("t-1"), "c3", "u", 1, nil},
-				{int64(20), customTenant("t-1"), "c2", "u", 1, nil},
-				{int64(10), customTenant("t-1"), "c1", "u", 1, nil},
-			},
-		},
-		onQuery: func(q string) { queries = append(queries, q) },
-	}
-	rows := tbl.Bind(sess)
-
-	// CountNone skips COUNT(*) and returns -1.
-	got, total, err := rows.List(t.Context(), nil, Listing{Count: CountNone})
-	require.NoError(t, err)
-	require.Equal(t, int64(-1), total)
-	require.Len(t, got, 3)
-	require.Len(t, queries, 1)
-
-	// CountEstimate queries pg_class.reltuples.
-	queries = nil
-	_, total, err = rows.List(t.Context(), nil, Listing{Count: CountEstimate})
-	require.NoError(t, err)
-	require.Equal(t, int64(1234), total)
-	require.Len(t, queries, 2)
-	require.Contains(t, queries[0], "pg_class")
-
-	// ListKeyset fetches Limit+1, sets HasMore=true, and builds tuple cursor.
-	queries = nil
-	page, err := rows.ListKeyset(t.Context(), nil, KeysetListing{
-		SortColumn: "code",
-		Direction:  "DESC",
-		After:      []any{"c9", int64(99)},
-		Limit:      2,
-	})
-	require.NoError(t, err)
-	require.True(t, page.HasMore)
-	require.Len(t, page.Items, 2)
-	require.Equal(t, int64(30), page.Items[0].ID)
-	require.Equal(t, int64(20), page.Items[1].ID)
-	require.Contains(t, queries[0], "AND ((code, id) < ($2, $3)) ORDER BY code DESC, id DESC LIMIT $4")
-
-	// Single-column keyset omits tuple parens.
-	queries = nil
-	page, err = rows.ListKeyset(t.Context(), nil, KeysetListing{
-		Direction: "ASC",
-		After:     []any{int64(5)},
-		Limit:     5,
-	})
-	require.NoError(t, err)
-	require.False(t, page.HasMore)
-	require.Len(t, page.Items, 3)
-	require.Contains(t, queries[0], "AND (id > $2) ORDER BY id ASC LIMIT $3")
-}
-
-type queryRecorderSession struct {
-	fakeSession
-	onQuery func(string)
-}
-
-func (q *queryRecorderSession) Scan(ctx context.Context, query string, args []any, dest ...any) error {
-	q.onQuery(query)
-	return q.fakeSession.Scan(ctx, query, args, dest...)
-}
-
-func (q *queryRecorderSession) Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error {
-	q.onQuery(query)
-	return q.fakeSession.Each(ctx, query, args, decode)
-}
 
 func TestViewNestedStructPrefixes(t *testing.T) {
 	type jobPart struct {
@@ -129,28 +26,27 @@ func TestViewNestedStructPrefixes(t *testing.T) {
 	reg := NewRegistry(RegistryConfig[customTenant]{})
 	v := DefineView(reg, ViewSpec[joinedRow]{Name: "public.jobs_with_groups"})
 	require.Equal(t, "j_id, j_code, g_id, g_name, total", v.Cols())
-	require.Equal(t,
-		"j.id AS j_id, j.code AS j_code, g.id AS g_id, g.name AS g_name, total",
-		v.SelectAs(map[string]string{"j_": "j", "g_": "g"}),
-	)
 
-	rec := &recordingSession{
-		onScan: func(_ string, _ []any, dest ...any) error {
-			*dest[0].(*int64) = 11
-			*dest[1].(*string) = "JOB-11"
-			*dest[2].(*int64) = 22
-			require.NoError(t, dest[3].(*ZeroValue[string]).Scan("group-a"))
-			*dest[4].(*int64) = 500
-			return nil
+	q := DefineSQL[joinedRow, NoArgs](reg, SQLSpec{
+		Name:  "jobs_with_groups_read",
+		SQL:   "SELECT j.id AS j_id, j.code AS j_code, g.id AS g_id, g.name AS g_name, total FROM jobs j JOIN groups g ON g.id = j.group_id",
+		Scope: ScopeByRLS(),
+	})
+	sess := &errSession{
+		fakeSession: fakeSession{
+			tenant: "t-1",
+			eachRows: [][]any{
+				{int64(11), "JOB-11", int64(22), "group-a", int64(500)},
+			},
 		},
 	}
-	got, err := v.Bind(rec).One(t.Context(), "SELECT "+v.SelectAs(map[string]string{"j_": "j", "g_": "g"}))
+	rows, err := q.Bind(sess).All(t.Context(), NoArgs{})
 	require.NoError(t, err)
-	require.Equal(t, &joinedRow{
-		Job:   jobPart{ID: 11, Code: "JOB-11"},
-		Group: groupPart{ID: 22, Name: "group-a"},
-		Total: 500,
-	}, got)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(11), rows[0].Job.ID)
+	require.Equal(t, "JOB-11", rows[0].Job.Code)
+	require.Equal(t, int64(22), rows[0].Group.ID)
+	require.Equal(t, int64(500), rows[0].Total)
 }
 
 type fakeTracer struct {
@@ -229,7 +125,6 @@ func TestTracerAndMetricsHooks(t *testing.T) {
 	require.Equal(t, 15*time.Millisecond, metrics.obs[0].duration)
 	require.Equal(t, ErrorClass(""), metrics.obs[0].errClass)
 
-	// Error populates ErrorClass on Metrics and err on Tracer.
 	sess.scanErr = pgStateErr{"40P01", "deadlock"}
 	_, err := rows.Get(t.Context(), 1)
 	require.ErrorIs(t, err, ErrDeadlock)
@@ -246,26 +141,4 @@ type ctxCaptureSession struct {
 func (c *ctxCaptureSession) Returning(ctx context.Context, q string, args []any, dest ...any) error {
 	c.onCtx(ctx)
 	return c.errSession.Returning(ctx, q, args, dest...)
-}
-
-func TestListKeysetRejectsInvalidOptionsBeforeFilterOrIO(t *testing.T) {
-	reg := NewRegistry(RegistryConfig[customTenant]{})
-	tbl := Define(reg, TableSpec[customRow, int64]{Name: "items"})
-	sess := &fakeSession{}
-	for _, tc := range []struct {
-		opts KeysetListing
-		want string
-	}{
-		{KeysetListing{}, "Limit"}, {KeysetListing{Limit: -1}, "Limit"},
-		{KeysetListing{Limit: math.MaxInt}, "Limit"}, {KeysetListing{Limit: 1, Direction: "sideways"}, "direction"},
-		{KeysetListing{Limit: 1, SortColumn: "absent"}, "sort column"},
-		{KeysetListing{Limit: 1, Lock: LockMode(255)}, "lock mode"},
-		{KeysetListing{Limit: 1, SortColumn: "code", After: []any{"c"}}, "expected 2"},
-		{KeysetListing{Limit: 1, SortColumn: "id", After: []any{1, 1}}, "expected 1"},
-	} {
-		page, err := tbl.Bind(sess).ListKeyset(t.Context(), func(*Filter) { t.Fatal("unexpected filter call") }, tc.opts)
-		require.ErrorContains(t, err, tc.want)
-		require.Zero(t, page)
-		require.Empty(t, sess.lastQuery)
-	}
 }

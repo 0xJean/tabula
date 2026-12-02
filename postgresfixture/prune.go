@@ -4,18 +4,73 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
 
+type rowQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func scanRows[T any](ctx context.Context, q rowQueryer, query string, scan func(*sql.Rows) (T, bool, error), args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []T
+	for rows.Next() {
+		item, keep, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			out = append(out, item)
+		}
+	}
+	return out, rows.Err()
+}
+
+func pruneEach[T any](candidates []T, name func(T) string, label string, drop func(T) (bool, error)) ([]string, error) {
+	var dropped []string
+	var errs []error
+	for _, c := range candidates {
+		ok, err := drop(c)
+		if err != nil {
+			if label != "" {
+				err = fmt.Errorf("prune %s %s: %w", label, name(c), err)
+			}
+			errs = append(errs, err)
+		}
+		if ok {
+			dropped = append(dropped, name(c))
+		}
+	}
+	return dropped, errors.Join(errs...)
+}
+
+func (f Fixture) pruneWithConn(ctx context.Context, maxIdle time.Duration, kind string, run func(*sql.Conn) ([]string, error)) ([]string, error) {
+	if maxIdle < 0 {
+		return nil, fmt.Errorf("%s prune requires a nonnegative maxIdle", kind)
+	}
+	if f.Admin == nil {
+		return nil, fmt.Errorf("fixture %s cleanup requires Admin", kind)
+	}
+	conn, err := f.Admin.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	return run(conn)
+}
+
 const (
 	templatePrefix = "tabula_tpl_"
 	stagePrefix    = "tabula_stg_"
-	// usedMark prefixes the template's last-use time in UTC from the server.
-	usedMark = "tabula fixture template; last used "
+	usedMark       = "tabula fixture template; last used "
 )
 
-// stageName is the staging database protected by the publication lock.
 func stageName(template string) string {
 	return stagePrefix + strings.TrimPrefix(template, templatePrefix)
 }
@@ -26,7 +81,6 @@ func databaseExists(ctx context.Context, conn *sql.Conn, name string) (bool, err
 	return exists, err
 }
 
-// markUsed records the server time when a template is prepared for use.
 func markUsed(ctx context.Context, conn *sql.Conn, template string) error {
 	var stmt string
 	if err := conn.QueryRowContext(ctx, `SELECT pg_catalog.format('COMMENT ON DATABASE %I IS %L', $1::text,
@@ -58,15 +112,6 @@ func (c pruneCandidate) eligible(maxIdle time.Duration) bool {
 	return err == nil && lastUsed.Before(c.now.Add(-maxIdle))
 }
 
-// Prune drops cached templates whose last use is older than maxIdle and
-// staging databases abandoned by interrupted builds, except the templates of
-// keep. Prepare and both clone methods refresh the last-use mark. Prune takes
-// the template lock exclusively before calling Backend.Drop. Templates with
-// missing or invalid last-use marks are kept. Prune returns the names it
-// dropped, including partial results if another drop failed. It also reaps
-// process logins and leased clones observed idle for maxIdle. Its result
-// contains only database names. PruneLoginRoles and PruneClones run the
-// corresponding sweeps independently.
 func (f Fixture) Prune(ctx context.Context, maxIdle time.Duration, keep ...Installation) ([]string, error) {
 	if f.Admin == nil || f.Backend == nil {
 		return nil, errors.New("fixture requires Admin and Backend")
@@ -93,42 +138,23 @@ func (f Fixture) Prune(ctx context.Context, maxIdle time.Duration, keep ...Insta
 	if err != nil {
 		return dropped, errors.Join(cloneErr, loginErr, err)
 	}
-	var errs []error
-	for _, c := range candidates {
+	templates, err := pruneEach(candidates, func(c pruneCandidate) string { return c.name }, "", func(c pruneCandidate) (bool, error) {
 		if kept[c.name] || !c.eligible(maxIdle) {
-			continue
+			return false, nil
 		}
-		ok, err := f.pruneLocked(ctx, conn, c.name, maxIdle)
-		if err != nil {
-			errs = append(errs, err)
-		}
-		if ok {
-			dropped = append(dropped, c.name)
-		}
-	}
-	return dropped, errors.Join(cloneErr, loginErr, errors.Join(errs...))
+		return f.pruneLocked(ctx, conn, c.name, maxIdle)
+	})
+	return append(dropped, templates...), errors.Join(cloneErr, loginErr, err)
 }
 
 func pruneCandidates(ctx context.Context, conn *sql.Conn) ([]pruneCandidate, error) {
-	// Only these names can be produced by TemplateName and stageName.
-	rows, err := conn.QueryContext(ctx, usageQuery+` WHERE d.datname COLLATE "C" ~ '^tabula_(tpl|stg)_[0-9a-f]{48}$'`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []pruneCandidate
-	for rows.Next() {
+	return scanRows(ctx, conn, usageQuery+` WHERE d.datname COLLATE "C" ~ '^tabula_(tpl|stg)_[0-9a-f]{48}$'`, func(rows *sql.Rows) (pruneCandidate, bool, error) {
 		var c pruneCandidate
-		if err := rows.Scan(&c.name, &c.comment, &c.now); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+		err := rows.Scan(&c.name, &c.comment, &c.now)
+		return c, true, err
+	})
 }
 
-// Re-read this database under its template lock. A concurrent worker may
-// have refreshed the template or removed the stage since the initial scan.
 func (f Fixture) pruneLocked(ctx context.Context, conn *sql.Conn, name string, maxIdle time.Duration) (dropped bool, err error) {
 	template := name
 	if digest, stage := strings.CutPrefix(name, stagePrefix); stage {

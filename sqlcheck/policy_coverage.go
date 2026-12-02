@@ -11,8 +11,6 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// PolicyAccess names a relation (PostgreSQL regclass spelling) and a command
-// requiring a permissive policy for the execution role.
 type PolicyAccess struct{ Table, Command string }
 
 func inferAccess(query string) ([]PolicyAccess, error) {
@@ -40,11 +38,16 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 			depth--
 		}
 		switch word(i) {
-		case "select", "join", "using", "with", "table", "union", "intersect", "except":
+		case "select", "join", "using", "table", "union", "intersect", "except":
+			return nil, needsAccess
+		case "with":
+			if (word(i-1) == "timestamp" || word(i-1) == "time") && word(i+1) == "time" && word(i+2) == "zone" {
+				continue
+			}
 			return nil, needsAccess
 		case "from":
 			if depth > 0 || isDistinctFrom(word, i) {
-				continue // e.g. substring(note FROM 1 FOR 3), extract(epoch FROM ts), a IS [NOT] DISTINCT FROM b
+				continue
 			}
 			if from >= 0 || op != "select" && op != "delete" {
 				return nil, needsAccess
@@ -129,8 +132,6 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 	if op == "update" {
 		start := pos("set") + 1
 		for start < len(t) {
-			// Each simple assignment starts with one target column. More
-			// elaborate target forms need an application-supplied Access list.
 			if !id(start) || !symbols(start+1, "=") {
 				return nil, needsAccess
 			}
@@ -157,9 +158,36 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 		}
 	}
 	if op == "insert" {
-		if i := pos("conflict"); i >= 0 && (word(i+1) != "do" || word(i+2) == "update") {
-			add("SELECT")
-			if pos("update") >= 0 {
+		conflictAt := -1
+		for i, depth := n, 0; i < len(t); i++ {
+			switch {
+			case symbols(i, "("):
+				depth++
+			case symbols(i, ")"):
+				depth--
+			case depth == 0 && word(i) == "conflict" && word(i-1) == "on":
+				conflictAt = i
+			}
+			if conflictAt >= 0 {
+				break
+			}
+		}
+		if conflictAt >= 0 {
+			doUpdate := false
+			for j, depth := conflictAt+1, 0; j < len(t); j++ {
+				switch {
+				case symbols(j, "("):
+					depth++
+				case symbols(j, ")"):
+					depth--
+				case depth == 0 && word(j) == "do" && word(j+1) == "update":
+					doUpdate = true
+				}
+			}
+			if word(conflictAt+1) != "do" || doUpdate {
+				add("SELECT")
+			}
+			if doUpdate {
 				add("UPDATE")
 			}
 		}
@@ -174,8 +202,6 @@ func isDistinctFrom(word func(int) string, i int) bool {
 	return word(i-1) == "distinct" && (word(i-2) == "is" || word(i-2) == "not" && word(i-3) == "is")
 }
 
-// readsColumn conservatively recognizes references in simple DML expressions.
-// Function names and casts name catalog objects rather than row inputs.
 func readsColumn(tokens []pgstmt.Token) bool {
 	isID := func(i int) bool {
 		return i < len(tokens) && (tokens[i].Kind == pgstmt.Word || tokens[i].Kind == pgstmt.Quoted)
@@ -195,12 +221,15 @@ func readsColumn(tokens []pgstmt.Token) bool {
 			i += 2
 		}
 		if sym(i+1, "(") || sym(start-1, ":") && sym(start-2, ":") {
+			if sym(start-1, ":") && sym(start-2, ":") && i == start && tokens[i].Kind == pgstmt.Word {
+				i = skipMultiWordCastType(tokens, i, word)
+			}
 			continue
 		}
 		if i == start && tokens[i].Kind == pgstmt.Word {
 			if sym(i-1, "(") && !sym(i-3, ".") {
 				if word(i-2, "extract") && word(i+1, "from") {
-					continue // The field in EXTRACT(field FROM value) is a unit.
+					continue
 				}
 				if word(i-2, "trim") && (word(i, "both") || word(i, "leading") || word(i, "trailing")) {
 					continue
@@ -218,73 +247,84 @@ func readsColumn(tokens []pgstmt.Token) bool {
 	return false
 }
 
-// CheckPolicyCoverage reads pg_policy for each required command. It checks
-// permissive rules, ALL/PUBLIC and inherited memberships, and flags bypassing
-// roles on RLS tables. A top-level row-locking clause on a simple SELECT also
-// requires UPDATE coverage. Predicates are exercised separately by RunRLSMatrix.
+func skipMultiWordCastType(tokens []pgstmt.Token, i int, word func(int, string) bool) int {
+	switch tokens[i].Text {
+	case "double":
+		if word(i+1, "precision") {
+			return i + 1
+		}
+	case "character", "char", "bit":
+		if word(i+1, "varying") {
+			return i + 1
+		}
+	case "timestamp", "time":
+		if (word(i+1, "with") || word(i+1, "without")) && word(i+2, "time") && word(i+3, "zone") {
+			return i + 3
+		}
+	}
+	return i
+}
+
 func CheckPolicyCoverage(ctx context.Context, db *sql.DB, work RoleStatements) ([]string, error) {
 	if err := work.validate(); err != nil {
 		return nil, err
 	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var findings []string
-	for role, stmts := range work {
-		if err := auditRole(ctx, tx, role); err != nil {
-			return nil, err
-		}
-		for _, s := range stmts {
-			if s.needsPolicyAccess() && !s.Shape.StructSQL {
-				findings = append(findings, fmt.Sprintf("%s/%s: typed statement requires reviewed Access or NoAccess", role, s.Name))
-				continue
+	return withReadTx(ctx, db, false, func(tx *sql.Tx) ([]string, error) {
+		var findings []string
+		for role, stmts := range work {
+			if err := auditRole(ctx, tx, role); err != nil {
+				return nil, err
 			}
-			auto, err := inferAccess(s.SQL)
-			if s.NoAccess || s.builtInAdvisoryLock() && len(s.Access) == 0 {
-				if len(auto) > 0 {
-					findings = append(findings, fmt.Sprintf("%s/%s: NoAccess cannot override inferred table access", role, s.Name))
+			for _, s := range stmts {
+				if s.needsPolicyAccess() && !s.Shape.StructSQL {
+					findings = append(findings, fmt.Sprintf("%s/%s: typed statement requires reviewed Access or NoAccess", role, s.Name))
+					continue
 				}
-				continue
-			}
-			if err != nil && len(s.Access) == 0 {
-				findings = append(findings, fmt.Sprintf("%s/%s: %v", role, s.Name, err))
-				continue
-			}
-			needs := slices.Clone(s.Access)
-			for _, a := range auto {
-				if !slices.Contains(needs, a) {
-					needs = append(needs, a)
+				auto, err := inferAccess(s.SQL)
+				if s.NoAccess || s.builtInAdvisoryLock() && len(s.Access) == 0 {
+					if len(auto) > 0 {
+						findings = append(findings, fmt.Sprintf("%s/%s: NoAccess cannot override inferred table access", role, s.Name))
+					}
+					continue
 				}
-			}
-			for _, a := range needs {
-				cmd, ok := map[string]string{"SELECT": "r", "INSERT": "a", "UPDATE": "w", "DELETE": "d"}[a.Command]
-				if !ok || a.Table == "" {
-					return nil, fmt.Errorf("invalid policy access %+v", a)
+				if err != nil && len(s.Access) == 0 {
+					findings = append(findings, fmt.Sprintf("%s/%s: %v", role, s.Name, err))
+					continue
 				}
-				var rls, active, covered bool
-				var kind string
-				err := tx.QueryRowContext(ctx, `SELECT c.relkind,c.relrowsecurity,pg_catalog.row_security_active(c.oid),EXISTS(
+				needs := slices.Clone(s.Access)
+				for _, a := range auto {
+					if !slices.Contains(needs, a) {
+						needs = append(needs, a)
+					}
+				}
+				for _, a := range needs {
+					cmd, ok := map[string]string{"SELECT": "r", "INSERT": "a", "UPDATE": "w", "DELETE": "d"}[a.Command]
+					if !ok || a.Table == "" {
+						return nil, fmt.Errorf("invalid policy access %+v", a)
+					}
+					var rls, active, covered bool
+					var kind string
+					err := tx.QueryRowContext(ctx, `SELECT c.relkind,c.relrowsecurity,pg_catalog.row_security_active(c.oid),EXISTS(
      SELECT FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid AND p.polpermissive AND p.polcmd IN ('*',$2::"char")
       AND EXISTS(SELECT FROM unnest(p.polroles) r WHERE CASE WHEN r=0 THEN true ELSE pg_catalog.pg_has_role(current_user,r,'USAGE') END))
      FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass($1)`, a.Table, cmd).Scan(&kind, &rls, &active, &covered)
-				label := fmt.Sprintf("%s/%s: %s %s", role, s.Name, a.Table, a.Command)
-				switch {
-				case errors.Is(err, sql.ErrNoRows):
-					findings = append(findings, label+": relation missing")
-				case err != nil:
-					return nil, err
-				case kind == "v":
-					findings = append(findings, label+": specify and check the underlying workload and its execution role")
-				case rls && !active:
-					findings = append(findings, label+": role bypasses RLS")
-				case rls && !covered:
-					findings = append(findings, label+": no applicable permissive policy")
+					label := fmt.Sprintf("%s/%s: %s %s", role, s.Name, a.Table, a.Command)
+					switch {
+					case errors.Is(err, sql.ErrNoRows):
+						findings = append(findings, label+": relation missing")
+					case err != nil:
+						return nil, err
+					case kind == "v":
+						findings = append(findings, label+": specify and check the underlying workload and its execution role")
+					case rls && !active:
+						findings = append(findings, label+": role bypasses RLS")
+					case rls && !covered:
+						findings = append(findings, label+": no applicable permissive policy")
+					}
 				}
 			}
 		}
-	}
-	slices.Sort(findings)
-	return slices.Compact(findings), nil
+		slices.Sort(findings)
+		return slices.Compact(findings), nil
+	})
 }

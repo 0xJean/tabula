@@ -37,8 +37,6 @@ func TestOperationCompletionCancellation(t *testing.T) {
 								if visible {
 									return childCtx.Err()
 								}
-								// The callback has completed successfully. The runtime
-								// first observes cancellation after that boundary.
 								return nil
 							})
 						require.ErrorIs(t, err, context.Canceled)

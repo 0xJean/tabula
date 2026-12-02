@@ -5,46 +5,32 @@ import (
 	"strings"
 
 	"github.com/0xJean/tabula/internal/pgstmt"
+	"github.com/0xJean/tabula/internal/sqlcache"
 )
 
-// StatementPolicy lists the PostgreSQL commands accepted by session methods.
-// Read applies to Scan and Each (select, table, values). Write applies to Exec
-// and Returning (insert, update, delete, merge). Include with in the
-// corresponding list to permit a WITH prefix on an otherwise allowed command.
-// Command names are case-insensitive. With an active policy, an empty list
-// permits no methods on that side. With no flags or command lists, both sides are unrestricted.
 type StatementPolicy struct {
-	Read, Write []string
-	// RequireReturning requires an outer RETURNING clause for the Returning method.
-	RequireReturning bool
-	// AllowAuthorizedWriteCTE admits a signed modifying CTE with an outer read
-	// result. The write list must include with and every native write command.
-	// Direct SQL and unsigned calls retain the ordinary command policy.
-	AllowAuthorizedWriteCTE bool
-	// AllowAuthorizedWriteRoutine admits exact signed write routine calls under
-	// Returning even though their SQL starts with SELECT. It grants no database
-	// privilege and does not change read-only or session-escape checks.
+	Read, Write                 []string
+	RequireReturning            bool
+	AllowAuthorizedWriteCTE     bool
 	AllowAuthorizedWriteRoutine bool
 }
 
-// StatementGuard is the compiled, immutable policy for driver sessions and
-// offline inventories. Its zero value leaves SQL unrestricted.
 type StatementGuard struct {
 	single                           bool
 	read, write                      map[string]bool
 	requireReturning                 bool
 	allowWriteCTE, allowWriteRoutine bool
+	authCache                        *sqlcache.Cache
 }
 
-// Enabled reports whether the guard enforces statement boundaries.
 func (g StatementGuard) Enabled() bool { return g.single }
 
-// Compile validates the allowlists and takes a copy of their contents. A
-// configured policy implies singleStatement. With only singleStatement enabled,
-// the guard checks statement boundaries without restricting the method.
 func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error) {
 	if len(p.Read) == 0 && len(p.Write) == 0 && !p.RequireReturning && !p.AllowAuthorizedWriteCTE && !p.AllowAuthorizedWriteRoutine {
-		return StatementGuard{single: singleStatement}, nil
+		if !singleStatement {
+			return StatementGuard{}, nil
+		}
+		return StatementGuard{single: true, authCache: new(sqlcache.Cache)}, nil
 	}
 	verbs := func(names []string, allowed func(string) bool) (map[string]bool, error) {
 		set := make(map[string]bool, len(names))
@@ -71,7 +57,15 @@ func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error) {
 	if p.RequireReturning && len(write) == 0 {
 		return StatementGuard{}, fmt.Errorf("tabula: RequireReturning needs an allowed write command")
 	}
-	return StatementGuard{single: true, read: read, write: write, requireReturning: p.RequireReturning, allowWriteCTE: p.AllowAuthorizedWriteCTE, allowWriteRoutine: p.AllowAuthorizedWriteRoutine}, nil
+	return StatementGuard{
+		single:            true,
+		read:              read,
+		write:             write,
+		requireReturning:  p.RequireReturning,
+		allowWriteCTE:     p.AllowAuthorizedWriteCTE,
+		allowWriteRoutine: p.AllowAuthorizedWriteRoutine,
+		authCache:         new(sqlcache.Cache),
+	}, nil
 }
 
 type statementDenial string
@@ -81,27 +75,20 @@ func (statementDenial) Unwrap() error   { return ErrForbiddenStatement }
 
 const singleStatementDenied statementDenial = "expected one PostgreSQL data statement"
 
-// GuardSingleStatement admits one SELECT, VALUES, TABLE, INSERT, UPDATE,
-// DELETE, MERGE or WITH in UTF-8 SQL, optionally terminated by a semicolon.
-// It rejects incomplete lexical boundaries and ordinary string quote escapes
-// whose interpretation depends on connection settings. Use bind parameters or
-// explicit E strings for those values. PostgreSQL validates the grammar and
-// authorizes data and function access.
 func GuardSingleStatement(query string) error {
-	if _, ok := pgstmt.SingleDML(query); !ok {
+	var buf [128]pgstmt.Token
+	if _, ok := pgstmt.SingleDMLInto(buf[:0], query); !ok {
 		return singleStatementDenied
 	}
 	return nil
 }
 
-// Check applies the guard to a Scan, Each, Exec or Returning call. A rejection
-// matches ErrForbiddenStatement. The read methods reject SELECT INTO and
-// data-modifying CTEs. Access inside functions still depends on database grants.
 func (g StatementGuard) Check(method, query string) error {
 	if !g.single {
 		return nil
 	}
-	tokens, ok := pgstmt.SingleDML(query)
+	var buf [128]pgstmt.Token
+	tokens, ok := pgstmt.SingleDMLInto(buf[:0], query)
 	if !ok {
 		return singleStatementDenied
 	}
@@ -118,34 +105,51 @@ func (g StatementGuard) Check(method, query string) error {
 		return statementDenial("unknown SQL session method")
 	}
 
-	stmt := statementHead(tokens)
+	stmtStart := statementHeadIndex(tokens, 0, len(tokens))
+	stmt := tokens[stmtStart:]
 	if isWord(stmt, "with") && !allowed["with"] {
 		return statementDenial("WITH is not enabled for this session method")
 	}
-	var bodies [][]pgstmt.Token
-	main := outerCommand(stmt, &bodies)
+	var bodiesBuf [8]tokenSpan
+	mainStart, mainEnd, bodies := outerCommandSpan(tokens, stmtStart, len(tokens), bodiesBuf[:0])
+	main := tokens[mainStart:mainEnd]
 	if len(main) == 0 || !allowed[main[0].Text] || !write && hasClause(main, "into") {
 		return statementDenial("SQL command is not allowed for this session method")
 	}
 	if method == "Returning" && g.requireReturning && !hasClause(main, "returning") {
 		return statementDenial("Returning requires an outer RETURNING clause")
 	}
-	for len(bodies) > 0 {
-		last := len(bodies) - 1
-		body := bodies[last]
-		bodies = bodies[:last]
-		cmd := outerCommand(statementHead(body), &bodies)
+	return walkCTEBodies(tokens, bodies, func(cmd []pgstmt.Token) error {
 		if len(cmd) == 0 {
 			return statementDenial("unsupported common table expression")
 		}
 		if readCommand(cmd[0].Text) && !hasClause(cmd, "into") {
-			continue
+			return nil
 		}
 		if !write || !writeCommand(cmd[0].Text) || !allowed[cmd[0].Text] {
 			return statementDenial("common table expression uses a disallowed command")
 		}
+		return nil
+	})
+}
+
+func walkCTEBodies(tokens []pgstmt.Token, pending []tokenSpan, visit func(cmd []pgstmt.Token) error) error {
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		body := pending[last]
+		pending = pending[:last]
+		bodyHead := statementHeadIndex(tokens, body.start, body.end)
+		var cmdStart, cmdEnd int
+		cmdStart, cmdEnd, pending = outerCommandSpan(tokens, bodyHead, body.end, pending)
+		if err := visit(tokens[cmdStart:cmdEnd]); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+type tokenSpan struct {
+	start, end int
 }
 
 func readCommand(s string) bool { return s == "select" || s == "values" || s == "table" }
@@ -161,78 +165,81 @@ func isSymbol(t []pgstmt.Token, s string) bool {
 	return len(t) > 0 && t[0] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: s})
 }
 
-func statementHead(t []pgstmt.Token) []pgstmt.Token {
-	for isSymbol(t, "(") {
-		t = t[1:]
+func statementHeadIndex(tokens []pgstmt.Token, start, end int) int {
+	for start < end && tokens[start] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) {
+		start++
 	}
-	return t
+	return start
 }
 
-// outerCommand collects each CTE body and finds the command that owns the
-// result. Unsupported WITH forms fail closed under a method policy.
-func outerCommand(t []pgstmt.Token, bodies *[][]pgstmt.Token) []pgstmt.Token {
-	if isWord(t, "with") {
-		t = t[1:]
-		if isWord(t, "recursive") {
-			t = t[1:]
-		}
-		for {
-			if len(t) == 0 || t[0].Kind != pgstmt.Word && t[0].Kind != pgstmt.Quoted {
-				return nil
-			}
-			t = t[1:]
-			if isSymbol(t, "(") { // Optional column names.
-				_, t = takeGroup(t)
-			}
-			if !isWord(t, "as") {
-				return nil
-			}
-			t = t[1:]
-			if isWord(t, "not") {
-				t = t[1:]
-				if !isWord(t, "materialized") {
-					return nil
-				}
-			}
-			if isWord(t, "materialized") {
-				t = t[1:]
-			}
-			body, rest := takeGroup(t)
-			if len(body) == 0 {
-				return nil
-			}
-			*bodies = append(*bodies, body)
-			t = rest
-			if !isSymbol(t, ",") {
-				break
-			}
-			t = t[1:]
-		}
-		t = statementHead(t)
-	}
-	if len(t) == 0 || t[0].Kind != pgstmt.Word || !readCommand(t[0].Text) && !writeCommand(t[0].Text) {
-		return nil
-	}
-	return t
-}
-
-func takeGroup(t []pgstmt.Token) (body, rest []pgstmt.Token) {
-	if !isSymbol(t, "(") {
-		return nil, nil
+func takeGroupSpan(tokens []pgstmt.Token, start, end int) (bodyStart, bodyEnd, restStart int, ok bool) {
+	if start >= end || tokens[start] != (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) {
+		return 0, 0, 0, false
 	}
 	depth := 1
-	for i := 1; i < len(t); i++ {
-		switch t[i] {
+	for i := start + 1; i < end; i++ {
+		switch tokens[i] {
 		case pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}:
 			depth++
 		case pgstmt.Token{Kind: pgstmt.Symbol, Text: ")"}:
 			depth--
 			if depth == 0 {
-				return t[1:i], t[i+1:]
+				return start + 1, i, i + 1, true
 			}
 		}
 	}
-	return nil, nil
+	return 0, 0, 0, false
+}
+
+func outerCommandSpan(tokens []pgstmt.Token, start, end int, bodies []tokenSpan) (int, int, []tokenSpan) {
+	i := start
+	if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Word, Text: "with"}) {
+		i++
+		if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Word, Text: "recursive"}) {
+			i++
+		}
+		for {
+			if i >= end || tokens[i].Kind != pgstmt.Word && tokens[i].Kind != pgstmt.Quoted {
+				return 0, 0, bodies
+			}
+			i++
+			if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) {
+				_, _, next, ok := takeGroupSpan(tokens, i, end)
+				if !ok {
+					return 0, 0, bodies
+				}
+				i = next
+			}
+			if i >= end || tokens[i] != (pgstmt.Token{Kind: pgstmt.Word, Text: "as"}) {
+				return 0, 0, bodies
+			}
+			i++
+			if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Word, Text: "not"}) {
+				i++
+				if i >= end || tokens[i] != (pgstmt.Token{Kind: pgstmt.Word, Text: "materialized"}) {
+					return 0, 0, bodies
+				}
+			}
+			if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Word, Text: "materialized"}) {
+				i++
+			}
+			bodyStart, bodyEnd, rest, ok := takeGroupSpan(tokens, i, end)
+			if !ok || bodyStart >= bodyEnd {
+				return 0, 0, bodies
+			}
+			bodies = append(bodies, tokenSpan{start: bodyStart, end: bodyEnd})
+			i = rest
+			if i >= end || tokens[i] != (pgstmt.Token{Kind: pgstmt.Symbol, Text: ","}) {
+				break
+			}
+			i++
+		}
+		i = statementHeadIndex(tokens, i, end)
+	}
+	if i >= end || tokens[i].Kind != pgstmt.Word || !readCommand(tokens[i].Text) && !writeCommand(tokens[i].Text) {
+		return 0, 0, bodies
+	}
+	return i, end, bodies
 }
 
 func hasClause(t []pgstmt.Token, keyword string) bool {

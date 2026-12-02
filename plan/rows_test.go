@@ -1,13 +1,12 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"context"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,9 +64,9 @@ func (s *rowPlanSession) ExecAuthorized(_ context.Context, call tabula.Authorize
 
 func scopedRowSource(reg *tabula.Registry[customTenant], spec tabula.TableSpec[rowPlanItem, int64]) (Rel[rowPlanItem], RowSource[rowPlanItem, customTenant]) {
 	table := tabula.Define(reg, spec)
-	rel := FromTable(table, "i", tabula.ByScopeColumn())
-	scope := FieldOf(rel, "scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil))
-	return rel, RowsFrom(table, rel, scope.Column())
+	layout := MapTable(table, ColumnType("scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil)))
+	src := layout.As("i")
+	return src.Rel(), src
 }
 
 func TestRowsPlanBindingAndObservation(t *testing.T) {
@@ -78,28 +77,33 @@ func TestRowsPlanBindingAndObservation(t *testing.T) {
 	label := FieldOf(rel, "label", Text())
 	view := tabula.DefineView(reg, tabula.ViewSpec[rowPlanResult]{Name: "entries"})
 	minimum, projected := Input("minimum", Int8()), Input("projected", Int4())
-	spec := RowsSpec{
-		RowFilter: RowFilter{AllowUnscoped: true, Optional: []RowPredicate{{"match", Or(Ge(id.Expr(), minimum.Expr()), Eq(id.Expr(), minimum.Expr()))}, {"label", IsNull(label.Expr())}}},
-		Orders:    []RowOrder{{"by_id", []RowTerm{Desc(id)}}},
-		Pages:     RowPages{Unpaged: true, Offset: true, Keyset: true, MaxLimit: 10, MaxOffset: 20},
+	listSpec := ReadListSpec{
+		Optional:   []RowPredicate{{"match", Or(Ge(id.Expr(), minimum.Expr()), Eq(id.Expr(), minimum.Expr()))}, {"label", IsNull(label.Expr())}},
+		Orders:     []RowOrder{{"by_id", []RowTerm{Desc(id)}}},
+		Pages:      RowPages{Unpaged: true, Offset: true, Keyset: true, MaxLimit: 10, MaxOffset: 20},
+		ExactCount: true,
 	}
 	project := []Projection{Project(Output(view, "id", Int8()), id.Expr()), Project(Output(view, "rank", Int4()), projected.Expr())}
-	p := DefineRows(view, "search", src, spec, project...)
+	q := Select(project...).From(src).AllowUnscoped().WithList(listSpec)
+	p := DefineRead(view, "search", q)
 	def := view.Definition()
-	require.Len(t, def.StatementShapes, 2*4*(4+1))
-	key := "search.scoped.data.sort.by_id.offset.where.match+label"
-	count := "search.scoped.count.where.match+label"
+	require.Len(t, def.StatementShapes, 2*(1+4*(4+1)))
+	key := "search.scoped.list.data.sort.by_id.offset.where.match+label"
+	count := "search.scoped.list.count.where.match+label"
 	require.Equal(t, "search", def.StatementQueries[key])
 	require.Equal(t, []tabula.ShapeInput{
-		{Name: "scope", Type: typeID(Text()).Qualified(), Scope: true, Secret: true}, {Name: "projected", Type: typeID(Int4()).Qualified(), Secret: true},
-		{Name: "minimum", Type: typeID(Int8()).Qualified(), Secret: true}, {Name: "@limit", Type: typeID(Int8()).Qualified(), Secret: true}, {Name: "@offset", Type: typeID(Int8()).Qualified(), Secret: true},
+		{Name: "scope", Type: typeID(Text()).Qualified(), Scope: true, Secret: true},
+		{Name: "@2:minimum", Type: typeID(Int8()).Qualified(), Secret: true},
+		{Name: "@3:projected", Type: typeID(Int4()).Qualified(), Secret: true},
+		{Name: "@4:@limit", Type: typeID(Int8()).Qualified(), Secret: true},
+		{Name: "@5:@offset", Type: typeID(Int8()).Qualified(), Secret: true},
 	}, def.StatementShapes[key].Inputs)
 	require.Len(t, def.StatementShapes[count].Inputs, 2)
 	require.NotContains(t, def.Statements[count], "ORDER BY")
 	require.NotContains(t, def.Statements[count], "$3")
-	require.Equal(t, []string{"id", "label", "removed", "scope_id"}, def.StatementShapes[key].Privileges[0].Columns)
+	require.Contains(t, def.StatementShapes[key].Privileges, tabula.DefinedPrivilege{Table: `"public"."items"`, Privilege: "SELECT", Columns: []string{"id", "label", "removed", "scope_id"}})
 	require.NotContains(t, def.Statements[key], `"rank" >`)
-	require.Contains(t, def.Statements[key], `CAST($2 AS "pg_catalog"."int4") AS "rank"`)
+	require.Contains(t, def.Statements[key], `CAST($3 AS "pg_catalog"."int4") AS "rank"`)
 
 	s := &rowPlanSession{fakeSession: fakeSession{tenant: "first"}, authority: reg.SQLAuthority()}
 	b := p.Bind(s)
@@ -112,12 +116,12 @@ func TestRowsPlanBindingAndObservation(t *testing.T) {
 	require.EqualValues(t, 8, total)
 	require.Len(t, s.calls, 2)
 	require.Equal(t, []any{customTenant("first"), int64(1)}, s.calls[0].Args)
-	require.Equal(t, []any{customTenant("first"), int32(3), int64(1), int64(5), int64(2)}, s.calls[1].Args)
+	require.Equal(t, []any{customTenant("first"), int64(1), int32(3), int64(5), int64(2)}, s.calls[1].Args)
 	require.Equal(t, "entries."+key, s.calls[1].Key)
 	require.Equal(t, "entries."+count, tracer.spans[0].info.Key)
 	require.Equal(t, s.calls[1].Key, tracer.spans[1].info.Key)
 
-	other := DefineRows(view, "other", src, spec, project...)
+	other := DefineRead(view, "other", q)
 	boundary, err := p.Cursor("by_id", At(id, 4))
 	require.NoError(t, err)
 	next := RowChoice{Order: "by_id", Page: AfterPage, Limit: 1, After: boundary}
@@ -142,9 +146,9 @@ func TestRowsPlanBindingAndObservation(t *testing.T) {
 		require.Error(t, err)
 	}
 	require.Len(t, s.calls, 2)
-	_, err = b.Find(ctx, next, BindValue(projected, 3))
+	_, err = b.Page(ctx, next, BindValue(projected, 3))
 	require.NoError(t, err)
-	require.Equal(t, []any{customTenant("first"), int32(3), int64(4), int64(1)}, s.calls[2].Args)
+	require.Equal(t, []any{customTenant("first"), int64(4), int32(3), int64(1)}, s.calls[2].Args)
 	s.unscoped = true
 	_, err = b.Count(ctx, nil)
 	require.NoError(t, err)
@@ -168,31 +172,28 @@ func TestRowsPlanBudgetAndGrouping(t *testing.T) {
 	}
 	view := tabula.DefineView(reg, tabula.ViewSpec[summary]{Name: "entries"})
 	cols := []Projection{Project(Output(view, "rank", Int4()), rank.Expr()), Project(Output(view, "sum", Int8()), SumOf(rank.Expr(), Int8()))}
-	_, err := TryDefineRows(view, "grouped", src, RowsSpec{}, cols...)
+	_, err := TryDefineRead(view, "grouped", Select(cols...).From(src))
 	require.ErrorContains(t, err, "ungrouped")
 	var optional []RowPredicate
 	for i := range 8 {
 		optional = append(optional, RowPredicate{fmt.Sprintf("option_%d", i), IsNull(id.Expr())})
 	}
-	spec := RowsSpec{RowFilter: RowFilter{Optional: optional}, GroupBy: []RowColumn{rank.Column()}}
-	_, err = TryDefineRows(view, "grouped", src, spec, cols...)
+	listSpec := ReadListSpec{Optional: optional, ExactCount: true}
+	_, err = TryDefineRead(view, "grouped", Select(cols...).From(src).GroupBy(rank.Column()).WithList(listSpec))
 	require.ErrorContains(t, err, "exceeds 256 shapes")
-	require.ErrorContains(t, err, "filter.option_0=on")
-	require.ErrorContains(t, err, "form=count")
+	require.ErrorContains(t, err, "filter.option_1=on")
 	require.Empty(t, view.Definition().Statements)
-	spec.Optional = nil
-	_, err = TryDefineRows(view, "grouped", src, spec, cols...)
+	listSpec.Optional = nil
+	_, err = TryDefineRead(view, "grouped", Select(cols...).From(src).GroupBy(rank.Column()).WithList(listSpec))
 	require.NoError(t, err)
 	d := view.Definition()
-	require.Contains(t, d.Statements["grouped.scoped.count"], "GROUP BY")
-	require.Contains(t, d.Statements["grouped.scoped.data"], `pg_catalog.sum("i"."rank")`)
-	require.True(t, d.StatementShapes["grouped.scoped.data"].Result[1].Nullable)
-	spec.Orders = []RowOrder{{"id", []RowTerm{Asc(id)}}}
-	_, err = TryDefineRows(view, "invalid", src, spec, cols...)
-	require.ErrorContains(t, err, "ungrouped order")
-	spec.Orders = nil
-	spec.Where = Eq(CountOf(id.Expr()), CountAll())
-	_, err = TryDefineRows(view, "invalid", src, spec, cols...)
+	require.Contains(t, d.Statements["grouped.scoped.list.count"], "GROUP BY")
+	require.Contains(t, d.Statements["grouped.scoped.list.data"], `pg_catalog.sum("_tabula_0"."rank")`)
+	require.True(t, d.StatementShapes["grouped.scoped.list.data"].Result[1].Nullable)
+	listSpec.Orders = []RowOrder{{"id", []RowTerm{Asc(id)}}}
+	_, err = TryDefineRead(view, "invalid", Select(cols...).From(src).GroupBy(rank.Column()).WithList(listSpec))
+	require.ErrorContains(t, err, "ungrouped")
+	_, err = TryDefineRead(view, "invalid", Select(cols...).From(src).GroupBy(rank.Column()).Where(Eq(CountOf(id.Expr()), CountAll())))
 	require.ErrorContains(t, err, "aggregate outside")
 }
 
@@ -206,19 +207,17 @@ func TestRowsPlanBooleanPredicates(t *testing.T) {
 	text := tabula.CatalogType[bool]("pg_catalog", "text", nil)
 	other := Input("flag", text).Expr()
 	for _, pred := range []Pred{other, Or(flag, other), Not(other), And(flag, Or(flag, Not(other))), And(flag, other)} {
-		_, err := TryDefineRows(view, "invalid", src, RowsSpec{RowFilter: RowFilter{Where: pred}}, col)
+		_, err := TryDefineRead(view, "invalid", Select(col).From(src).Where(pred))
 		require.ErrorContains(t, err, "pg_catalog.bool")
-		_, err = TryDefineRows(view, "invalid", src, RowsSpec{RowFilter: RowFilter{Optional: []RowPredicate{{"flag", pred}}}}, col)
+		_, err = TryDefineRead(view, "invalid", Select(col).From(src).WithList(ReadListSpec{Optional: []RowPredicate{{"flag", pred}}}))
 		require.ErrorContains(t, err, "pg_catalog.bool")
 	}
 	require.Empty(t, view.Definition().StatementShapes)
-	DefineRows(view, "valid", src, RowsSpec{RowFilter: RowFilter{Where: Not(flag)}}, col)
+	DefineRead(view, "valid", Select(col).From(src).Where(Not(flag)))
 	require.Contains(t, view.Definition().Statements["valid.scoped.data"], "(NOT ")
 	require.Panics(t, func() {
 		table := tabula.Define(reg, tabula.TableSpec[rowPlanItem, int64]{Name: "public.notes"})
-		otherRel := FromTable(table, "n", tabula.ByScopeColumn())
-		scope := FieldOf(otherRel, "scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil))
-		RowsFrom(table, otherRel, scope.Column(), FieldOf(otherRel, "removed", text).Column())
+		MapTable(table, ColumnType("scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil)), ColumnType("removed", text))
 	})
 }
 
@@ -228,9 +227,10 @@ func TestRowsMutationRestrictions(t *testing.T) {
 	key, rank := FieldOf(rel, "id", Int8()), FieldOf(rel, "rank", Int4())
 	version := FieldOf(rel, "revision", Int4())
 	input, minimum, expected := Input("rank", Int4()), Input("minimum", Int8()), Input("expected", Int4())
-	spec := MutationSpec{RowFilter: RowFilter{Where: Ge(key.Expr(), minimum.Expr()), AllowUnscoped: true}, Version: ExpectVersion(version, expected)}
+	ver := ExpectVersion(version, expected)
+	baseUpdate := UpdateOf(src).Where(Ge(key.Expr(), minimum.Expr())).AllowUnscoped().Version(ver)
 	update := func(a RowAssignment) error {
-		_, err := TryDefineUpdateMany(src, "set_rank", spec, RowSet{"rank", []RowAssignment{a}})
+		_, err := TryDefineWrite(src, "set_rank", baseUpdate.Sets(RowSet{"rank", []RowAssignment{a}}))
 		return err
 	}
 	code, group := FieldOf(rel, "code", Text()), FieldOf(rel, "scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil))
@@ -241,34 +241,32 @@ func TestRowsMutationRestrictions(t *testing.T) {
 		require.ErrorIs(t, update(a), tabula.ErrOperationDenied)
 	}
 	set := RowSet{"rank", []RowAssignment{Assign(rank, input.Expr())}}
-	_, err := TryDefineUpdateMany(src, "no_version", MutationSpec{RowFilter: spec.RowFilter}, set)
+	_, err := TryDefineWrite(src, "no_version", UpdateOf(src).Where(Ge(key.Expr(), minimum.Expr())).AllowUnscoped().Sets(set))
 	require.ErrorIs(t, err, tabula.ErrOperationDenied)
-	_, err = TryDefineUpdateMany(src, "no_where", MutationSpec{Version: spec.Version}, set)
-	require.ErrorContains(t, err, "fixed typed predicate")
-	_, err = TryDefineDeleteMany(src, "remove", spec)
+	_, err = TryDefineWrite(src, "no_where", UpdateOf(src).Version(ver).Sets(set))
+	require.ErrorContains(t, err, "fixed predicate")
+	_, err = TryDefineWrite(src, "remove", DeleteFrom(src).Where(Ge(key.Expr(), minimum.Expr())).AllowUnscoped().Version(ver))
 	require.ErrorIs(t, err, tabula.ErrOperationDenied)
-	p := DefineUpdateMany(src, "set_rank", spec, set)
+	p := DefineWrite(src, "set_rank", baseUpdate.Sets(set))
 	sh := tableDef(reg, "public.items").StatementShapes["set_rank.scoped.set.rank"]
-	require.Equal(t, []tabula.DefinedPrivilege{
-		{Table: src.rel.table.SQL(), Privilege: "UPDATE", Columns: []string{"rank", "revision"}},
-		{Table: src.rel.table.SQL(), Privilege: "SELECT", Columns: []string{"id", "removed", "revision", "scope_id"}},
-	}, sh.Privileges)
+	require.Contains(t, sh.Privileges, tabula.DefinedPrivilege{Table: src.rel.table.SQL(), Privilege: "UPDATE", Columns: []string{"rank", "revision"}})
+	require.Contains(t, sh.Privileges, tabula.DefinedPrivilege{Table: src.rel.table.SQL(), Privilege: "SELECT", Columns: []string{"id", "removed", "revision", "scope_id"}})
 	s := &rowPlanSession{authority: reg.SQLAuthority(), readOnly: true}
 	args := []Binding{BindValue(expected, 3), BindValue(input, 2), BindValue(minimum, 1)}
 	b := p.Bind(s)
-	_, err = b.UpdateMany(t.Context(), "rank", nil, args...)
+	_, err = b.ExecFor(t.Context(), WriteChoice{Set: "rank"}, args...)
 	require.ErrorIs(t, err, tabula.ErrReadOnly)
 	s.unscoped, s.readOnly = true, false
-	_, err = b.UpdateMany(t.Context(), "rank", nil, args...)
+	_, err = b.ExecFor(t.Context(), WriteChoice{Set: "rank"}, args...)
 	require.ErrorIs(t, err, tabula.ErrCapabilityDenied)
 	s.unscoped = false
-	_, err = b.DeleteMany(t.Context(), nil, args...)
+	_, err = b.Exec(t.Context(), args...)
 	require.ErrorIs(t, err, tabula.ErrOperationDenied)
-	_, err = b.UpdateMany(t.Context(), "other", nil, args...)
+	_, err = b.ExecFor(t.Context(), WriteChoice{Set: "other"}, args...)
 	require.Error(t, err)
 	require.Empty(t, s.calls)
 	s.execRows = 11
-	n, err := b.UpdateMany(t.Context(), "rank", nil, args...)
+	n, err := b.ExecFor(t.Context(), WriteChoice{Set: "rank"}, args...)
 	require.NoError(t, err)
 	require.EqualValues(t, 11, n)
 	require.Equal(t, []any{customTenant(""), int32(2), int64(1), int32(3)}, s.calls[0].Args)
@@ -277,13 +275,13 @@ func TestRowsMutationRestrictions(t *testing.T) {
 		{Name: "public.jobs", WriteMode: tabula.WriteInsertOnly}, {Name: "public.jobs", ReadOnly: true},
 	} {
 		_, src := scopedRowSource(reg, spec)
-		_, err := TryDefineUpdateMany(src, "change", MutationSpec{}, set)
+		_, err := TryDefineWrite(src, "change", UpdateOf(src).Sets(set))
 		if spec.ReadOnly {
 			require.ErrorIs(t, err, tabula.ErrReadOnly)
 		} else {
 			require.ErrorIs(t, err, tabula.ErrOperationDenied)
 			view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "notes"})
-			_, err = TryDefineRows(view, "read", src, RowsSpec{}, Project(Output(view, "id", Int8()), CountAll()))
+			_, err = TryDefineRead(view, "read", Select(Project(Output(view, "id", Int8()), CountAll())).From(src))
 			require.ErrorIs(t, err, tabula.ErrOperationDenied)
 		}
 	}
@@ -299,16 +297,12 @@ func TestRowsSourceStatusAndTypes(t *testing.T) {
 	for _, alive := range []any{nil, state("active")} {
 		tab := tabula.Define(reg, tabula.TableSpec[entry, int64]{Name: "public.items", RelationScope: tabula.Global(),
 			SoftDelete: &tabula.SoftDelete{DeletedValue: state("closed"), AliveValue: alive}})
-		rel := FromTable(tab, "i", tabula.Global())
 		kind := tabula.CatalogType[state]("pg_catalog", "text", func(v state) any { return string(v) })
-		src := RowsFrom(tab, rel, FieldOf(rel, "status", kind).Column())
-		require.Panics(t, func() { RowsFrom(tab, rel) })
-		require.Panics(t, func() {
-			RowsFrom(tab, FromTable(tabula.Define(reg, tabula.TableSpec[entry, int64]{Name: "public.notes", RelationScope: tabula.Global(), SoftDelete: &tabula.SoftDelete{DeletedValue: state("closed")}}), "n", tabula.Global()))
-		})
-		id := FieldOf(rel, "id", Int8())
+		require.Panics(t, func() { MapTable(tab) })
+		src := MapTable(tab, ColumnType("status", kind)).As("i")
+		id := FieldOf(src.Rel(), "id", Int8())
 		view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
-		p := DefineRows(view, "status", src, RowsSpec{}, Project(Output(view, "id", Int8()), id.Expr()))
+		p := DefineRead(view, "status", Select(Project(Output(view, "id", Int8()), id.Expr())).From(src).WithList(ReadListSpec{ExactCount: true}))
 		s := &rowPlanSession{authority: reg.SQLAuthority()}
 		_, err := p.Bind(s).Count(t.Context(), nil)
 		require.NoError(t, err)
@@ -316,10 +310,10 @@ func TestRowsSourceStatusAndTypes(t *testing.T) {
 		require.NotContains(t, q.Query, "closed")
 		require.NotContains(t, q.Query, "active")
 		if alive == nil {
-			require.Contains(t, q.Query, " <> CAST($1 AS ")
+			require.Contains(t, q.Query, "OPERATOR(pg_catalog.<>) CAST($1 AS ")
 			require.Equal(t, []any{"closed"}, q.Args)
 		} else {
-			require.Contains(t, q.Query, " = CAST($1 AS ")
+			require.Contains(t, q.Query, "OPERATOR(pg_catalog.=) CAST($1 AS ")
 			require.Equal(t, []any{"active"}, q.Args)
 		}
 	}
@@ -332,16 +326,19 @@ func TestRowsPlanRegistrationOrder(t *testing.T) {
 		out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
 		id := FieldOf(rel, "id", Int8())
 		slot := Input("id", Int8())
-		spec := RowsSpec{RowFilter: RowFilter{Optional: []RowPredicate{{Name: "id", When: Eq(id.Expr(), slot.Expr())}}, AllowUnscoped: true},
-			Orders: []RowOrder{{"later", []RowTerm{Desc(id)}}, {"earlier", []RowTerm{Asc(id)}}},
-			Pages:  RowPages{Offset: true, Keyset: true, MaxLimit: 20}}
+		listSpec := ReadListSpec{
+			Optional:   []RowPredicate{{Name: "id", When: Eq(id.Expr(), slot.Expr())}},
+			Orders:     []RowOrder{{"later", []RowTerm{Desc(id)}}, {"earlier", []RowTerm{Asc(id)}}},
+			Pages:      RowPages{Offset: true, Keyset: true, MaxLimit: 20},
+			ExactCount: true,
+		}
 		names := []string{"read_items", "read_entries"}
 		if reverse {
 			names[0], names[1] = names[1], names[0]
-			spec.Orders[0], spec.Orders[1] = spec.Orders[1], spec.Orders[0]
+			listSpec.Orders[0], listSpec.Orders[1] = listSpec.Orders[1], listSpec.Orders[0]
 		}
 		for _, name := range names {
-			DefineRows(out, name, src, spec, Project(Output(out, "id", Int8()), id.Expr()))
+			DefineRead(out, name, Select(Project(Output(out, "id", Int8()), id.Expr())).From(src).AllowUnscoped().WithList(listSpec))
 		}
 		return out.Definition()
 	}
@@ -355,18 +352,18 @@ func TestRowsMutationTargetModifier(t *testing.T) {
 	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[customTenant]{})
 	tab := tabula.Define(reg, tabula.TableSpec[entry, int64]{Name: "public.items", RelationScope: tabula.Global()})
-	rel := FromTable(tab, "i", tabula.Global())
-	src := RowsFrom(tab, rel)
+	src := MapTable(tab, ColumnType("label", Varchar(4))).As("i")
+	rel := src.Rel()
 	label := FieldOf(rel, "label", Varchar(4))
 	other := FieldOf(rel, "label", Varchar(5))
 	id := FieldOf(rel, "id", Int8())
-	spec := MutationSpec{RowFilter: RowFilter{Where: Eq(id.Expr(), Input("id", Int8()).Expr())}}
+	base := UpdateOf(src).Where(Eq(id.Expr(), Input("id", Int8()).Expr()))
 	set := func(value Expr[string]) RowSet {
 		return RowSet{Name: "label", Assignments: []RowAssignment{Assign(label, value)}}
 	}
-	_, err := TryDefineUpdateMany(src, "conflict", spec, set(other.Expr()))
+	_, err := TryDefineWrite(src, "conflict", base.Sets(set(other.Expr())))
 	require.Error(t, err)
-	DefineUpdateMany(src, "change", spec, set(Input("next", Varchar(4)).Expr()))
+	DefineWrite(src, "change", base.Sets(set(Input("next", Varchar(4)).Expr())))
 	shape := tab.Definition().StatementShapes["change.global.set.label"]
 	require.Contains(t, shape.PhysicalColumns, tabula.ShapeColumn{Relation: src.rel.table.SQL(), Name: "label", Type: typeID(Varchar(4)).Qualified(), TypeMod: new(int32(8))})
 	require.Contains(t, shape.Privileges, tabula.DefinedPrivilege{Table: src.rel.table.SQL(), Privilege: "SELECT", Columns: []string{"id"}})

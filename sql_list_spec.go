@@ -10,12 +10,99 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// SQLFilter declares one named, optional WHERE fragment of a SQLList.
-// Parameters use @name placeholders bound from Args.
-// When optionally names the Args field (by db tag name or exported Go field name)
-// that toggles this filter (bool == true, pointer != nil, slice len > 0, string != "").
-// When omitted, a filter referencing exactly one pointer Args parameter is enabled
-// automatically whenever that pointer is non-nil.
+type CountMode int
+
+const (
+	CountExact CountMode = iota
+	CountNone
+)
+
+type KeysetPage[T any] struct {
+	Items   []T
+	HasMore bool
+	Next    []any
+}
+
+type SortDirection uint8
+
+const (
+	SortDefault SortDirection = iota
+	SortAsc
+	SortDesc
+)
+
+func (d SortDirection) sql() (string, error) {
+	switch d {
+	case SortAsc:
+		return "ASC", nil
+	case SortDesc:
+		return "DESC", nil
+	default:
+		return "", fmt.Errorf("invalid sort direction %d", d)
+	}
+}
+
+type scopeMode uint8
+
+const (
+	scopeUnset scopeMode = iota
+	scopeColumns
+	scopeByRLS
+	scopeGlobal
+	scopeParam
+)
+
+type QueryScope struct {
+	mode  scopeMode
+	cols  []string
+	param string
+}
+
+func ScopeColumns(cols ...string) QueryScope {
+	return QueryScope{mode: scopeColumns, cols: slices.Clone(cols)}
+}
+
+func ScopeByRLS() QueryScope { return QueryScope{mode: scopeByRLS} }
+
+func ScopeGlobal() QueryScope { return QueryScope{mode: scopeGlobal} }
+
+func ScopeParam(name string) QueryScope {
+	return QueryScope{mode: scopeParam, param: name}
+}
+
+type QuerySortTerm struct {
+	Expr      string
+	Column    string
+	Direction SortDirection
+}
+
+type QuerySort struct {
+	Key       string
+	Expr      string
+	Column    string
+	Direction SortDirection
+}
+
+type QueryOrderSpec struct {
+	Default          string
+	DefaultDirection SortDirection
+	Sorts            []QuerySort
+	TieBreaker       []QuerySortTerm
+}
+
+type compiledSortTerm struct {
+	expr         string
+	colName      string
+	colIdx       int
+	dir          SortDirection
+	allowedTypes []string
+}
+
+type compiledSort struct {
+	key   string
+	terms []compiledSortTerm
+}
+
 type SQLFilter struct {
 	Name   string
 	SQL    string
@@ -23,9 +110,6 @@ type SQLFilter struct {
 	Secret bool
 }
 
-// SQLListSpec declares a dynamic named-parameter list query using explicit
-// Select, optional Where, optional Tail (GROUP BY / HAVING), optional optimized
-// CountBase, optional Filters, whitelisted Order choices, and pagination bounds.
 type SQLListSpec struct {
 	Name      string
 	Select    string
@@ -36,7 +120,6 @@ type SQLListSpec struct {
 	Filters   []SQLFilter
 	Order     QueryOrderSpec
 	MaxLimit  int
-	// MaxOffset is the largest permitted QueryPage.Offset, inclusive. Zero allows any nonnegative offset.
 	MaxOffset int
 	Keyset    bool
 	Observe   []StatementOption
@@ -45,7 +128,7 @@ type SQLListSpec struct {
 type namedFragment struct {
 	raw    string
 	spans  []pgstmt.Span
-	params []string // distinct parameter names in first-occurrence order
+	params []string
 }
 
 type compiledSQLFilter[Args any] struct {
@@ -55,21 +138,6 @@ type compiledSQLFilter[Args any] struct {
 	secret bool
 }
 
-type compiledSQLListSortTerm struct {
-	expr         string
-	colName      string
-	colIdx       int
-	dir          SortDirection
-	allowedTypes []string
-}
-
-type compiledSQLListSort struct {
-	key   string
-	terms []compiledSQLListSortTerm
-}
-
-// SQLList is a compiled, registered named-parameter dynamic list query that
-// executes exclusively through AuthorizedSession (SQLAuthority).
 type SQLList[Row, Args, S any] struct {
 	reg          *Registry[S]
 	name         string
@@ -88,7 +156,7 @@ type SQLList[Row, Args, S any] struct {
 	filters      []compiledSQLFilter[Args]
 	defaultSort  string
 	defaultDir   SortDirection
-	sorts        []compiledSQLListSort
+	sorts        []compiledSort
 	sortIndex    map[string]int
 	maxLimit     int
 	maxOffset    int
@@ -96,9 +164,6 @@ type SQLList[Row, Args, S any] struct {
 	meta         stmtMeta
 }
 
-// DefineSQLList validates spec against r, registers its finite verification
-// variants in Definition.Statements and Definition.StatementShapes, and returns
-// a compiled SQLList handle. Panics on declaration mistakes at initialization.
 func DefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) *SQLList[Row, Args, S] {
 	l, err := TryDefineSQLList[Row, Args](r, spec)
 	if err != nil {
@@ -107,8 +172,6 @@ func DefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) *SQLList[
 	return l
 }
 
-// TryDefineSQLList validates and atomically registers a named-parameter list
-// query on r, publishing nothing on error.
 func TryDefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) (*SQLList[Row, Args, S], error) {
 	if r == nil {
 		return nil, errors.New("tabula.DefineSQLList: registry is required")
@@ -125,7 +188,7 @@ func TryDefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) (*SQLL
 	if err != nil {
 		return nil, err
 	}
-	scope, err := resolveSQLScope(r, spec.Scope, fail)
+	scope, err := resolveSQLScope(r, spec.Scope, true, fail)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +373,7 @@ func compileSQLListOrder[Row, S any](
 	order QueryOrderSpec,
 	keyset bool,
 	fail func(string, ...any) error,
-) (string, SortDirection, []compiledSQLListSort, map[string]int, error) {
+) (string, SortDirection, []compiledSort, map[string]int, error) {
 	defaultDir := order.DefaultDirection
 	if defaultDir == SortDefault {
 		defaultDir = SortDesc
@@ -325,22 +388,22 @@ func compileSQLListOrder[Row, S any](
 		return "", SortDefault, nil, nil, fail("Keyset pagination requires Order.TieBreaker")
 	}
 
-	compileTerm := func(rawExpr, rawCol string, dir SortDirection) (compiledSQLListSortTerm, error) {
+	compileTerm := func(rawExpr, rawCol string, dir SortDirection) (compiledSortTerm, error) {
 		expr := strings.TrimSpace(rawExpr)
 		if expr == "" {
-			return compiledSQLListSortTerm{}, errors.New("sort Expr is required")
+			return compiledSortTerm{}, errors.New("sort Expr is required")
 		}
 		if dir != SortDefault {
 			if _, err := dir.sql(); err != nil {
-				return compiledSQLListSortTerm{}, err
+				return compiledSortTerm{}, err
 			}
 		}
 		frag, err := compileNamedFragment(r, expr)
 		if err != nil {
-			return compiledSQLListSortTerm{}, fmt.Errorf("invalid sort Expr %q: %w", expr, err)
+			return compiledSortTerm{}, fmt.Errorf("invalid sort Expr %q: %w", expr, err)
 		}
 		if len(frag.params) > 0 {
-			return compiledSQLListSortTerm{}, fmt.Errorf("sort Expr cannot contain parameter @%s", frag.params[0])
+			return compiledSortTerm{}, fmt.Errorf("sort Expr cannot contain parameter @%s", frag.params[0])
 		}
 		colName := strings.TrimSpace(rawCol)
 		colIdx := -1
@@ -348,26 +411,25 @@ func compileSQLListOrder[Row, S any](
 		if colName != "" {
 			idx, ok := rowDesc.byName[colName]
 			if !ok {
-				return compiledSQLListSortTerm{}, fmt.Errorf("sort Column %q is not declared on Row", colName)
+				return compiledSortTerm{}, fmt.Errorf("sort Column %q is not declared on Row", colName)
 			}
 			if keyset && rowDesc.cols[idx].nullable {
-				return compiledSQLListSortTerm{}, fmt.Errorf("keyset sort Column %q is nullable; project a non-null expression and bind that column", colName)
+				return compiledSortTerm{}, fmt.Errorf("keyset sort Column %q is nullable; project a non-null expression and bind that column", colName)
 			}
 			colIdx = idx
 			col := rowDesc.cols[idx]
 			if keyset && !col.needsColumnType {
-				var err error
 				colTypes, err = r.allowedTypes(col.goType, false, false, sqlTypeInput)
 				if err != nil {
-					return compiledSQLListSortTerm{}, fmt.Errorf("keyset sort Column %q: %w", colName, err)
+					return compiledSortTerm{}, fmt.Errorf("keyset sort Column %q: %w", colName, err)
 				}
 			} else {
 				colTypes = slices.Clone(resultFields[idx].AllowedTypes)
 			}
 		} else if keyset {
-			return compiledSQLListSortTerm{}, errors.New("keyset sort term requires matching Row Column")
+			return compiledSortTerm{}, errors.New("keyset sort term requires matching Row Column")
 		}
-		return compiledSQLListSortTerm{
+		return compiledSortTerm{
 			expr:         expr,
 			colName:      colName,
 			colIdx:       colIdx,
@@ -376,7 +438,7 @@ func compileSQLListOrder[Row, S any](
 		}, nil
 	}
 
-	tieTerms := make([]compiledSQLListSortTerm, 0, len(order.TieBreaker))
+	tieTerms := make([]compiledSortTerm, 0, len(order.TieBreaker))
 	for i, tb := range order.TieBreaker {
 		term, err := compileTerm(tb.Expr, tb.Column, tb.Direction)
 		if err != nil {
@@ -385,7 +447,7 @@ func compileSQLListOrder[Row, S any](
 		tieTerms = append(tieTerms, term)
 	}
 
-	sorts := make([]compiledSQLListSort, 0, len(order.Sorts))
+	sorts := make([]compiledSort, 0, len(order.Sorts))
 	sortIndex := make(map[string]int, len(order.Sorts))
 	for _, s := range order.Sorts {
 		sKey := strings.TrimSpace(s.Key)
@@ -399,7 +461,7 @@ func compileSQLListOrder[Row, S any](
 		if err != nil {
 			return "", SortDefault, nil, nil, fail("Order.Sorts[%q]: %w", sKey, err)
 		}
-		terms := []compiledSQLListSortTerm{primary}
+		terms := []compiledSortTerm{primary}
 		for _, tb := range tieTerms {
 			if (primary.colName != "" && primary.colName == tb.colName) || strings.EqualFold(primary.expr, tb.expr) {
 				continue
@@ -426,7 +488,7 @@ func compileSQLListOrder[Row, S any](
 			}
 		}
 		sortIndex[sKey] = len(sorts)
-		sorts = append(sorts, compiledSQLListSort{key: sKey, terms: terms})
+		sorts = append(sorts, compiledSort{key: sKey, terms: terms})
 	}
 	defSort := strings.TrimSpace(order.Default)
 	if defSort == "" {

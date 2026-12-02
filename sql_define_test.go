@@ -214,7 +214,6 @@ func TestDefineSQLValidationAndExecution(t *testing.T) {
 	require.Equal(t, "id", shape.Result[0].Name)
 	require.Equal(t, "name", shape.Result[1].Name)
 
-	// Verify snapshot round-trip preserves AllowedTypes.
 	snap := sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())
 	parsed, err := sqlcheck.ParseSnapshot(snap)
 	require.NoError(t, err)
@@ -222,7 +221,6 @@ func TestDefineSQLValidationAndExecution(t *testing.T) {
 	require.Equal(t, shape.Inputs, parsed[0].StatementShapes["sql"].Inputs)
 	require.Equal(t, shape.Result, parsed[0].StatementShapes["sql"].Result)
 
-	// Authorized execution with One / MaybeOne / First / All / Each and redaction.
 	sess := &fakeAuthSession[int64]{
 		scope:     42,
 		authority: reg.SQLAuthority(),
@@ -240,18 +238,15 @@ func TestDefineSQLValidationAndExecution(t *testing.T) {
 	require.NotContains(t, logBuf.String(), "top-secret-token")
 	require.Contains(t, logBuf.String(), "[redacted]")
 
-	// ScopeParam fails closed on unscoped session.
 	unscopedSess := &fakeAuthSession[int64]{unscoped: true, authority: reg.SQLAuthority()}
 	unscopedSess.proof = key.Sign(unscopedSess)
 	_, err = q.Bind(unscopedSess).One(t.Context(), itemArgs{ID: 7, Secret: "x"})
 	require.ErrorIs(t, err, tabula.ErrStatementAuthority)
 
-	// Foreign session rejected by SessionKey.
 	foreignSess := &fakeAuthSession[int64]{scope: 42, authority: reg.SQLAuthority()}
 	_, err = q.Bind(foreignSess).One(t.Context(), itemArgs{ID: 7, Secret: "x"})
 	require.ErrorIs(t, err, tabula.ErrForeignSession)
 
-	// 0 rows behavior: One -> ErrNotFound (matches sql.ErrNoRows), MaybeOne -> false, First -> false.
 	sess.eachRows = nil
 	_, err = bound.One(t.Context(), itemArgs{ID: 7, Secret: "x"})
 	require.ErrorIs(t, err, tabula.ErrNotFound)
@@ -263,7 +258,6 @@ func TestDefineSQLValidationAndExecution(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 
-	// >1 rows behavior: One/MaybeOne -> ErrMultipleRows; First -> first row & stops cursor; All -> all; Each -> callback error preserved.
 	sess.eachRows = [][]any{{int64(1), "a"}, {int64(2), "b"}}
 	_, err = bound.One(t.Context(), itemArgs{ID: 7, Secret: "x"})
 	require.ErrorIs(t, err, tabula.ErrMultipleRows)
@@ -315,7 +309,6 @@ func TestDefineSQLRowLockReadOnlyAndRejections(t *testing.T) {
 		require.ErrorIs(t, err, tabula.ErrReadOnly)
 	}
 
-	// Rejections at TryDefineSQL time.
 	badSpecs := []struct {
 		name string
 		spec tabula.SQLSpec
@@ -395,7 +388,6 @@ func TestDefineSQLRowLockReadOnlyAndRejections(t *testing.T) {
 		})
 	}
 
-	// Untagged exported field and duplicate db tags rejected.
 	type untaggedArgs struct {
 		ID int64
 	}
@@ -425,7 +417,6 @@ func TestDefineSQLExecAndReturning(t *testing.T) {
 		Deny: tabula.DenyLegacySQL | tabula.DenyUnscopedWrites,
 	})
 
-	// Exec accepts INSERT/UPDATE/DELETE/MERGE/modifying CTE without RETURNING and AdvisoryLock.
 	del := tabula.DefineSQLExec[args](reg, tabula.SQLSpec{
 		Name: "items.delete",
 		SQL:  "DELETE FROM public.items WHERE id = @id",
@@ -439,7 +430,6 @@ func TestDefineSQLExecAndReturning(t *testing.T) {
 	})
 	require.Equal(t, tabula.EffectRead|tabula.EffectAdvisoryLock, adv.Definition().StatementShapes["sql"].Effects)
 
-	// Exec rejects RETURNING, plain SELECT without AdvisoryLock, and session advisory lock.
 	_, err := tabula.TryDefineSQLExec[args](reg, tabula.SQLSpec{
 		Name: "bad_ret", SQL: "DELETE FROM public.items WHERE id = @id RETURNING id",
 	})
@@ -455,7 +445,6 @@ func TestDefineSQLExecAndReturning(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "session-level advisory lock")
 
-	// Returning accepts RETURNING and modifying CTE returning rows; rejects plain SELECT and non-RETURNING writes.
 	ret := tabula.DefineSQLReturning[row, args](reg, tabula.SQLSpec{
 		Name: "items.delete_returning",
 		SQL:  "DELETE FROM public.items WHERE id = @id RETURNING id",
@@ -477,7 +466,6 @@ func TestDefineSQLExecAndReturning(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "DefineSQLExec")
 
-	// Exec & Returning respect ReadOnly and DenyUnscopedWrites.
 	sess := &fakeAuthSession[struct{}]{authority: reg.SQLAuthority(), execRows: 3, eachRows: [][]any{{int64(9)}}}
 	n, err := del.Bind(sess).Exec(t.Context(), args{ID: 9})
 	require.NoError(t, err)
@@ -488,7 +476,6 @@ func TestDefineSQLExecAndReturning(t *testing.T) {
 	require.Equal(t, row{ID: 9}, got)
 	require.Equal(t, tabula.CallReturningEach, sess.lastMethod)
 
-	// StatementGuard with AllowAuthorizedWriteCTE permits modifying CTE via CheckAuthorized.
 	guard, err := (tabula.StatementPolicy{
 		Read:                    []string{"select"},
 		Write:                   []string{"delete", "with"},
@@ -498,12 +485,10 @@ func TestDefineSQLExecAndReturning(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, guard.Check("Scan", "SELECT 1"))
 
-	// Unscoped write denied when DenyUnscopedWrites is set.
 	unscoped := &fakeAuthSession[struct{}]{unscoped: true, authority: reg.SQLAuthority()}
 	_, err = del.Bind(unscoped).Exec(t.Context(), args{ID: 9})
 	require.ErrorIs(t, err, tabula.ErrCapabilityDenied)
 
-	// ReadOnly rejects write.
 	ro := &fakeAuthSession[struct{}]{readOnly: true, authority: reg.SQLAuthority()}
 	_, err = ret.Bind(ro).One(t.Context(), args{ID: 9})
 	require.ErrorIs(t, err, tabula.ErrReadOnly)
@@ -561,7 +546,6 @@ func TestTypeFamiliesDerivationAndCustomRegistration(t *testing.T) {
 	require.Equal(t, []string{"cidr", "inet"}, byName["cidr"])
 	require.Equal(t, []string{"uuid"}, byName["uid"])
 
-	// Unmapped custom struct fails closed.
 	type badRow struct {
 		X unmappedCustom `db:"x"`
 	}
@@ -651,7 +635,6 @@ WHERE scope_id = @scope_id
 	wideIntArr := []string{"smallint[]", "integer[]", "bigint[]"}
 	oidInt := []string{"oid", "smallint", "integer", "bigint"}
 
-	// Verify both live Definition and snapshot round-trip preserve asymmetric Input vs Result families.
 	snap := sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())
 	parsed, err := sqlcheck.ParseSnapshot(snap)
 	require.NoError(t, err)
@@ -665,7 +648,6 @@ WHERE scope_id = @scope_id
 		for _, f := range shape.Result {
 			resByName[f.Name] = f.AllowedTypes
 		}
-		// Result direction keeps strict narrowing bounds.
 		for _, k := range []string{"i8", "i16", "i16_ptr", "null_i16", "null_byte", "gen_i16"} {
 			require.Equal(t, []string{"smallint"}, resByName[k], "result %s", k)
 		}
@@ -685,7 +667,6 @@ WHERE scope_id = @scope_id
 		for _, in := range shape.Inputs {
 			inByName[in.Name] = in.AllowedTypes
 		}
-		// Input direction allows lossless widening, including ScopeParam, Null[T] and array elements.
 		for _, k := range []string{
 			"scope_id", "i8", "i16", "i16_ptr", "null_i16", "null_byte", "gen_i16",
 			"i32", "i32_ptr", "null_i32", "gen_i32", "u8", "u16", "i64", "null_i64", "u64",
@@ -696,12 +677,10 @@ WHERE scope_id = @scope_id
 		for _, k := range []string{"arr_i16", "arr_i16_ptr", "arr_i32"} {
 			require.Equal(t, wideIntArr, inByName[k], "input %s", k)
 		}
-		// Custom TypeFamilies and DefaultTypes remain unchanged on input.
 		require.Equal(t, []string{"smallint"}, inByName["custom"])
 		require.Equal(t, []string{`"pg_catalog"."int4"`}, inByName["mapped"])
 	}
 
-	// ScopeID fallback deriving from a struct scope returning int16 also uses Input direction.
 	type wrappedScope struct{ id int16 }
 	regWrapped := tabula.NewRegistry(tabula.RegistryConfig[wrappedScope]{
 		ScopeID: func(s wrappedScope) any { return s.id },
@@ -785,8 +764,6 @@ func TestDefineSQLSharedTableRowTags(t *testing.T) {
 		},
 	})
 
-	// Same struct works on Define, DefineSQL, DefineSQLReturning, DefineSQLList,
-	// embedded row structs, and prefixed nested JOIN structs.
 	tbl := tabula.Define(reg, tabula.TableSpec[sharedItem, int64]{
 		Name: "public.items",
 	})
@@ -827,7 +804,6 @@ func TestDefineSQLSharedTableRowTags(t *testing.T) {
 		Scope: tabula.ScopeParam("scope_id"),
 	})
 
-	// Verify StatementShape types, ScopeWrap type family, and secret preservation.
 	readShape := qRead.Definition().StatementShapes["sql"]
 	require.Equal(t, []string{"uuid"}, readShape.Inputs[0].AllowedTypes)
 	require.Len(t, readShape.Result, 11)
@@ -835,7 +811,6 @@ func TestDefineSQLSharedTableRowTags(t *testing.T) {
 	require.Equal(t, []string{"uuid"}, readShape.Result[1].AllowedTypes)
 	require.Equal(t, "created_at", readShape.Result[10].Name)
 
-	// Verify embedded list row exposes all embedded fields plus Extra.
 	listShape := qList.Definition().StatementShapes["page"]
 	require.Len(t, listShape.Result, 12)
 	require.Equal(t, "scope_id", listShape.Result[1].Name)
@@ -844,12 +819,10 @@ func TestDefineSQLSharedTableRowTags(t *testing.T) {
 	require.Equal(t, "extra", listShape.Result[11].Name)
 	require.Equal(t, []string{"uuid"}, qList.Definition().StatementShapes["keyset.scope.after"].Inputs[1].AllowedTypes)
 
-	// Verify prefixed JOIN row exposes 22 distinct columns without cross-field role conflict.
 	require.Len(t, qJoin.Definition().StatementShapes["sql"].Result, 22)
 	require.Equal(t, "l_created_at", qJoin.Definition().StatementShapes["sql"].Result[10].Name)
 	require.Equal(t, "r_created_at", qJoin.Definition().StatementShapes["sql"].Result[21].Name)
 
-	// Verify runtime scan populates every field via ScopeWrap, json, zero, array, and embedded auditCols.
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	scopeVal := unitWrappedScope{raw: "11111111-1111-1111-1111-111111111111"}
 	sess := &fakeAuthSession[unitWrappedScope]{
@@ -915,7 +888,6 @@ func TestDefineSQLSharedTableRowTags(t *testing.T) {
 	require.NotNil(t, listRows[0].Extra)
 	require.Equal(t, "note-extra", *listRows[0].Extra)
 
-	// Verify invalid row tag combinations and unknown options are still rejected.
 	type badUnknown struct {
 		ID int64 `db:"id,bogus"`
 	}
@@ -996,7 +968,6 @@ func TestDefineSQLSharedTableRowTags(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "row column p_id: option bogus is unknown")
 
-	// Verify compileSQLArgs still strictly rejects every table lifecycle option.
 	type simpleRow struct {
 		ID int64 `db:"id"`
 	}
@@ -1087,7 +1058,6 @@ func FuzzDefineSQL(f *testing.F) {
 			SQL:  query,
 		})
 		if err == nil {
-			// Any admitted DefineSQL query must satisfy GuardNoSessionEscape and SingleDML.
 			require.NoError(t, tabula.GuardNoSessionEscape(q.SQL()))
 			require.NoError(t, tabula.GuardSingleStatement(q.SQL()))
 			require.Zero(t, q.Definition().StatementShapes["sql"].Effects&tabula.EffectWrite)

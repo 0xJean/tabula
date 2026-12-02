@@ -1,11 +1,10 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"fmt"
 	"testing"
 
+	"github.com/0xJean/tabula"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,7 +12,7 @@ func TestAggregateModifiers(t *testing.T) {
 	value, delimiter := Input("value", Text()), Input("delimiter", Text())
 	flag := Input("enabled", Bool())
 	agg := FilterWhere(AggregateOrder(DistinctInputs(StringAgg(value.Expr(), delimiter.Expr())), DescExpr(value.Expr()).NullsLast()), flag.Expr())
-	c, err := newTypedCompiler(false)
+	c, err := newTestCompiler(false)
 	require.NoError(t, err)
 	sql, err := agg.part.render(c)
 	require.NoError(t, err)
@@ -42,7 +41,7 @@ func TestAggregateModifiers(t *testing.T) {
 		JSONBAgg(tabula.CatalogType[string]("pg_catalog", "json", nil), value.Expr()).part,
 		BoolAnd(Input("bad", tabula.CatalogType[bool]("pg_catalog", "text", nil)).Expr()).part,
 	} {
-		c, err := newTypedCompiler(false)
+		c, err := newTestCompiler(false)
 		require.NoError(t, err)
 		_, err = part.render(c)
 		require.Error(t, err, "%T", part)
@@ -53,13 +52,14 @@ func TestAggregateNullElementsAndTypes(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[customTenant]{})
 	rel, _ := scopedRowSource(reg, tabula.TableSpec[rowPlanItem, int64]{Name: "public.items"})
 	label, rank := FieldOf(rel, "label", Text()), FieldOf(rel, "rank", Int4())
-	c, err := newTypedCompiler(false, rel.source)
+	c, err := newTestCompiler(false, rel.source)
 	require.NoError(t, err)
 	_, err = ArrayAgg(label.Expr()).part.render(c)
 	require.ErrorContains(t, err, "array-of-nullable")
 	_, err = ArrayAgg(rank.Expr()).part.render(c)
 	require.NoError(t, err)
-	require.ErrorContains(t, checkAggregateNulls(ArrayAgg(rank.Expr()).part, map[*occurrence]bool{rel.source: true}), "array-of-nullable")
+	block := &queryBlock{outerPhysical: map[*occurrence]bool{rel.source: true}}
+	require.ErrorContains(t, checkQueryAggregateNulls(ArrayAgg(rank.Expr()).part, block), "array-of-nullable")
 	for _, part := range []expressionPart{BoolOr(IsNull(label.Expr())).part, BoolAnd(IsNull(label.Expr())).part,
 		JSONAgg(tabula.CatalogType[string]("pg_catalog", "json", nil), label.Expr()).part,
 		JSONAgg(tabula.CatalogType[string]("pg_catalog", "jsonb", nil), rank.Expr()).part,
@@ -94,16 +94,17 @@ func TestRowOrderChoicesHaveOneResultCardinality(t *testing.T) {
 	project := Project(Output(out, "count", Int8()), value.Expr())
 	byCount := RowOrder{Name: "count", Terms: []RowTerm{AscExpr(CountAll())}}
 	byValue := RowOrder{Name: "value", Terms: []RowTerm{AscExpr(value.Expr())}}
-	for _, orders := range [][]RowOrder{{byCount, byValue}, {byValue, byCount}} {
-		_, err := TryDefineRows(out, "summary", src, RowsSpec{Orders: orders}, project)
-		require.ErrorContains(t, err, "cardinality")
+	for _, orders := range [][]RowOrder{{byCount, byValue}, {byValue, byCount}, {byCount}} {
+		_, err := TryDefineRead(out, "summary", Select(project).From(src).WithList(ReadListSpec{Orders: orders, ExactCount: true}))
+		require.ErrorContains(t, err, "aggregation")
 		require.Empty(t, out.Definition().StatementShapes)
 	}
-	_, err := TryDefineRows(out, "summary", src, RowsSpec{Orders: []RowOrder{byCount}}, project)
+	aggProject := Project(Output(out, "count", Int8()), CountAll())
+	_, err := TryDefineRead(out, "summary", Select(aggProject).From(src).WithList(ReadListSpec{Orders: []RowOrder{byCount}, ExactCount: true}))
 	require.NoError(t, err)
 	def := out.Definition()
-	require.Contains(t, def.Statements["summary.global.count"], "FROM (SELECT pg_catalog.count(*)")
-	require.Contains(t, def.StatementShapes["summary.global.count"].Privileges, tabula.DefinedPrivilege{Function: "pg_catalog.count()", Privilege: "EXECUTE"})
+	require.Contains(t, def.Statements["summary.global.list.count"], `SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*)`)
+	require.Contains(t, def.StatementShapes["summary.global.list.count"].Privileges, tabula.DefinedPrivilege{Function: "pg_catalog.count()", Privilege: "EXECUTE"})
 }
 
 func TestComputedGroupingAndOuterSeek(t *testing.T) {
@@ -114,11 +115,14 @@ func TestComputedGroupingAndOuterSeek(t *testing.T) {
 	key := IsNull(label.Expr())
 	out := tabula.DefineView(r, tabula.ViewSpec[groupingResult]{Name: "groups"})
 	cols := []Projection{Project(Output(out, "missing", Bool()), key), Project(Output(out, "count", Int8()), CountAll())}
-	plan := DefineRows(out, "grouped", src, RowsSpec{GroupBy: []RowColumn{GroupExpr(key)}, Orders: []RowOrder{{"key", []RowTerm{DescExpr(CountAll()), AscExpr(key)}}}, Pages: RowPages{Keyset: true, MaxLimit: 4}}, cols...)
-	statement := out.Definition().Statements["grouped.global.data.sort.key.after"]
-	require.Contains(t, statement, `GROUP BY ("i"."label" IS NULL)) AS "rows" WHERE`)
-	require.Contains(t, statement, `ORDER BY "rows"."count" DESC NULLS FIRST, "rows"."missing" ASC NULLS LAST`)
-	meta := out.Definition().StatementShapes["grouped.global.data.sort.key.after"]
+	plan := DefineRead(out, "grouped", Select(cols...).From(src).GroupBy(key).WithList(ReadListSpec{
+		Orders: []RowOrder{{"key", []RowTerm{DescExpr(CountAll()), AscExpr(key)}}},
+		Pages:  RowPages{Keyset: true, MaxLimit: 4},
+	}))
+	statement := out.Definition().Statements["grouped.global.list.data.sort.key.after"]
+	require.Contains(t, statement, `GROUP BY ("_tabula_0"."label" IS NULL)) AS "result" WHERE`)
+	require.Contains(t, statement, `ORDER BY "result"."count" DESC NULLS FIRST, "result"."missing" ASC NULLS LAST`)
+	meta := out.Definition().StatementShapes["grouped.global.list.data.sort.key.after"]
 	require.Empty(t, meta.Keys)
 	require.Contains(t, meta.Comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "label"})
 	row := groupingResult{Missing: true, Count: 5}
@@ -130,7 +134,7 @@ func TestComputedGroupingAndOuterSeek(t *testing.T) {
 	_, err = TryDefineRead(out, "read", Select(cols...).From(src).GroupBy(key).Having(Ge(CountAll(), Input("floor", Int8()).Expr())).OrderBy(AscExpr(Not(key))))
 	require.NoError(t, err)
 	badCols := []Projection{Project(Output(out, "missing", Bool()), Eq(label.Expr(), label.Expr())), cols[1]}
-	_, err = TryDefineRows(out, "bad", src, RowsSpec{GroupBy: []RowColumn{GroupExpr(key)}}, badCols...)
+	_, err = TryDefineRead(out, "bad", Select(badCols...).From(src).GroupBy(key))
 	require.ErrorContains(t, err, "ungrouped")
 	for i, q := range []ReadSelect{
 		Select(cols...).From(src).GroupBy(CountAll()),
@@ -142,8 +146,6 @@ func TestComputedGroupingAndOuterSeek(t *testing.T) {
 		_, err := TryDefineRead(out, fmt.Sprintf("bad_%d", i), q)
 		require.Error(t, err)
 	}
-	_, err = TryDefineTableRows(src, "bad_columns", RowsSpec{}, SelectColumns(GroupExpr(key)))
-	require.Error(t, err)
 }
 
 func TestComposedAggregatePrivileges(t *testing.T) {
@@ -165,12 +167,11 @@ func TestComposedAggregatePrivileges(t *testing.T) {
 	count := tabula.DefinedPrivilege{Function: "pg_catalog.count()", Privilege: "EXECUTE"}
 	maximum := tabula.DefinedPrivilege{Function: `pg_catalog.max("pg_catalog"."int4")`, Privilege: "EXECUTE"}
 	for _, grant := range []tabula.DefinedPrivilege{count, maximum} {
-		require.NotContains(t, shapes["summary.global.data"].Privileges, grant)
+		require.Contains(t, shapes["summary.global.data"].Privileges, grant)
 		require.Contains(t, shapes["summary.global.list.data"].Privileges, grant)
 	}
 	require.Contains(t, shapes["summary.global.list.count"].Privileges, count)
-	require.NotContains(t, shapes["summary.global.list.count"].Privileges, maximum)
-	// New scalar siblings can occur after the aggregate in projection order.
+
 	DefineRead(out, "computed", Select(
 		Project(Output(out, "count", Int8()), CountAll()),
 		Project(Output(out, "max", Int4()), Coalesce(MaxOf(rank.Expr()), TypedNull(Int4()))),
@@ -179,33 +180,14 @@ func TestComposedAggregatePrivileges(t *testing.T) {
 		require.Contains(t, out.Definition().StatementShapes["computed.global.data"].Privileges, grant)
 	}
 
-	// A Rows count can be bound on its own. It evaluates count(*) even when
-	// the scalar expression and its aggregate only appear in the data shape.
-	only := tabula.DefineView(reg, tabula.ViewSpec[struct {
-		Max *int32 `db:"max"`
-	}]{Name: "groups"})
-	maxCol := Output(only, "max", Int4())
-	DefineRows(only, "original", src, RowsSpec{}, Project(maxCol, MaxOf(rank.Expr())))
-	DefineRows(only, "result", src, RowsSpec{}, Project(maxCol, Coalesce(MaxOf(rank.Expr()), TypedNull(Int4()))))
-	rowShapes := only.Definition().StatementShapes
-	require.NotContains(t, rowShapes["original.global.count"].Privileges, count)
-	require.Contains(t, rowShapes["result.global.count"].Privileges, count)
-	require.NotContains(t, rowShapes["result.global.count"].Privileges, maximum)
-	require.Contains(t, rowShapes["result.global.data"].Privileges, maximum)
-	require.NotContains(t, rowShapes["result.global.data"].Privileges, count)
-
-	// A legacy declaration leaves extension overload resolution to PostgreSQL.
-	// New forms need an exact signature before they can publish grants.
 	custom := tabula.CatalogType[int32]("public", "rank_type", nil)
 	input := Input("rank", custom)
 	selection = Select(
 		Project(Output(out, "count", Int8()), CountAll()),
 		Project(Output(out, "max", custom), MaxOf(input.Expr())),
 	).From(src)
-	_, err := TryDefineRead(out, "fixed", selection)
-	require.NoError(t, err)
 	before := out.Definition()
-	_, err = TryDefineRead(out, "unknown", selection.WithList(ReadListSpec{}))
-	require.ErrorContains(t, err, "known pg_catalog.max overload")
+	_, err := TryDefineRead(out, "unknown", selection)
+	require.ErrorContains(t, err, "invalid PostgreSQL argument or result type for max")
 	require.Equal(t, before, out.Definition())
 }

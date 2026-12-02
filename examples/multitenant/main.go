@@ -1,4 +1,3 @@
-// Command multitenant demonstrates descriptor checks and tenant-isolated reads.
 package main
 
 import (
@@ -46,8 +45,11 @@ func run(ctx context.Context) error {
 		Tenant tenant `db:"tenant_id"`
 		Body   string `db:"body"`
 	}
-	v := tabula.DefineView(reg, tabula.ViewSpec[visibleNote]{Name: "visible_notes"})
-	query := v.Statement("list", "SELECT "+v.Cols()+" FROM public.notes ORDER BY id")
+	visibleNotes := tabula.DefineSQL[visibleNote, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  "visible_notes",
+		SQL:   "SELECT tenant_id, body FROM public.notes ORDER BY id",
+		Scope: tabula.ScopeByRLS(),
+	})
 	seed := notes.DefineUpsert("seed", tabula.UpsertSpec{Conflict: []string{"tenant_id", "body"}})
 	families := sqlcheck.DefaultTypeFamilies()
 	families["main.tenant"] = families["string"]
@@ -71,14 +73,13 @@ func run(ctx context.Context) error {
 			return map[string]string{"demo.tenant": string(s)}
 		},
 		GuardQuery: tabula.GuardNoSessionEscape,
-	}, stdsql.RunnerOptions{SessionKey: key})
+	}, stdsql.RunnerOptions{SessionKey: key, SQLAuthority: reg.SQLAuthority()})
 	if err != nil {
 		return err
 	}
 	if err := reg.Seal(key); err != nil {
 		return err
 	}
-	// Seed both tenants before checking what each can read.
 	for _, scope := range []tenant{"north", "south"} {
 		err := runner.Within(ctx, scope, func(ctx context.Context, s *stdsql.Session[tenant]) error {
 			_, err := notes.Bind(s).Upsert(ctx, seed, &note{Tenant: scope, Body: "Hello from " + string(scope)})
@@ -91,7 +92,7 @@ func run(ctx context.Context) error {
 	for _, scope := range []tenant{"north", "south"} {
 		err := runner.WithinReadOnly(ctx, scope, func(ctx context.Context, s *stdsql.Session[tenant]) error {
 			var count int
-			for n, err := range v.Bind(s).Iter(ctx, query) {
+			for n, err := range visibleNotes.Bind(s).Iter(ctx, tabula.NoArgs{}) {
 				if err != nil {
 					return err
 				}

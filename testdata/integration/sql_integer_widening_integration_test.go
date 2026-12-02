@@ -81,7 +81,6 @@ func TestStructSQLIntegerInputWideningAndResultBounds(t *testing.T) {
 		ArrayColumn: pqdriver.ArrayColumn,
 	})
 
-	// Positive 1: int16 and *int16 inputs against PG integer (CASE expression & rank) and bigint (id & ScopeParam).
 	qInt16Widened := tabula.DefineSQL[noteRow, int16CaseArgs](reg, tabula.SQLSpec{
 		Name: "notes.int16_widened",
 		SQL: `SELECT id, state_nn, rank FROM ` + notesTable + `
@@ -91,19 +90,16 @@ WHERE group_id = @group_id
   AND id >= @small_id`,
 		Scope: tabula.ScopeParam("group_id"),
 	})
-	// Positive 2: int32 input against PG bigint.
 	qInt32ToBigint := tabula.DefineSQL[noteRow, int32BigintArgs](reg, tabula.SQLSpec{
 		Name:  "notes.int32_bigint",
 		SQL:   `SELECT id, state_nn, rank FROM ` + notesTable + ` WHERE group_id = @group_id AND id = @id`,
 		Scope: tabula.ScopeParam("group_id"),
 	})
-	// Positive 3: []int16 (,array) input against PG integer[].
 	qInt16Array := tabula.DefineSQL[noteRow, int16ArrayArgs](reg, tabula.SQLSpec{
 		Name:  "notes.int16_array",
 		SQL:   `SELECT id, state_nn, rank FROM ` + notesTable + ` WHERE group_id = @group_id AND rank = ANY(@ranks)`,
 		Scope: tabula.ScopeParam("group_id"),
 	})
-	// Positive 4: DefineSQLList keyset cursor on int16 column with integer-widened sort expression.
 	qWidenedKeyset := tabula.DefineSQLList[noteRow, tabula.NoArgs](reg, tabula.SQLListSpec{
 		Name:   "notes.keyset_int16",
 		Select: `SELECT id, state_nn, rank FROM ` + notesTable,
@@ -121,7 +117,6 @@ WHERE group_id = @group_id
 		Keyset:   true,
 	})
 
-	// All positive declarations pass both pgxdriver.SQLVerifier and database/sql, live and via snapshot.
 	allDefs := sqlcheck.ViewsToDefinitions(reg.DefinedViews())
 	failures, err := sqlcheck.VerifyStatementsUsing(ctx, pgxdriver.SQLVerifier(pool), allDefs, appRole)
 	require.NoError(t, err)
@@ -138,7 +133,6 @@ WHERE group_id = @group_id
 	require.NoError(t, err)
 	require.Empty(t, failures)
 
-	// Negative 1: Go int16 result scanning PG integer (COALESCE(smallint, 0)) must still be rejected.
 	type narrowInt16Row struct {
 		State int16 `db:"state"`
 	}
@@ -161,7 +155,6 @@ WHERE group_id = @group_id
 		require.Contains(t, f[0], "not compatible")
 	}
 
-	// Negative 2: Go int32 result scanning PG bigint (COUNT(*)) must still be rejected.
 	type narrowInt32Row struct {
 		Total int32 `db:"total"`
 	}
@@ -183,7 +176,6 @@ WHERE group_id = @group_id
 		require.Contains(t, f[0], "not compatible")
 	}
 
-	// Runtime smoke on both stdsql (lib/pq) and pgxdriver (pgx/v5).
 	minRank := int16(10)
 	checkRuntime := func(c context.Context, s tabula.Session[int16]) error {
 		rows, err := qInt16Widened.Bind(s).All(c, int16CaseArgs{Status: 2, RankPtr: &minRank, SmallID: 1})
@@ -220,7 +212,6 @@ WHERE group_id = @group_id
 		return checkRuntime(c, s)
 	}))
 
-	// pgxdriver uses pgxdriver.ArrayColumn for []int16 arrays.
 	pgxReg := tabula.NewRegistry(tabula.RegistryConfig[int16]{
 		Deny:        tabula.DenyLegacySQL,
 		ArrayColumn: pgxdriver.ArrayColumn,

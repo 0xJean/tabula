@@ -109,7 +109,7 @@ func BenchmarkPG_Select100_TabulaStdSQL(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		err := runner.WithinReadOnly(ctx, struct{}{}, func(ctx context.Context, s *stdsql.Session[struct{}]) error {
-			out, err := tbl.Bind(s).Find(ctx, nil, tabula.Listing{})
+			out, err := tbl.Bind(s).All(ctx)
 			if err != nil || len(out) != 100 {
 				return fmt.Errorf("len=%d err=%w", len(out), err)
 			}

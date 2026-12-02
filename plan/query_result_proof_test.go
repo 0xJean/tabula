@@ -20,7 +20,7 @@ func TestQueryDerivedListProof(t *testing.T) {
 	require.NoError(t, err)
 	shape, err := plan.family.variant(false, nil, "list.data.sort.value.after")
 	require.NoError(t, err)
-	require.Contains(t, shape.compiled.SQL, `) AS "result" WHERE `)
+	require.Contains(t, shape.compiled.SQL, `) AS "_tabula_1" WHERE `)
 	require.Equal(t, []tabula.KeyRequirement{{Relation: `"public"."items"`, Columns: []string{"id"}}}, shape.shape.Keys)
 	require.Contains(t, shape.shape.Comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "id"})
 	cursor, err := plan.CursorFrom("value", queryValue{Value: new(int64(2))})
@@ -76,8 +76,6 @@ func TestQuerySetKeysAndRepresentatives(t *testing.T) {
 	require.NoError(t, build("discriminated", first, second))
 	require.ErrorContains(t, build("same_arm", first, first), "proved complete result key")
 	require.ErrorContains(t, build("bound_arms", Export("arm", Input("a", Bool()).Expr()), Export("arm", Input("b", Bool()).Expr())), "proved complete result key")
-	// UNION chooses one equality-class representative. A textual conversion
-	// must not turn two numerically equal scales into different page positions.
 	numeric := tabula.CatalogType[string]("pg_catalog", "numeric", nil)
 	left := Export("value", Input("first", numeric).Expr())
 	right := Export("value", Input("second", numeric).Expr())
@@ -168,7 +166,6 @@ func TestQueryWinnerAndOuterArrayProof(t *testing.T) {
 func TestQueryListPairFixedInputs(t *testing.T) {
 	value := Input("value", Int8())
 	first, second := newParameterLayout(false), newParameterLayout(false)
-	first.graph, second.graph = true, true
 	a := &typedInput{name: "@take", kind: typeID(Int8()), fixed: new(int64(2))}
 	b := &typedInput{name: "@take", kind: typeID(Int8()), fixed: new(int64(3))}
 	_, err := first.parameter(a)
@@ -228,6 +225,5 @@ func TestQuerySetCountVolatileEquality(t *testing.T) {
 			require.ErrorContains(t, queryCountStability(query, make(map[*commonTableNode]bool)), "volatile")
 		})
 	}
-	// UNION ALL cardinality does not depend on the output equality values.
 	require.NoError(t, queryCountStability(UnionAll(left, right), make(map[*commonTableNode]bool)))
 }

@@ -64,8 +64,6 @@ func (s inventorySource) literalSliceLen(expr ast.Expr) (int, bool) {
 	if _, isSlice := t.Underlying().(*types.Slice); !isSlice {
 		return 0, false
 	}
-	// Type checking has already rejected duplicate indices. The literal is
-	// dense exactly when every element lands inside the first len(Elts) slots.
 	var index int64
 	for _, elt := range lit.Elts {
 		if kv, keyed := elt.(*ast.KeyValueExpr); keyed {
@@ -142,8 +140,6 @@ func (s inventorySource) methodSite(m registeredSQLMethod, node *ast.SelectorExp
 		return site, []ast.Expr{node}
 	}
 	argSlice := args[rm.ArgsArgument]
-	// A variadic input position is not the wrapper's fixed database-argument
-	// slice. Other variadic parameters, such as result destinations, are fine.
 	sig := sel.Obj().Type().(*types.Signature)
 	fixed := sig.Params().Len()
 	if sig.Variadic() {
@@ -170,8 +166,6 @@ func routineSQL(schema, name string, arity int, setReturning bool) string {
 	return "SELECT " + call
 }
 
-// Follow direct declarations and Table.Bind through single-assignment handles.
-// Require an explicit binding for factory results, parameters and mutable handles.
 func (s inventorySource) definitionName(expr ast.Expr) string {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
@@ -198,7 +192,7 @@ func (s inventorySource) definitionName(expr ast.Expr) string {
 		}
 		if fn.Pkg().Path() == planPkgPath {
 			switch fn.Name() {
-			case "RowsFrom", "MapTable", "TryMapTable":
+			case "MapTable", "TryMapTable":
 				if len(e.Args) == 0 {
 					return ""
 				}
@@ -215,15 +209,21 @@ func (s inventorySource) definitionName(expr ast.Expr) string {
 		default:
 			return ""
 		}
-		// A spec stored in a variable can have its fields mutated independently.
-		if spec, ok := ast.Unparen(e.Args[1]).(*ast.CompositeLit); ok {
-			for _, elt := range spec.Elts {
-				if kv, ok := elt.(*ast.KeyValueExpr); ok {
-					if field, ok := kv.Key.(*ast.Ident); ok && field.Name == "Name" {
-						name, _ := s.constantString(kv.Value)
-						return name
-					}
-				}
+		return s.specLiteralName(e.Args[1])
+	}
+	return ""
+}
+
+func (s inventorySource) specLiteralName(expr ast.Expr) string {
+	spec, ok := ast.Unparen(expr).(*ast.CompositeLit)
+	if !ok {
+		return ""
+	}
+	for _, elt := range spec.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if field, ok := kv.Key.(*ast.Ident); ok && field.Name == "Name" {
+				name, _ := s.constantString(kv.Value)
+				return name
 			}
 		}
 	}
@@ -237,8 +237,6 @@ func methodReceiver(node *ast.SelectorExpr, sel *types.Selection, call *ast.Call
 	return node.X
 }
 
-// A field selection's index path includes each embedded field and ends at
-// the selected field in its declaring struct.
 func fieldReceiver(sel *types.Selection) string {
 	t := sel.Recv()
 	path := sel.Index()
@@ -258,8 +256,6 @@ func fieldReceiver(sel *types.Selection) string {
 	return ""
 }
 
-// Inspect the whole package for writes to private package variables as well
-// as locals. An exported package variable can also be assigned by a caller.
 func singleInitializers(files []*ast.File, info *types.Info) map[types.Object]ast.Expr {
 	out := map[types.Object]ast.Expr{}
 	record := func(e ast.Expr, v ast.Expr) {

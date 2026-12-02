@@ -5,14 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// UpsertSpec declares a controlled PostgreSQL INSERT ... ON CONFLICT statement.
-// Conflict columns identify the unique index or constraint target. Update lists
-// the columns updated on conflict (key, scope, and once columns are forbidden);
-// leaving Update empty produces ON CONFLICT (...) DO NOTHING. WriteInsertOnly
-// accepts an empty spec for targetless ON CONFLICT DO NOTHING. An explicit
-// conflict target or RETURNING list would require SELECT on its columns.
 type UpsertSpec struct {
 	Conflict  []string
 	Update    []string
@@ -20,7 +16,6 @@ type UpsertSpec struct {
 	Returning []string
 }
 
-// UpsertPlan is a validated, registered upsert statement bound to one Table.
 type UpsertPlan[T, K, S any] struct {
 	t        *Table[T, K, S]
 	key      string
@@ -30,21 +25,16 @@ type UpsertPlan[T, K, S any] struct {
 	meta     stmtMeta
 }
 
-// SQL returns the derived INSERT ... ON CONFLICT statement.
 func (u *UpsertPlan[T, K, S]) SQL() string { return u.sql }
 
-// Key returns the registered statement key.
 func (u *UpsertPlan[T, K, S]) Key() string { return u.key }
 
-// DefineUpsert validates spec against t, registers its SQL statement under key
-// in the Registry (so sqlcheck verifies it), and returns an executable plan.
-// Panics on declaration errors at package initialization.
 func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) *UpsertPlan[T, K, S] {
 	plan, err := t.TryDefineUpsert(key, spec, opts...)
 	if err != nil {
 		panic(err)
 	}
-	t.registerStatement(key, plan.sql, "", opts)
+	t.registerStatement(key, plan.sql, "")
 	if t.reg.SQLAuthority().DeniesLegacySQL() {
 		method := CallExec
 		if len(plan.retIdx) > 0 {
@@ -55,8 +45,6 @@ func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...State
 	return plan
 }
 
-// TryDefineUpsert validates spec and builds an UpsertPlan without recording it
-// in the Registry.
 func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) (*UpsertPlan[T, K, S], error) {
 	if t.plansOnly {
 		return nil, ErrOperationDenied
@@ -126,7 +114,7 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 				return nil, fail("update column %s declared twice", col)
 			}
 			c := t.cols[idx]
-			if c.role == keyRole || c.role == scopeRole {
+			if c.role == planrt.RoleKey || c.role == planrt.RoleScope {
 				return nil, fail("column %s (%s) cannot be updated on conflict", col, c.role)
 			}
 			if c.once {
@@ -171,9 +159,6 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 	return &UpsertPlan[T, K, S]{t: t, key: key, sql: t.stmt.values + b.String(), conflict: conflict, retIdx: retIdx, meta: statementMeta(t.name+"."+key, opts)}, nil
 }
 
-// Upsert executes a pre-declared UpsertPlan for row. Returns (true, nil) when
-// a row was inserted or updated, and (false, nil) when DO NOTHING or a DO UPDATE
-// WHERE guard skipped the write. Any Returning columns are scanned into row.
 func (r *Rows[T, K, S]) Upsert(ctx context.Context, plan *UpsertPlan[T, K, S], row *T) (bool, error) {
 	if err := r.CheckWrite(row); err != nil {
 		return false, err
@@ -189,10 +174,6 @@ func (r *Rows[T, K, S]) Upsert(ctx context.Context, plan *UpsertPlan[T, K, S], r
 	return n == 1 && err == nil, err
 }
 
-// UpsertMany returns the number of inserted or updated rows, excluding
-// conflicts skipped by DO NOTHING or WHERE. The batch only returns a count:
-// it omits the plan's RETURNING list and leaves the input slice untouched.
-// On error the count covers successful chunks in the current transaction.
 func (r *Rows[T, K, S]) UpsertMany(ctx context.Context, plan *UpsertPlan[T, K, S], rows []T) (int64, error) {
 	if err := r.checkWriteAccess(insertOp); err != nil {
 		return 0, err

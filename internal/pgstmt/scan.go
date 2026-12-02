@@ -5,16 +5,15 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
-	// Param marks a PostgreSQL positional parameter placeholder such as $1.
-	Param byte = '$'
-	// Comment marks a PostgreSQL line (--...) or block (/*...*/) comment.
-	Comment byte = 'c'
+	Param      byte = '$'
+	Comment    byte = 'c'
+	NamedParam byte = '@'
 )
 
-// Span is a source-indexed lexical token or comment from ScanFragment.
 type Span struct {
 	Kind     byte
 	Text     string
@@ -23,106 +22,112 @@ type Span struct {
 	ParamNum int
 }
 
-// ScanFragment tokenizes a SQL fragment while preserving exact source offsets,
-// comments and string/identifier/dollar-quote boundaries. It rejects
-// unterminated strings, identifiers, dollar-quotes or block comments,
-// statement separators, unbalanced parentheses, invalid $0/overflow parameter
-// slots, and trailing line comments without a terminating newline.
+type spanMode uint8
+
+const (
+	modeFragment spanMode = iota
+	modeNamedStmt
+	modeNamedFragment
+)
+
 func ScanFragment(q string) ([]Span, error) {
-	var out []Span
+	return scanSpans(q, modeFragment)
+}
+
+func ScanNamed(q string, fragment bool) ([]Span, error) {
+	if fragment {
+		return scanSpans(q, modeNamedFragment)
+	}
+	return scanSpans(q, modeNamedStmt)
+}
+
+func scanSpans(q string, mode spanMode) ([]Span, error) {
+	named := mode != modeFragment
+	fragment := mode != modeNamedStmt
+	if named && (strings.IndexByte(q, 0) >= 0 || !utf8.ValidString(q)) {
+		return nil, errors.New("SQL must be valid UTF-8 without NUL bytes")
+	}
+	out := make([]Span, 0, len(q)/4+4)
 	parenDepth := 0
-	for i := 0; i < len(q); {
+	seenSemi := false
+	hasCode := false
+	n := len(q)
+
+	for i := 0; i < n; {
 		start := i
 		c := q[i]
-		i++
-		switch {
-		case strings.ContainsRune(" \t\r\n\f\v", rune(c)):
+		if isSpace(c) {
+			i++
 			continue
-		case strings.HasPrefix(q[start:], "--"):
-			for i < len(q) && q[i] != '\n' && q[i] != '\r' {
+		}
+		if c == '-' && i+1 < n && q[i+1] == '-' {
+			i += 2
+			for i < n && q[i] != '\n' && q[i] != '\r' {
 				i++
 			}
-			if i == len(q) {
+			if fragment && i == n {
 				return nil, errors.New("trailing line comment without newline")
 			}
 			out = append(out, Span{Kind: Comment, Text: q[start:i], Start: start, End: i})
-		case strings.HasPrefix(q[start:], "/*"):
-			i++
-			depth := 1
-			for i < len(q) && depth > 0 {
-				switch {
-				case strings.HasPrefix(q[i:], "/*"):
-					depth++
-					i += 2
-				case strings.HasPrefix(q[i:], "*/"):
-					depth--
-					i += 2
-				default:
-					i++
-				}
-			}
-			if depth != 0 {
+			continue
+		}
+		if c == '/' && i+1 < n && q[i+1] == '*' {
+			next, ok := scanBlockComment(q, start)
+			if !ok {
 				return nil, errors.New("unterminated block comment")
 			}
-			out = append(out, Span{Kind: Comment, Text: q[start:i], Start: start, End: i})
-		case c == '"' || c == '\'' || ((c == 'e' || c == 'E') && i < len(q) && q[i] == '\''):
-			escape := c == 'e' || c == 'E'
-			kind := Literal
-			if escape {
-				c = '\''
-				i++
-			}
-			if c == '"' {
-				kind = Quoted
-			}
-			closed := false
-			for i < len(q) {
-				ch := q[i]
-				i++
-				if escape && ch == '\\' {
-					if i >= len(q) {
-						return nil, errors.New("unterminated escape string literal")
-					}
-					i++
-					continue
+			out = append(out, Span{Kind: Comment, Text: q[start:next], Start: start, End: next})
+			i = next
+			continue
+		}
+		if c == ';' {
+			if fragment {
+				if named {
+					return nil, errors.New("statement separator ';' is not allowed")
 				}
-				if ch == c {
-					if i < len(q) && q[i] == c {
-						i++
-						continue
-					}
-					closed = true
-					break
-				}
+				return nil, errors.New("statement separator ';' is not allowed in SQL fragment")
+			}
+			if seenSemi || !hasCode || parenDepth != 0 {
+				return nil, errors.New("statement separator ';' is not allowed")
+			}
+			seenSemi = true
+			i++
+			out = append(out, Span{Kind: Symbol, Text: ";", Start: start, End: i})
+			continue
+		}
+		if seenSemi {
+			return nil, errors.New("multiple SQL statements are not allowed")
+		}
+		hasCode = true
+
+		if c == '"' || c == '\'' || ((c == 'e' || c == 'E') && i+1 < n && q[i+1] == '\'') {
+			kind, _, next, closed, err := scanQuoted(q, start, named, false)
+			if err != nil {
+				return nil, err
 			}
 			if !closed {
-				if kind == Quoted {
-					return nil, errors.New("unterminated quoted identifier")
-				}
-				return nil, errors.New("unterminated string literal")
+				return nil, errUnterminatedString
 			}
-			out = append(out, Span{Kind: kind, Text: q[start:i], Start: start, End: i})
-		case c == '$':
-			end := i
-			if end < len(q) && identStart(q[end]) {
-				for end < len(q) && (identStart(q[end]) || digit(q[end])) {
-					end++
-				}
-			}
-			if end < len(q) && q[end] == '$' {
-				delim := q[start : end+1]
-				i = end + 1
-				n := strings.Index(q[i:], delim)
-				if n < 0 {
+			out = append(out, Span{Kind: kind, Text: q[start:next], Start: start, End: next})
+			i = next
+			continue
+		}
+		if c == '$' {
+			if _, _, next, matched, closed := scanDollarQuote(q, start); matched {
+				if !closed {
 					return nil, errors.New("unterminated dollar-quoted string")
 				}
-				i += n + len(delim)
-				out = append(out, Span{Kind: Literal, Text: q[start:i], Start: start, End: i})
+				out = append(out, Span{Kind: Literal, Text: q[start:next], Start: start, End: next})
+				i = next
 				continue
 			}
-			if i < len(q) && digit(q[i]) {
-				for i < len(q) && digit(q[i]) {
+			i++
+			if i < n && digit(q[i]) {
+				for i < n && digit(q[i]) {
 					i++
+				}
+				if named {
+					return nil, fmt.Errorf("positional parameter %s is not allowed; use @name", q[start:i])
 				}
 				num, err := strconv.Atoi(q[start+1 : i])
 				if err != nil || num <= 0 || num > 65535 {
@@ -132,43 +137,101 @@ func ScanFragment(q string) ([]Span, error) {
 				continue
 			}
 			out = append(out, Span{Kind: Symbol, Text: "$", Start: start, End: i})
-		case (c == 'u' || c == 'U') && strings.HasPrefix(q[i:], `&"`):
-			out = append(out, Span{Kind: Symbol, Text: q[start : i+1], Start: start, End: i + 1})
+			continue
+		}
+		if named && c == '@' {
 			i++
-		case identStart(c):
-			for i < len(q) && (identStart(q[i]) || digit(q[i]) || q[i] == '$') {
+			if isNamedParamBefore(q, start) && i < n && asciiIdentStart(q[i]) {
+				end := i + 1
+				for end < n && asciiIdentPart(q[end]) {
+					end++
+				}
+				if isNamedParamAfter(q, end) {
+					out = append(out, Span{Kind: NamedParam, Text: q[i:end], Start: start, End: end})
+					i = end
+					continue
+				}
+			}
+			out = append(out, Span{Kind: Symbol, Text: "@", Start: start, End: i})
+			continue
+		}
+		if (c == 'u' || c == 'U') && i+2 < n && q[i+1] == '&' && q[i+2] == '"' {
+			out = append(out, Span{Kind: Symbol, Text: q[start : start+2], Start: start, End: start + 2})
+			i += 2
+			continue
+		}
+		if identStart(c) {
+			i++
+			for i < n && identPart(q[i]) {
 				i++
 			}
-			name := strings.Map(func(r rune) rune {
-				if r >= 'A' && r <= 'Z' {
-					return r + ('a' - 'A')
-				}
-				return r
-			}, q[start:i])
-			out = append(out, Span{Kind: Word, Text: name, Start: start, End: i})
-		default:
-			switch c {
-			case ';':
-				return nil, errors.New("statement separator ';' is not allowed in SQL fragment")
-			case '(':
-				parenDepth++
-			case ')':
-				parenDepth--
-				if parenDepth < 0 {
-					return nil, errors.New("unbalanced closing parenthesis")
-				}
-			}
-			out = append(out, Span{Kind: Symbol, Text: q[start:i], Start: start, End: i})
+			out = append(out, Span{Kind: Word, Text: foldASCIIWord(q[start:i]), Start: start, End: i})
+			continue
 		}
+		i++
+		switch c {
+		case '(':
+			parenDepth++
+		case ')':
+			parenDepth--
+			if parenDepth < 0 {
+				return nil, errors.New("unbalanced closing parenthesis")
+			}
+		}
+		out = append(out, Span{Kind: Symbol, Text: q[start:i], Start: start, End: i})
 	}
 	if parenDepth != 0 {
 		return nil, errors.New("unbalanced opening parenthesis")
 	}
+	if named && !hasCode {
+		return nil, errors.New("SQL statement is empty")
+	}
 	return out, nil
 }
 
-// RewriteParams replaces each Param span in q using remap while preserving all
-// other source bytes verbatim.
+func isNamedParamBefore(q string, pos int) bool {
+	if pos == 0 {
+		return true
+	}
+	switch q[pos-1] {
+	case ' ', '\t', '\r', '\n', '\f', '\v',
+		'(', '[', ',', '=', '>', '+', '-', '*', '/', '%', '!', '~', '|', '&', '^', '?':
+		return true
+	case ':':
+		return pos < 2 || q[pos-2] != ':'
+	default:
+		return false
+	}
+}
+
+func isNamedParamAfter(q string, end int) bool {
+	if end >= len(q) {
+		return true
+	}
+	next := q[end]
+	return next != '@' && next != '$' && next < utf8.RuneSelf
+}
+
+func asciiIdentStart(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func asciiIdentPart(c byte) bool {
+	return asciiIdentStart(c) || digit(c)
+}
+
+func ValidNamedParam(name string) bool {
+	if name == "" || !asciiIdentStart(name[0]) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if !asciiIdentPart(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func RewriteParams(q string, spans []Span, remap func(slot int) (int, error)) (string, error) {
 	var b strings.Builder
 	b.Grow(len(q) + 16)
@@ -188,4 +251,53 @@ func RewriteParams(q string, spans []Span, remap func(slot int) (int, error)) (s
 	}
 	b.WriteString(q[cursor:])
 	return b.String(), nil
+}
+
+func RewriteNamed(q string, spans []Span, slotOf func(name string) (int, error)) (string, error) {
+	var b strings.Builder
+	b.Grow(len(q) + 16)
+	cursor := 0
+	for _, sp := range spans {
+		switch {
+		case sp.Kind == NamedParam:
+			slot, err := slotOf(sp.Text)
+			if err != nil {
+				return "", err
+			}
+			if slot <= 0 || slot > 65535 {
+				return "", fmt.Errorf("invalid parameter slot $%d for @%s", slot, sp.Text)
+			}
+			b.WriteString(q[cursor:sp.Start])
+			b.WriteByte('$')
+			b.WriteString(strconv.Itoa(slot))
+			cursor = sp.End
+		case sp.Kind == Symbol && sp.Text == ";":
+			b.WriteString(q[cursor:sp.Start])
+			cursor = sp.End
+		}
+	}
+	b.WriteString(q[cursor:])
+	return b.String(), nil
+}
+
+func RewriteNamedSQL(q string, fragment bool) (string, []string, error) {
+	spans, err := ScanNamed(q, fragment)
+	if err != nil {
+		return "", nil, err
+	}
+	slots := make(map[string]int)
+	var order []string
+	rewritten, err := RewriteNamed(q, spans, func(name string) (int, error) {
+		if n, ok := slots[name]; ok {
+			return n, nil
+		}
+		order = append(order, name)
+		n := len(order)
+		slots[name] = n
+		return n, nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return rewritten, order, nil
 }

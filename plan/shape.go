@@ -5,14 +5,244 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/0xJean/tabula"
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// compiledShape pairs the immutable driver-verified planrt.CompiledShape with
-// plan-internal parameter layout, physical occurrences, column types and shape
-// metadata.
+const defaultShapeBudget = 256
+
+type shapeChoice struct {
+	name   string
+	values []string
+}
+
+type shapeAlternative struct{ choice, value string }
+
+func enumerateShapes(plan string, budget int, choices []shapeChoice, reachable func([]shapeAlternative) bool) ([][]shapeAlternative, error) {
+	if budget == 0 {
+		budget = defaultShapeBudget
+	}
+	if budget < 1 || plan == "" {
+		return nil, fmt.Errorf("tabula: a plan name and positive shape budget are required")
+	}
+	names := make(map[string]bool)
+	counts := make([]string, 0, len(choices))
+	for _, c := range choices {
+		if c.name == "" || names[c.name] || len(c.values) == 0 {
+			return nil, fmt.Errorf("tabula: plan %q has an empty or duplicate choice %q", plan, c.name)
+		}
+		names[c.name] = true
+		seen := make(map[string]bool)
+		for _, v := range c.values {
+			if v == "" || seen[v] {
+				return nil, fmt.Errorf("tabula: plan %q choice %q has an empty or duplicate alternative %q", plan, c.name, v)
+			}
+			seen[v] = true
+		}
+		counts = append(counts, c.name+"="+strconv.Itoa(len(c.values)))
+	}
+	var rows [][]shapeAlternative
+	path := make([]shapeAlternative, len(choices))
+	var visit func(int) error
+	visit = func(i int) error {
+		if reachable != nil && !reachable(path[:i]) {
+			return nil
+		}
+		if i == len(choices) {
+			if len(rows) == budget {
+				selected := make([]string, len(path))
+				for j, alt := range path {
+					selected[j] = alt.choice + "=" + alt.value
+				}
+				return fmt.Errorf("tabula: plan %q exceeds %d shapes at [%s], alternatives [%s]",
+					plan, budget, strings.Join(selected, ", "), strings.Join(counts, ", "))
+			}
+			rows = append(rows, slices.Clone(path))
+			return nil
+		}
+		for _, v := range choices[i].values {
+			path[i] = shapeAlternative{choices[i].name, v}
+			if err := visit(i + 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit(0); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("tabula: plan %q has no reachable shapes", plan)
+	}
+	return rows, nil
+}
+
+type RowPredicate struct {
+	Name string
+	When Pred
+}
+
+type RowFilter struct {
+	Where         Pred
+	Optional      []RowPredicate
+	AllowUnscoped bool
+	Budget        int
+	Observe       []tabula.StatementOption
+}
+
+func rowLabel(s string) bool {
+	if s == "" || len(s) > 63 {
+		return false
+	}
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+type rowVariant struct{ scope, filters, form string }
+
+type rowFamily struct {
+	scope   tabula.RelationScope
+	live    []Binding
+	filters []string
+	shapes  map[rowVariant]*compiledShape
+	meta    stmtMeta
+}
+
+func (f *rowFamily) variant(unscoped bool, filters []string, form string) (*compiledShape, error) {
+	enabled := make([]string, 0, len(filters))
+	for _, name := range f.filters {
+		if slices.Contains(filters, name) {
+			enabled = append(enabled, name)
+		}
+	}
+	scope := "global"
+	switch f.scope {
+	case tabula.ByScopeColumn():
+		scope = "scoped"
+		if unscoped {
+			scope = "unscoped"
+		}
+	case tabula.ByRLS():
+		scope = "rls"
+	}
+	shape := f.shapes[rowVariant{scope, strings.Join(enabled, "+"), form}]
+	if len(enabled) != len(filters) || shape == nil {
+		return nil, fmt.Errorf("tabula: unregistered row plan choice")
+	}
+	return shape, nil
+}
+
+func compileSourceFamily[T, S any](
+	d *descriptor[T, S],
+	name string,
+	sources []rowSource,
+	spec RowFilter,
+	forms []string,
+	reachable func([]shapeAlternative) bool,
+	render func(*typedCompiler, string, []Pred) (string, tabula.StatementShape, error),
+) (*rowFamily, error) {
+	if d == nil || d.Entry == nil || !rowLabel(name) {
+		return nil, fmt.Errorf("tabula: a registered owner and named plan are required")
+	}
+	family := &rowFamily{scope: tabula.Global(), shapes: make(map[rowVariant]*compiledShape), meta: ownerStatementMeta(d, "", spec.Observe)}
+	var scopeType catalogType
+	for _, src := range sources {
+		if src.rel == nil || src.rel.issuer != d.Issuer {
+			return nil, fmt.Errorf("tabula: plan source must belong to the owner's registry")
+		}
+		if src.rel.scope == tabula.ByScopeColumn() {
+			if scopeType.GoType != nil && !sameSQLType(scopeType, src.scopeType) {
+				return nil, fmt.Errorf("tabula: incompatible scope column types in plan %q", name)
+			}
+			if scopeType.GoType != nil && !d.HasScopeID && scopeType.Encoder != src.scopeType.Encoder {
+				return nil, fmt.Errorf("tabula: joined scope columns must share an encoder or declare RegistryConfig.ScopeID in plan %q", name)
+			}
+			scopeType, family.scope = src.scopeType, tabula.ByScopeColumn()
+		} else if src.rel.scope == tabula.ByRLS() && family.scope != tabula.ByScopeColumn() {
+			family.scope = tabula.ByRLS()
+		}
+		if src.liveValue.input != nil && !slices.ContainsFunc(family.live, func(b Binding) bool { return b.input == src.liveValue.input }) {
+			family.live = append(family.live, src.liveValue)
+		}
+	}
+	scopes := []string{"global"}
+	switch family.scope {
+	case tabula.ByScopeColumn():
+		scopes = []string{"scoped"}
+		if spec.AllowUnscoped {
+			scopes = append(scopes, "unscoped")
+		}
+	case tabula.ByRLS():
+		scopes = []string{"rls"}
+	}
+	choices := []shapeChoice{{"scope", scopes}}
+	for _, p := range spec.Optional {
+		if !rowLabel(p.Name) || p.When.part == nil {
+			return nil, fmt.Errorf("tabula: invalid optional predicate %q in plan %q", p.Name, name)
+		}
+		family.filters = append(family.filters, p.Name)
+		choices = append(choices, shapeChoice{"filter." + p.Name, []string{"off", "on"}})
+	}
+	choices = append(choices, shapeChoice{"form", forms})
+	paths, err := enumerateShapes(name, spec.Budget, choices, reachable)
+	if err != nil {
+		return nil, err
+	}
+	shapes := make([]*compiledShape, 0, len(paths))
+	for _, path := range paths {
+		scope, form := path[0].value, path[len(path)-1].value
+		var enabled []string
+		var predicates []Pred
+		if spec.Where.part != nil {
+			predicates = append(predicates, spec.Where)
+		}
+		for i, p := range spec.Optional {
+			if path[i+1].value == "on" {
+				enabled = append(enabled, p.Name)
+				predicates = append(predicates, p.When)
+			}
+		}
+		filters := strings.Join(enabled, "+")
+		key := name + "." + scope + "." + form
+		if filters != "" {
+			key += ".where." + filters
+		}
+		c, err := newQueryCompiler(scope == "scoped", d.Issuer, sources)
+		if err != nil {
+			return nil, err
+		}
+		query, meta, err := render(c, form, predicates)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		c.hasSecret = c.hasSecret || family.meta.Secret
+		shape, err := c.finishShape(key, query, scopeType, meta)
+		if err != nil {
+			return nil, err
+		}
+		shape.compiled.WriteEffects = statementEffects{Bits: uint8(meta.Effects)}
+		for _, live := range family.live {
+			if pos, ok := shape.layout.positions[live.input]; ok {
+				shape.shape.Inputs[pos].Secret = true
+			}
+		}
+		shapes = append(shapes, shape)
+		family.shapes[rowVariant{scope, filters, form}] = shape
+	}
+	if err := registerShapes(d, name, shapes); err != nil {
+		return nil, err
+	}
+	return family, nil
+}
+
 type compiledShape struct {
 	compiled *planrt.CompiledShape
 	sources  []*occurrence
@@ -159,8 +389,6 @@ func bindShapeCall[T, S any](
 	return raw.(tabula.AuthorizedStatement), nil
 }
 
-// finishShape freezes the parameter order and the data supplied by the
-// renderer. scopeType is needed only for a shape with a real session slot.
 func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, meta tabula.StatementShape) (*compiledShape, error) {
 	if key == "" || query == "" || meta.Effects == 0 {
 		return nil, fmt.Errorf("tabula: incomplete typed statement")
@@ -170,15 +398,6 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 	}
 	meta.UnscopedOnly = false
 	schemas, forced := slices.Clone(meta.SchemaUsage), slices.Clone(meta.ForceRLS)
-	if c.extendedForm || len(c.functions) > 0 {
-		for _, a := range c.legacyAggregates {
-			signature := a.knownLegacySignature()
-			if signature == "" {
-				return nil, fmt.Errorf("tabula: shape %q requires a known pg_catalog.%s overload for %s", key, a.fn, a.args[0].kind.Qualified())
-			}
-			c.requireNative(signature)
-		}
-	}
 	if len(c.functions) > 0 {
 		schemas = append(schemas, "pg_catalog")
 		for _, signature := range slices.Sorted(maps.Keys(c.functions)) {
@@ -226,7 +445,7 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 	for _, slot := range c.params.order {
 		meta.Inputs = append(meta.Inputs, tabula.ShapeInput{Name: c.params.snapshotName(slot), Type: slot.kind.Qualified(), Secret: c.hasSecret || slot.secret})
 	}
-	frozen := cloneShape(meta)
+	frozen := meta.Clone()
 	return &compiledShape{
 		compiled: &planrt.CompiledShape{
 			Key:          key,

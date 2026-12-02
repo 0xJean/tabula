@@ -41,11 +41,13 @@ func TestWindowPaginationAndCount(t *testing.T) {
 			require.Equal(t, []windowValue[int64]{{ID: 3, Value: new(int64(3))}, {ID: 4, Value: new(int64(4))}}, after)
 			return nil
 		}))
-		rows := tplan.DefineRows(out, "rows", f.src, tplan.RowsSpec{Orders: []tplan.RowOrder{{Name: "id", Terms: []tplan.RowTerm{tplan.Asc(id)}}}, Pages: tplan.RowPages{Keyset: true, MaxLimit: 3}}, project...)
+		rows := tplan.DefineRead(out, "rows", tplan.Select(project...).From(f.src).WithList(tplan.ReadListSpec{
+			Orders: []tplan.RowOrder{{Name: "id", Terms: []tplan.RowTerm{tplan.Asc(id)}}}, Pages: tplan.RowPages{Keyset: true, MaxLimit: 3},
+		}))
 		require.NoError(t, f.run(t.Context(), func(ctx context.Context, s session) error {
 			cursor, err := rows.Cursor("id", tplan.At(id, int64(2)))
 			require.NoError(t, err)
-			got, err := rows.Bind(s).Find(ctx, tplan.RowChoice{Order: "id", Page: tplan.AfterPage, Limit: 2, After: cursor})
+			got, err := rows.Bind(s).Page(ctx, tplan.RowChoice{Order: "id", Page: tplan.AfterPage, Limit: 2, After: cursor})
 			require.NoError(t, err)
 			require.Equal(t, []windowValue[int64]{{ID: 3, Value: new(int64(3))}, {ID: 4, Value: new(int64(4))}}, got)
 			return nil

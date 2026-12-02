@@ -48,7 +48,6 @@ func TestReadListResultSemanticsBothDrivers(t *testing.T) {
 
 			orderOnly := tplan.DefineRead(totals, "order_aggregate", tplan.Select(tplan.Project(tplan.Output(totals, "total", tplan.Int8()), atLeast.Expr())).From(f.items).Where(tplan.Any(f.id.Expr(), ids.Expr())).OrderBy(tplan.AscExpr(tplan.CountAll())).WithList(tplan.ReadListSpec{Orders: []tplan.RowOrder{{Name: "constant", Terms: []tplan.RowTerm{tplan.AscExpr(atLeast.Expr())}}}, Pages: tplan.RowPages{Offset: true, MaxLimit: 1, MaxOffset: 2}, ExactCount: true}))
 			verifyListSnapshot(t, db, f)
-			// Winner proof is retained by fixed and bounded shapes and removed by the count.
 			def := f.out.Definition()
 			require.NotEmpty(t, def.StatementShapes["winners.scoped.data"].Keys)
 			require.NotEmpty(t, def.StatementShapes["winners.scoped.single"].Keys)
@@ -75,10 +74,10 @@ func TestReadListResultSemanticsBothDrivers(t *testing.T) {
 					require.NoError(t, err)
 					choice.Page, choice.After = tplan.AfterPage, cursor
 				}
-				require.Equal(t, expected, combined) // no losing note becomes a second winner
+				require.Equal(t, expected, combined)
 				total, err = nullable.Bind(s).Count(ctx, nil)
 				require.NoError(t, err)
-				require.EqualValues(t, 3, total) // NULL is a group
+				require.EqualValues(t, 3, total)
 				groups, n, err := grouped.Bind(s).List(ctx, tplan.RowChoice{Order: "label", Page: tplan.FirstPage, Limit: 1}, tplan.BindValue(atLeast, int64(0)))
 				require.NoError(t, err)
 				require.EqualValues(t, 3, n)

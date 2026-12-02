@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The optimizer may legitimately change its costs or node names between
-// releases. Compare both prepared queries on the same server and statistics.
 type accessPlan struct {
 	Node      string `json:"Node Type"`
 	Index     string `json:"Index Name"`
@@ -57,7 +55,6 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 		require.NoError(t, err)
 	}
 	exec(t, "CREATE DOMAIN pg_temp.rank AS bigint")
-	// A selective distribution lets PostgreSQL choose among ordinary plans.
 	var states []string
 	for i := range 1024 {
 		states = append(states, fmt.Sprintf("'s%04d'", i))
@@ -70,7 +67,6 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 	}
 	exec(t, "ANALYZE items")
 	exec(t, "SET LOCAL plan_cache_mode = force_generic_plan")
-	// This single connection owns the prepared statements and their plans.
 	explain := func(t *testing.T, name string, values []string) []string {
 		t.Helper()
 		var raw []byte
@@ -80,9 +76,7 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 		require.Len(t, result, 1)
 		return indexPath(result[0].Plan)
 	}
-	// A projection and an operator between two otherwise unconstrained slots
-	// must agree with both PostgreSQL's parameter OIDs and its result value.
-	scalars, err := newTypedCompiler(false)
+	scalars, err := newTestCompiler(false)
 	require.NoError(t, err)
 	left, right := Input("left", Int8()), Input("right", Int8())
 	projection, err := left.Expr().part.render(scalars)
@@ -122,7 +116,7 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 		t.Run(data.field.name, func(t *testing.T) {
 			for _, op := range []string{"equal", "range", "in", "any"} {
 				t.Run(op, func(t *testing.T) {
-					c, err := newTypedCompiler(false, rel.source)
+					c, err := newTestCompiler(false, rel.source)
 					require.NoError(t, err)
 					col, err := data.field.render(c)
 					require.NoError(t, err)
@@ -187,7 +181,7 @@ FROM pg_prepared_statements WHERE name='typed_items'`, i+1, input.Type).Scan(&ex
 			}
 		})
 	}
-	c, err := newTypedCompiler(false, rel.source)
+	c, err := newTestCompiler(false, rel.source)
 	require.NoError(t, err)
 	v := Input("label", label)
 	pred, err := Eq(FieldOf(rel, "label", label).Expr(), v.Expr()).part.render(c)

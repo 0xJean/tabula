@@ -2,7 +2,6 @@ package tabula
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -48,64 +47,12 @@ func FuzzParseColumnTag(f *testing.F) {
 		if parsed.options["array"] && (parsed.options["json"] || parsed.options["zero"]) {
 			t.Fatalf("array conflict accepted for tag %q", tag)
 		}
-		if parsed.role != plain {
+		if parsed.role != planrt.RolePlain {
 			for _, forbidden := range []string{"once", "json", "zero", "array", "secret"} {
 				if parsed.options[forbidden] {
 					t.Fatalf("role %s combined with %s for tag %q", parsed.role, forbidden, tag)
 				}
 			}
-		}
-	})
-}
-
-func FuzzFilterAnd(f *testing.F) {
-	f.Add("code = ?", "alpha", "beta")
-	f.Add("payload ?? ? AND code = ?", "k", "v")
-	f.Add("a = ? AND b = ? AND c = ?", "1", "2")
-	f.Add("?????", "x", "y")
-	f.Add("", "", "")
-	f.Fuzz(func(t *testing.T, clause, v1, v2 string) {
-		flt := NewFilter("fixed")
-		flt.And(clause, v1, v2)
-		args := flt.Args()
-		if len(args) != 3 {
-			t.Fatalf("expected 3 args, got %d", len(args))
-		}
-		// Mutating returned slice must not mutate Filter.
-		args[0] = "mutated"
-		if flt.Args()[0] != "fixed" {
-			t.Fatalf("Args() did not return a defensive copy")
-		}
-		if w := flt.Where(); !strings.HasPrefix(w, " AND (") || !strings.HasSuffix(w, ")") {
-			t.Fatalf("malformed Where(): %q", w)
-		}
-	})
-}
-
-func FuzzOrderSpecResolve(f *testing.F) {
-	spec := MustOrderSpec(OrderSpec{
-		Columns: map[string]string{
-			"id":         "id",
-			"created_at": "created_at",
-			"code":       "code",
-		},
-		DefaultColumn:    "created_at",
-		DefaultDirection: "DESC",
-		TieBreaker:       "id ASC",
-	})
-	allowed := []string{
-		"id ASC", "id DESC",
-		"created_at ASC, id ASC", "created_at DESC, id ASC",
-		"code ASC, id ASC", "code DESC, id ASC",
-	}
-	f.Add("code", "asc")
-	f.Add("id; DROP TABLE users--", "DESC; --")
-	f.Add("", "")
-	f.Add("created_at\x00", "ASC\nDROP")
-	f.Fuzz(func(t *testing.T, sortBy, dir string) {
-		got := spec.Resolve(sortBy, dir)
-		if !slices.Contains(allowed, got) {
-			t.Fatalf("OrderSpec.Resolve(%q, %q) returned non-whitelisted SQL %q", sortBy, dir, got)
 		}
 	})
 }
@@ -157,6 +104,9 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 	f.Add("SELECT 1 AS pg_settings")
 	f.Add("SELECT id pg_settings FROM items ORDER BY pg_settings")
 	f.Add("SELECT 1 AS pg_settings FROM pg_catalog.pg_settings")
+	f.Add("SELECT * FROM pg_catalog.pg_show_all_settings()")
+	f.Add("SELECT * FROM pg_show_all_file_settings()")
+	f.Add("SELECT * FROM pg_catalog.pg_file_settings")
 	f.Add("SELECT 'a;b' AS \"semi;colon\"; -- finished")
 	f.Add("WITH x AS (VALUES (1)) SELECT * FROM x; /* end */")
 	f.Add(`SELECT E'can\'t; finish', $note$one;two$note$`)
@@ -194,6 +144,9 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 		if err := reads("SELECT current_setting('scope.id');" + query); !errors.Is(err, ErrForbiddenStatement) {
 			t.Fatalf("variable-read guard allowed a protected read prefix: %v", err)
 		}
+		if err := reads("SELECT * FROM pg_show_all_settings();" + query); !errors.Is(err, ErrForbiddenStatement) {
+			t.Fatalf("variable-read guard allowed pg_show_all_settings prefix: %v", err)
+		}
 		if err := GuardReadOnlyTransaction(query); err != nil && !errors.Is(err, ErrReadOnly) {
 			t.Fatalf("read-only transaction guard returned %v for %q", err, query)
 		}
@@ -230,46 +183,49 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 	})
 }
 
-func FuzzCompileQueryFragment(f *testing.F) {
+func FuzzCompileNamedFragment(f *testing.F) {
+	reg := NewRegistry(RegistryConfig[struct{}]{})
 	seeds := []string{
-		"n.title ILIKE $1 OR n.code ILIKE $1",
-		"n.created_at >= $1 AND n.created_at < $2",
-		"n.meta ? $1 OR n.meta ?| $2",
-		"n.tag = '$99' AND n.body = $q$keep $1$q$ AND n.x = $1",
+		"n.title ILIKE @q OR n.code ILIKE @q",
+		"n.created_at >= @since AND n.created_at < @until",
+		"n.meta ? @key OR n.meta ?| @keys",
+		"n.tag = '@ignored' AND n.body = $q$keep @q$q$ AND n.x = @x",
 		"-- comment\nn.active = true",
 		"n.active = true -- no newline",
-		"(n.a = $1",
-		"n.a = $1)",
-		"n.a = $1; DROP TABLE notes",
+		"(n.a = @a",
+		"n.a = @a)",
+		"n.a = @a; DROP TABLE notes",
 		"SET ROLE postgres",
 		"SELECT set_config('demo.x', '1', true)",
-		"n.a = $0",
-		"n.a = $2",
-		`n.a = E'it\'s $1' AND n.b = $1`,
-		`/* nested /* $1 */ comment */ n.a = $1`,
+		"n.a = $1",
+		"n.a = @1bad",
+		`n.a = E'it\'s @x' AND n.b = @b`,
+		`/* nested /* @a */ comment */ n.a = @a`,
 		`/* unterminated`,
 	}
 	for _, s := range seeds {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, fragment string) {
-		cf, err := compileSQLFragment(fragment, true)
+		cf, err := compileNamedFragment(reg, fragment)
 		if err != nil {
 			return
 		}
-		// Any compiled fragment must satisfy GuardNoSessionEscape and survive
-		// arbitrary positive slot rebasing without error or panic.
 		if guardErr := GuardNoSessionEscape(cf.raw); guardErr != nil {
 			t.Fatalf("compiled fragment %q failed session guard: %v", cf.raw, guardErr)
 		}
-		rebased, err := pgstmt.RewriteParams(cf.raw, cf.spans, func(slot int) (int, error) {
-			return slot + 5, nil
+		slots := make(map[string]int, len(cf.params))
+		for i, name := range cf.params {
+			slots[name] = i + 1
+		}
+		rewritten, err := pgstmt.RewriteNamed(cf.raw, cf.spans, func(name string) (int, error) {
+			return slots[name], nil
 		})
 		if err != nil {
-			t.Fatalf("RewriteParams failed for compiled fragment %q: %v", cf.raw, err)
+			t.Fatalf("RewriteNamed failed for compiled fragment %q: %v", cf.raw, err)
 		}
-		if _, err := pgstmt.ScanFragment(rebased); err != nil {
-			t.Fatalf("rebased fragment %q failed ScanFragment: %v", rebased, err)
+		if _, err := pgstmt.ScanFragment(rewritten); err != nil {
+			t.Fatalf("rewritten fragment %q failed ScanFragment: %v", rewritten, err)
 		}
 	})
 }

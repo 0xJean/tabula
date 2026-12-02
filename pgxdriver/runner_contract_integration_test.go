@@ -30,8 +30,6 @@ func onSession[S tabula.Session[struct{}]](fn sessionCallback) func(context.Cont
 	return func(ctx context.Context, s S) error { return fn(ctx, s) }
 }
 
-// This test connection drops one server reply after the final successful
-// statement. A separate, ordinary connection verifies what PostgreSQL committed.
 type dropReplyConn struct {
 	net.Conn
 	drop *atomic.Bool
@@ -143,7 +141,7 @@ func TestRunnerStatementAndCommitContract(t *testing.T) {
 			err := p.run(ctx, func(ctx context.Context, s tabula.Session[struct{}]) error {
 				err := s.Scan(ctx, "SELECT 1 / 0", nil, new(int))
 				require.Equal(t, "22012", tabula.SQLState(err))
-				return nil // Ask the driver to release an aborted savepoint.
+				return nil
 			})
 			require.Equal(t, "25P02", tabula.SQLState(err))
 			require.NotErrorIs(t, err, tabula.ErrCommit)

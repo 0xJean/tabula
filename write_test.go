@@ -8,73 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUpdateWhereAndSetWhere(t *testing.T) {
-	reg := NewRegistry(RegistryConfig[customTenant]{
-		ScopeID: func(s customTenant) any { return string(s) },
-	})
-	tbl := Define(reg, TableSpec[customRow, int64]{Name: "public.custom_items", Order: "id ASC"})
-	sess := &fakeSession{
-		tenant:   "t-1",
-		execRows: 1,
-		scanFn: func(dest ...any) error {
-			*dest[0].(*int64) = 10
-			*dest[1].(*customTenant) = "t-1"
-			*dest[2].(*string) = "pending"
-			*dest[3].(*string) = "alice"
-			*dest[4].(*int) = 1
-			return nil
-		},
-	}
-	rows := tbl.Bind(sess)
-
-	// Lock remembers once column; UpdateWhere enforces it.
-	locked, err := rows.Lock(t.Context(), 10)
-	require.NoError(t, err)
-	locked.CreatedBy = "mallory"
-	locked.Version = 2
-	matched, err := rows.UpdateWhere(t.Context(), *locked, "code = ?", "pending")
-	require.False(t, matched)
-	require.ErrorIs(t, err, ErrOnce)
-
-	// Valid UpdateWhere appends condition with renumbered placeholders & ?? escape.
-	locked.CreatedBy = "alice"
-	locked.Code = "approved"
-	matched, err = rows.UpdateWhere(t.Context(), *locked, "code = ? AND meta ?? ?", "pending", "k")
-	require.NoError(t, err)
-	require.True(t, matched)
-	require.Contains(t, sess.lastQuery, "AND version = $4 - 1 AND (code = $6 AND meta ? $7)")
-
-	// Zero rows updated is NOT an error for UpdateWhere or SetWhere.
-	sess.execRows = 0
-	matched, err = rows.UpdateWhere(t.Context(), *locked, "code = ?", "pending")
-	require.NoError(t, err)
-	require.False(t, matched)
-
-	matched, err = rows.SetWhere(t.Context(), *locked, []string{"code"}, "code = ?", "pending")
-	require.NoError(t, err)
-	require.False(t, matched)
-	require.Equal(t, "UPDATE public.custom_items SET code = $3 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL AND (code = $4)", sess.lastQuery)
-
-	// SetWhere reports true when 1 row matched.
-	sess.execRows = 1
-	matched, err = rows.SetWhere(t.Context(), *locked, []string{"code"}, "code = ?", "pending")
-	require.NoError(t, err)
-	require.True(t, matched)
-
-	// SetWhere panics on once, key, tenant, or unknown columns.
-	require.Panics(t, func() { _, _ = rows.SetWhere(t.Context(), *locked, []string{"created_by"}, "true") })
-	require.Panics(t, func() { _, _ = rows.SetWhere(t.Context(), *locked, []string{"id"}, "true") })
-	require.Panics(t, func() { _, _ = rows.SetWhere(t.Context(), *locked, []string{"tenant_id"}, "true") })
-	require.Panics(t, func() { _, _ = rows.SetWhere(t.Context(), *locked, []string{"missing"}, "true") })
-}
-
 func TestControlledUpsert(t *testing.T) {
 	reg := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
 	})
 	tbl := Define(reg, TableSpec[customRow, int64]{Name: "public.custom_items"})
 
-	// Validation rejects key, scope, once, empty conflict, unknown cols, Where on DO NOTHING.
 	for _, tc := range []struct {
 		name string
 		spec UpsertSpec
@@ -120,12 +59,10 @@ func TestControlledUpsert(t *testing.T) {
 	rows := tbl.Bind(sess)
 	row := customRow{Tenant: "t-1", Code: "alpha", CreatedBy: "alice", Version: 1}
 
-	// DO NOTHING returns false when skipped.
 	ok, err := rows.Upsert(t.Context(), doNothing, &row)
 	require.NoError(t, err)
 	require.False(t, ok)
 
-	// DO UPDATE with RETURNING populates row fields.
 	sess.scanFn = func(dest ...any) error {
 		*dest[0].(*int64) = 99
 		*dest[1].(*int) = 2
@@ -137,7 +74,6 @@ func TestControlledUpsert(t *testing.T) {
 	require.Equal(t, int64(99), row.ID)
 	require.Equal(t, 2, row.Version)
 
-	// DO UPDATE with WHERE skipping row returns sql.ErrNoRows -> (false, nil).
 	sess.scanFn = func(dest ...any) error { return sql.ErrNoRows }
 	ok, err = rows.Upsert(t.Context(), doUpdate, &row)
 	require.NoError(t, err)
@@ -169,24 +105,20 @@ func TestInsertReturningSaveReturningAndInsertMany(t *testing.T) {
 		sess.lastQuery,
 	)
 
-	// SaveReturning maps sql.ErrNoRows to ErrConflict.
 	sess.scanFn = func(dest ...any) error { return sql.ErrNoRows }
 	require.ErrorIs(t, rows.SaveReturning(t.Context(), &row, "version"), ErrConflict)
 	require.Contains(t, sess.lastQuery, "RETURNING version")
 
-	// InsertMany empty is a no-op.
 	sess.lastQuery = ""
 	require.NoError(t, rows.InsertMany(t.Context(), nil))
 	require.Empty(t, sess.lastQuery)
 
-	// InsertMany rejects mixed tenants in a tenant-scoped session.
 	err := rows.InsertMany(t.Context(), []customRow{
 		{Tenant: "t-1", Code: "a", CreatedBy: "u", Version: 1},
 		{Tenant: "t-2", Code: "b", CreatedBy: "u", Version: 1},
 	})
 	require.ErrorIs(t, err, ErrScopeMismatch)
 
-	// InsertMany generates multi-row VALUES with sequential placeholders.
 	require.NoError(t, rows.InsertMany(t.Context(), []customRow{
 		{Tenant: "t-1", Code: "a", CreatedBy: "u", Version: 1},
 		{Tenant: "t-1", Code: "b", CreatedBy: "u", Version: 1},
@@ -240,7 +172,6 @@ func TestCompositeKeyTable(t *testing.T) {
 	}
 	rows := tbl.Bind(sess)
 
-	// Lock + once tracking works with composite struct key.
 	locked, err := rows.Lock(t.Context(), pairKey{Region: "US", Code: "ALPHA"})
 	require.NoError(t, err)
 	require.Equal(t, "US", locked.Region)
@@ -248,19 +179,17 @@ func TestCompositeKeyTable(t *testing.T) {
 	locked.CreatedBy = "tampered"
 	require.ErrorIs(t, rows.Save(t.Context(), *locked), ErrOnce)
 
-	// GetMany & LockMany use PostgreSQL tuple IN and composite ORDER BY ASC.
 	_, err = rows.GetMany(t.Context(), []pairKey{
 		{Region: "US", Code: "ALPHA"},
 		{Region: "EU", Code: "GADGET"},
 	})
 	require.NoError(t, err)
-	require.Contains(t, sess.lastQuery, "AND ((region_code, code) IN (($2, $3), ($4, $5))) ORDER BY region_code ASC, code ASC")
+	require.Contains(t, sess.lastQuery, "AND (region_code, code) IN (($2, $3), ($4, $5)) ORDER BY region_code ASC, code ASC")
 
 	_, err = rows.LockMany(t.Context(), []pairKey{{Region: "US", Code: "ALPHA"}})
 	require.NoError(t, err)
 	require.Contains(t, sess.lastQuery, "ORDER BY region_code ASC, code ASC FOR UPDATE")
 
-	// Reject mismatched composite key struct.
 	type badKey struct {
 		Region string `db:"region_code"`
 	}

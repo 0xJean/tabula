@@ -55,7 +55,6 @@ func TestVerifyWriteResultDescriptions(t *testing.T) {
 	findings, err = verify("WITH added AS ("+insert+") SELECT note FROM added", domain)
 	require.NoError(t, err)
 	require.Empty(t, findings)
-	// A cast in just one set arm does not prove the combined result's domain.
 	findings, err = verify("WITH added AS ("+insert+") SELECT CAST(note AS "+ns+".kind) AS note FROM added UNION ALL SELECT 'plain'::text", computed)
 	require.NoError(t, err)
 	require.Len(t, findings, 1)

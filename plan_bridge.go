@@ -9,8 +9,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// PlanTable exposes internal table metadata and sealed execution hooks to
-// github.com/0xJean/tabula/plan. External packages cannot construct a Seal.
 func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S] {
 	if !seal.Valid() {
 		panic("tabula: invalid internal bridge seal")
@@ -22,15 +20,6 @@ func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S] {
 	if owner == nil {
 		return nil
 	}
-	var delKind planrt.DeleteKind
-	switch t.del.kind {
-	case deleteTimestamp:
-		delKind = planrt.DeleteTimestamp
-	case deleteBool:
-		delKind = planrt.DeleteBool
-	case deleteStatus:
-		delKind = planrt.DeleteStatus
-	}
 	return &planrt.Table[T, S]{
 		Owner:             owner,
 		RelationScopeKind: t.relationScope.kind,
@@ -41,7 +30,7 @@ func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S] {
 		DeletedIdx:        t.deleted,
 		VersionIdx:        t.version,
 		Delete: planrt.DeleteInfo{
-			Kind:       delKind,
+			Kind:       t.del.kind,
 			DeletedVal: t.del.deletedVal,
 			AliveVal:   t.del.aliveVal,
 		},
@@ -49,8 +38,6 @@ func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S] {
 	}
 }
 
-// PlanView exposes internal view metadata and sealed execution hooks to
-// github.com/0xJean/tabula/plan. External packages cannot construct a Seal.
 func (v *View[T, S]) PlanView(seal planrt.Seal) *planrt.Owner[T, S] {
 	if !seal.Valid() {
 		panic("tabula: invalid internal bridge seal")
@@ -67,20 +54,9 @@ func (d *descriptor[T, S]) planOwner() *planrt.Owner[T, S] {
 	}
 	cols := make([]planrt.Column[T], len(d.cols))
 	for i, c := range d.cols {
-		var r planrt.ColumnRole
-		switch c.role {
-		case keyRole:
-			r = planrt.RoleKey
-		case scopeRole:
-			r = planrt.RoleScope
-		case deletedRole:
-			r = planrt.RoleDeleted
-		case versionRole:
-			r = planrt.RoleVersion
-		}
 		cols[i] = planrt.Column[T]{
 			Name:            c.name,
-			Role:            r,
+			Role:            c.role,
 			Once:            c.once,
 			Secret:          c.secret,
 			Updatable:       c.updatable(),
@@ -138,71 +114,29 @@ func (d *descriptor[T, S]) planOwner() *planrt.Owner[T, S] {
 			}
 			return val, nil
 		},
-		AdaptArray:   reg.arrayArgFn,
-		Authorize:    reg.authorizePlanCall,
-		ValidateAuth: reg.validatePlanAuth,
-		Run:          d.runPlanOp,
-		FillAddrs: func(dst []any, row *T) []any {
-			for i, c := range d.cols {
-				dst[i] = c.target(row)
+		AdaptArray: reg.arrayArgFn,
+		Authorize: func(s any, shape *planrt.CompiledShape, method uint8, args []any, secret []bool, quiet, allSecret, scoped bool) (any, error) {
+			sess, ok := s.(Session[S])
+			if !ok {
+				return AuthorizedStatement{}, ErrStatementAuthority
 			}
-			return dst
+			return reg.authorizeCall(sess, shape, CallMethod(method), args, secret, quiet, allSecret, scoped)
+		},
+		ValidateAuth: func(s any, shape *planrt.CompiledShape, method uint8, scoped bool) error {
+			sess, ok := s.(Session[S])
+			if !ok {
+				return ErrStatementAuthority
+			}
+			return reg.validateAuth(sess, shape, CallMethod(method), scoped)
+		},
+		Run: d.runPlanOp,
+		FillAddrs: func(dst []any, row *T) []any {
+			return fillRowAddrs(d, dst, row)
 		},
 		Addrs: func(row *T) []any {
-			dst := make([]any, len(d.cols))
-			for i, c := range d.cols {
-				dst[i] = c.target(row)
-			}
-			return dst
+			return fillRowAddrs(d, make([]any, len(d.cols)), row)
 		},
 	}
-}
-
-func (r *Registry[S]) validatePlanAuth(s any, shape *planrt.CompiledShape, method uint8, scoped bool) error {
-	sess, ok := s.(Session[S])
-	if !ok {
-		return ErrStatementAuthority
-	}
-	if err := r.checkSession(sess); err != nil {
-		return err
-	}
-	if shape == nil || shape.Authority == nil || shape.Authority != r.statementIssuer || !eligibleOwner(sess) {
-		return ErrStatementAuthority
-	}
-	if !shape.PermitsMethod(method) {
-		return ErrStatementAuthority
-	}
-	if shape.UnscopedOnly && !sess.Unscoped() {
-		return ErrStatementAuthority
-	}
-	effects := ShapeEffects(shape.Effects)
-	if effects&(EffectWrite|EffectRowLock) != 0 {
-		if ro, ok := sess.(interface{ ReadOnly() bool }); ok && ro.ReadOnly() {
-			return ErrReadOnly
-		}
-	}
-	if effects&EffectWrite != 0 && r.deny&DenyUnscopedWrites != 0 && sess.Unscoped() {
-		return ErrCapabilityDenied
-	}
-	if scoped && sess.Unscoped() {
-		return ErrStatementAuthority
-	}
-	return nil
-}
-
-func (r *Registry[S]) authorizePlanCall(s any, shape *planrt.CompiledShape, method uint8, args []any, secret []bool, quiet, allSecret, scoped bool) (any, error) {
-	if err := r.validatePlanAuth(s, shape, method, scoped); err != nil {
-		return AuthorizedStatement{}, err
-	}
-	return AuthorizedStatement{
-		method:    CallMethod(method),
-		shape:     shape,
-		owner:     s,
-		args:      args,
-		secret:    secret,
-		quiet:     quiet,
-		allSecret: allSecret,
-	}, nil
 }
 
 func (d *descriptor[T, S]) runPlanOp(
@@ -238,8 +172,6 @@ func (d *descriptor[T, S]) runPlanOp(
 	return n, d.reg.classifyErr(ctx, raw)
 }
 
-// registerPlanShapes publishes the complete family under one registry lock. It
-// checks all sources, keys and physical column types before changing either index.
 func (d *descriptor[T, S]) registerPlanShapes(plan string, specs []planrt.ShapeRegistration) error {
 	if d.entry == nil || plan == "" || len(specs) == 0 {
 		return fmt.Errorf("tabula: a registered owner, plan name and compiled shape are required")
@@ -294,7 +226,7 @@ func (d *descriptor[T, S]) registerPlanShapes(plan string, specs []planrt.ShapeR
 	}
 	for i, spec := range specs {
 		s := spec.Compiled
-		st := cloneShape(parsedShapes[i])
+		st := parsedShapes[i].Clone()
 		s.WriteEffects = s.WriteEffects.Clone()
 		s.Effects = uint8(st.Effects)
 		s.HasResult = len(st.Result) != 0
@@ -315,6 +247,36 @@ func (d *descriptor[T, S]) registerPlanShapes(plan string, specs []planrt.ShapeR
 		entry.Statements[s.Key] = s.SQL
 		entry.StatementQueries[s.Key] = plan
 		entry.StatementShapes[s.Key] = st
+	}
+	return nil
+}
+
+func DefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S] {
+	t, err := TryDefinePlanSource(r, spec)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func TryDefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error) {
+	t, err := compileTable(r, spec, true)
+	if err != nil {
+		return nil, err
+	}
+	t.entry = r.record(Definition{
+		Name: t.name, Columns: t.definedColumns(), Statements: make(map[string]string),
+		Privileges: []DefinedPrivilege{},
+	}, false)
+	return t, nil
+}
+
+func (spec TableSpec[T, K]) checkPlanSource() error {
+	if _, err := planrt.ParsePhysicalName(spec.Name); err != nil {
+		return err
+	}
+	if spec.Order != "" {
+		return fmt.Errorf("%w: declare ordering on a typed plan", ErrOperationDenied)
 	}
 	return nil
 }

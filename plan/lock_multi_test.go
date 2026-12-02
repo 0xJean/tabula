@@ -23,7 +23,7 @@ func TestReadMultipleLocks(t *testing.T) {
 	_, err := TryDefineRead(out, "both", query)
 	require.NoError(t, err)
 	def := out.Definition()
-	require.Contains(t, def.Statements["both.global.data"], ` FOR UPDATE OF "i" NOWAIT FOR SHARE OF "n" SKIP LOCKED`)
+	require.Contains(t, def.Statements["both.global.data"], ` FOR UPDATE OF "_tabula_0" NOWAIT FOR SHARE OF "_tabula_1" SKIP LOCKED`)
 	require.Equal(t, []string{`"public"."items"`, `"public"."notes"`}, def.StatementShapes["both.global.data"].AnyColumnUpdate)
 	require.Equal(t, tabula.EffectRead|tabula.EffectRowLock, def.StatementShapes["both.global.data"].Effects)
 	_, err = TryDefineRead(out, "replace", query.Lock(second))
@@ -51,7 +51,7 @@ func TestReadMultipleLocks(t *testing.T) {
 	}
 	_, err = TryDefineRead(out, "paged", query.WithList(ReadListSpec{Orders: []RowOrder{{Name: "id", Terms: []RowTerm{Asc(id)}}}, Pages: RowPages{Offset: true, MaxOffset: 10, MaxLimit: 5}}))
 	require.NoError(t, err)
-	require.Contains(t, out.Definition().Statements["paged.global.list.data.sort.id.offset"], ` LIMIT CAST($1 AS "pg_catalog"."int8") OFFSET CAST($2 AS "pg_catalog"."int8") FOR UPDATE OF "i" NOWAIT FOR SHARE OF "n" SKIP LOCKED`)
+	require.Contains(t, out.Definition().Statements["paged.global.list.data.sort.id.offset"], ` LIMIT CAST($1 AS "pg_catalog"."int8") OFFSET CAST($2 AS "pg_catalog"."int8") FOR UPDATE OF "_tabula_0" NOWAIT FOR SHARE OF "_tabula_1" SKIP LOCKED`)
 }
 
 func TestHostIdentityAndNullability(t *testing.T) {

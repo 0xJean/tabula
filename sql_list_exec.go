@@ -3,41 +3,61 @@ package tabula
 import (
 	"context"
 	"fmt"
+	"iter"
 	"log/slog"
 	"reflect"
 
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// Name returns the registered declaration name.
+type QueryPage struct {
+	Sort      string
+	Direction SortDirection
+	Size      int
+	Offset    int
+	Count     CountMode
+}
+
+type QueryKeyset struct {
+	Sort      string
+	Direction SortDirection
+	Limit     int
+	After     []any
+}
+
+type QueryOrder struct {
+	Sort      string
+	Direction SortDirection
+}
+
 func (l *SQLList[Row, Args, S]) Name() string { return l.name }
 
-// Definition returns a deep copy of the registered Definition for sqlcheck.
 func (l *SQLList[Row, Args, S]) Definition() Definition {
 	l.reg.mu.RLock()
 	defer l.reg.mu.RUnlock()
 	return cloneDefinition(l.entry.def)
 }
 
-// Bind attaches this list query to an authorized session from the owning Registry.
 func (l *SQLList[Row, Args, S]) Bind(s Session[S]) *BoundSQLList[Row, Args, S] {
 	if l == nil || l.reg == nil {
-		return &BoundSQLList[Row, Args, S]{binding: sqlSessionBinding[S]{bindErr: ErrStatementAuthority}}
+		return &BoundSQLList[Row, Args, S]{binding: sessionBinding[S]{bindErr: ErrStatementAuthority}}
 	}
-	return &BoundSQLList[Row, Args, S]{l: l, binding: bindSQLSession(l.reg, s)}
+	return &BoundSQLList[Row, Args, S]{l: l, binding: bindSession(l.reg, s, true, true)}
 }
 
-// BoundSQLList executes a registered SQLList on one authorized session.
 type BoundSQLList[Row, Args, S any] struct {
 	l       *SQLList[Row, Args, S]
-	binding sqlSessionBinding[S]
+	binding sessionBinding[S]
 }
 
-// WithLogger returns a handle with a per-binding logger override.
 func (b *BoundSQLList[Row, Args, S]) WithLogger(logger *slog.Logger) *BoundSQLList[Row, Args, S] {
 	clone := *b
 	clone.binding.logger = logger
 	return &clone
+}
+
+func (b *BoundSQLList[Row, Args, S]) scoped() bool {
+	return b.l.scope.mode == scopeColumns && !b.binding.s.Unscoped()
 }
 
 func (b *BoundSQLList[Row, Args, S]) enabledFilters(args *Args) []int {
@@ -56,9 +76,11 @@ func (b *BoundSQLList[Row, Args, S]) prepareVariant(action string, method CallMe
 	}
 	values := make([]any, 0, len(built.slots)+len(extraVals))
 	secret := make([]bool, 0, len(built.slots)+len(extraVals))
+	requiresScope := b.l.scope.mode == scopeParam
 	for _, slot := range built.slots {
 		secret = append(secret, slot.secret)
 		if slot.isScope {
+			requiresScope = true
 			if b.binding.s.Unscoped() {
 				return AuthorizedStatement{}, ErrStatementAuthority
 			}
@@ -84,12 +106,13 @@ func (b *BoundSQLList[Row, Args, S]) prepareVariant(action string, method CallMe
 		SQL:            built.sql,
 		Effects:        uint8(built.shape.Effects),
 		HasResult:      len(built.shape.Result) != 0,
+		UnscopedOnly:   built.shape.UnscopedOnly,
 	}
-	return b.binding.authorize(shape, method, values, secret, b.l.meta, b.l.scope.mode == scopeParam)
+	return b.binding.authorize(shape, method, values, secret, b.l.meta, requiresScope)
 }
 
 func (b *BoundSQLList[Row, Args, S]) runCount(ctx context.Context, enabled []int, args *Args) (int64, error) {
-	built, err := b.l.buildCountVariant(enabled)
+	built, err := b.l.buildCountVariant(enabled, b.scoped())
 	if err != nil {
 		return 0, err
 	}
@@ -98,14 +121,12 @@ func (b *BoundSQLList[Row, Args, S]) runCount(ctx context.Context, enabled []int
 		return 0, err
 	}
 	var total int64
-	_, err = b.binding.runSQL(ctx, b.l.name, "count", b.l.meta, call, func(ctx context.Context) (int64, error) {
+	_, err = b.binding.runAuth(ctx, b.l.name, "count", b.l.meta, call, func(ctx context.Context) (int64, error) {
 		return -1, b.binding.driver.ScanAuthorized(ctx, call, &total)
 	})
 	return total, err
 }
 
-// List reads one offset-paginated page plus optional exact total count.
-// CountMode must be CountExact (default) or CountNone (total = -1).
 func (b *BoundSQLList[Row, Args, S]) List(ctx context.Context, args Args, page QueryPage) ([]Row, int64, error) {
 	if b == nil || b.l == nil {
 		return nil, 0, ErrStatementAuthority
@@ -123,7 +144,7 @@ func (b *BoundSQLList[Row, Args, S]) List(ctx context.Context, args Args, page Q
 		return nil, 0, fmt.Errorf("%s.SQLList %s: unsupported CountMode %d (use CountExact or CountNone)", b.l.reg.prefix, b.l.name, page.Count)
 	}
 	enabled := b.enabledFilters(&args)
-	pageBuilt, err := b.l.buildSelectVariant(enabled, page.Sort, page.Direction, true, false, false)
+	pageBuilt, err := b.l.buildSelectVariant(enabled, b.scoped(), page.Sort, page.Direction, true, false, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,7 +166,6 @@ func (b *BoundSQLList[Row, Args, S]) List(ctx context.Context, args Args, page Q
 	return rows, total, nil
 }
 
-// Count returns the exact number of matching rows before pagination.
 func (b *BoundSQLList[Row, Args, S]) Count(ctx context.Context, args Args) (int64, error) {
 	if b == nil || b.l == nil {
 		return 0, ErrStatementAuthority
@@ -157,7 +177,6 @@ func (b *BoundSQLList[Row, Args, S]) Count(ctx context.Context, args Args) (int6
 	return b.runCount(ctx, enabled, &args)
 }
 
-// All reads all matching rows in the selected order without pagination or COUNT(*).
 func (b *BoundSQLList[Row, Args, S]) All(ctx context.Context, args Args, order QueryOrder) ([]Row, error) {
 	if b == nil || b.l == nil {
 		return nil, ErrStatementAuthority
@@ -166,7 +185,7 @@ func (b *BoundSQLList[Row, Args, S]) All(ctx context.Context, args Args, order Q
 		return nil, b.binding.bindErr
 	}
 	enabled := b.enabledFilters(&args)
-	built, err := b.l.buildSelectVariant(enabled, order.Sort, order.Direction, false, false, false)
+	built, err := b.l.buildSelectVariant(enabled, b.scoped(), order.Sort, order.Direction, false, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +196,6 @@ func (b *BoundSQLList[Row, Args, S]) All(ctx context.Context, args Args, order Q
 	return execSQLAll(ctx, &b.binding, b.l.row, b.l.name, "all", b.l.meta, call)
 }
 
-// Each streams all matching rows in the selected order to fn.
 func (b *BoundSQLList[Row, Args, S]) Each(ctx context.Context, args Args, order QueryOrder, fn func(Row) error) error {
 	if b == nil || b.l == nil {
 		return ErrStatementAuthority
@@ -186,7 +204,7 @@ func (b *BoundSQLList[Row, Args, S]) Each(ctx context.Context, args Args, order 
 		return b.binding.bindErr
 	}
 	enabled := b.enabledFilters(&args)
-	built, err := b.l.buildSelectVariant(enabled, order.Sort, order.Direction, false, false, false)
+	built, err := b.l.buildSelectVariant(enabled, b.scoped(), order.Sort, order.Direction, false, false, false)
 	if err != nil {
 		return err
 	}
@@ -197,8 +215,25 @@ func (b *BoundSQLList[Row, Args, S]) Each(ctx context.Context, args Args, order 
 	return execSQLEach(ctx, &b.binding, b.l.row, b.l.name, "each", b.l.meta, call, fn)
 }
 
-// encodeKeysetCursorValue applies registry type codecs in the same precedence
-// order as compileArgBinder (RegisterType before RegistryConfig.DefaultTypes).
+func (b *BoundSQLList[Row, Args, S]) Iter(ctx context.Context, args Args, order QueryOrder) iter.Seq2[Row, error] {
+	if b == nil || b.l == nil {
+		return failedIter[Row](ErrStatementAuthority)
+	}
+	if b.binding.bindErr != nil {
+		return failedIter[Row](b.binding.bindErr)
+	}
+	enabled := b.enabledFilters(&args)
+	built, err := b.l.buildSelectVariant(enabled, b.scoped(), order.Sort, order.Direction, false, false, false)
+	if err != nil {
+		return failedIter[Row](err)
+	}
+	call, err := b.prepareVariant("iter", CallEach, built, &args, nil)
+	if err != nil {
+		return failedIter[Row](err)
+	}
+	return execSQLIter(ctx, &b.binding, b.l.row, b.l.name, "iter", b.l.meta, call)
+}
+
 func (r *Registry[S]) encodeKeysetCursorValue(colType reflect.Type, val any) (any, error) {
 	r.mu.RLock()
 	customWrap := r.types[colType]
@@ -215,8 +250,6 @@ func (r *Registry[S]) encodeKeysetCursorValue(colType reflect.Type, val any) (an
 	return val, nil
 }
 
-// ListKeyset reads one cursor-paginated page without OFFSET, fetching Limit+1
-// rows to set HasMore and populating Next from the last returned row.
 func (b *BoundSQLList[Row, Args, S]) ListKeyset(ctx context.Context, args Args, page QueryKeyset) (KeysetPage[Row], error) {
 	if b == nil || b.l == nil {
 		return KeysetPage[Row]{}, ErrStatementAuthority
@@ -258,7 +291,7 @@ func (b *BoundSQLList[Row, Args, S]) ListKeyset(ctx context.Context, args Args, 
 	}
 	extra = append(extra, page.Limit+1)
 	enabled := b.enabledFilters(&args)
-	built, err := b.l.buildSelectVariant(enabled, page.Sort, page.Direction, false, true, len(page.After) > 0)
+	built, err := b.l.buildSelectVariant(enabled, b.scoped(), page.Sort, page.Direction, false, true, len(page.After) > 0)
 	if err != nil {
 		return KeysetPage[Row]{}, err
 	}
@@ -270,15 +303,19 @@ func (b *BoundSQLList[Row, Args, S]) ListKeyset(ctx context.Context, args Args, 
 	if err != nil {
 		return KeysetPage[Row]{}, err
 	}
-	hasMore := len(rows) > page.Limit
+	return buildKeysetPage(rows, page.Limit, b.l.row, cs), nil
+}
+
+func buildKeysetPage[T, S any](rows []T, limit int, d *descriptor[T, S], cs compiledSort) KeysetPage[T] {
+	hasMore := len(rows) > limit
 	var next []any
 	if hasMore {
-		rows = rows[:page.Limit]
+		rows = rows[:limit]
 		last := rows[len(rows)-1]
 		next = make([]any, len(cs.terms))
 		for i, term := range cs.terms {
-			next[i] = reflect.ValueOf(b.l.row.cols[term.colIdx].field(&last)).Elem().Interface()
+			next[i] = reflect.ValueOf(d.cols[term.colIdx].field(&last)).Elem().Interface()
 		}
 	}
-	return KeysetPage[Row]{Items: rows, HasMore: hasMore, Next: next}, nil
+	return KeysetPage[T]{Items: rows, HasMore: hasMore, Next: next}
 }

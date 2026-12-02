@@ -14,24 +14,16 @@ import (
 const (
 	tabulaPkgPath    = "github.com/0xJean/tabula"
 	planPkgPath      = "github.com/0xJean/tabula/plan"
+	txcorePkgPath    = "github.com/0xJean/tabula/txcore"
 	stdsqlPkgPath    = "github.com/0xJean/tabula/stdsql"
 	pgxdriverPkgPath = "github.com/0xJean/tabula/pgxdriver"
 )
 
-// SQLMethod matches the package-qualified receiver type (without pointer or
-// generic arguments). Argument is the zero-based SQL position in a method call.
 type SQLMethod struct {
 	Receiver, Method string
 	Argument         int
 }
 
-// SQLRoutineMethod matches a method call that invokes a PostgreSQL routine by
-// name and positional argument slice rather than raw SQL text. NameArgument and
-// ArgsArgument are zero-based positions of fixed parameters after the receiver.
-// A nil or dense slice literal supplies the arity. Trailing variadic result
-// destinations do not affect it.
-// Schema defaults to "public". When SetReturning is true, static calls emit
-// SELECT * FROM <schema>.<name>($1, ...); otherwise SELECT <schema>.<name>($1, ...).
 type SQLRoutineMethod struct {
 	Receiver     string
 	Method       string
@@ -41,9 +33,6 @@ type SQLRoutineMethod struct {
 	SetReturning bool   `json:",omitempty"`
 }
 
-// CallTarget matches a Go package-level function (Receiver == ""), method
-// (Receiver != ""), or struct field (Field == true) by canonical package path
-// and symbol name. Field targets also match selections promoted by embedding.
 type CallTarget struct {
 	Package  string
 	Receiver string `json:",omitempty"`
@@ -52,9 +41,6 @@ type CallTarget struct {
 	Category string `json:",omitempty"`
 }
 
-// CallSite records one resolved reference or invocation of a CallTarget.
-// Escaped is true when a function or method is referenced as a value rather
-// than called directly.
 type CallSite struct {
 	Package  string
 	File     string
@@ -64,9 +50,6 @@ type CallSite struct {
 	Escaped  bool   `json:",omitempty"`
 }
 
-// DefaultSecurityCallTargets returns the built-in security-review call targets:
-// session keys, registry sealing, proof signing, keyed runner/Direct factories,
-// nested-transaction marker helpers, and both drivers' raw transaction access.
 func DefaultSecurityCallTargets() []CallTarget {
 	return []CallTarget{
 		{Package: tabulaPkgPath, Name: "NewSessionKey", Category: "session_key"},
@@ -75,6 +58,9 @@ func DefaultSecurityCallTargets() []CallTarget {
 		{Package: tabulaPkgPath, Name: "WithoutTransaction", Category: "tx_escape"},
 		{Package: tabulaPkgPath, Name: "MarkTransaction", Category: "tx_marker"},
 		{Package: tabulaPkgPath, Name: "InTransaction", Category: "tx_marker"},
+		{Package: txcorePkgPath, Name: "NewSession", Category: "unsealed_session"},
+		{Package: txcorePkgPath, Receiver: txcorePkgPath + ".Runner", Name: "WithinRawWith", Category: "raw_tx"},
+		{Package: txcorePkgPath, Receiver: txcorePkgPath + ".RunnerOptions", Name: "ExposeTx", Field: true, Category: "raw_tx"},
 		{Package: stdsqlPkgPath, Name: "NewRunner", Category: "runner_factory"},
 		{Package: stdsqlPkgPath, Name: "DirectSessionKey", Category: "direct_factory"},
 		{Package: stdsqlPkgPath, Name: "NewSession", Category: "unsealed_session"},
@@ -92,48 +78,31 @@ func DefaultSecurityCallTargets() []CallTarget {
 	}
 }
 
-// InventoryConfig selects buildable Go packages, SQL methods, call targets,
-// and reviewed site exceptions. Patterns default to ./... in Dir. Tags use the
-// Go build tag syntax.
 type InventoryConfig struct {
-	Dir      string
-	Patterns []string
-	Tags     string
-	// Tests includes internal and external _test.go files in matching packages.
-	Tests          bool
-	Methods        []SQLMethod
-	RoutineMethods []SQLRoutineMethod `json:",omitempty"`
-	Exceptions     map[string]string
-	// CallTargets collects typed references to package-level functions, methods,
-	// and struct fields for review (reported in SQLInventory.CallSites).
-	CallTargets []CallTarget
-	// AuditSecurityCalls adds DefaultSecurityCallTargets() to CallTargets.
+	Dir                string
+	Patterns           []string
+	Tags               string
+	Tests              bool
+	Methods            []SQLMethod
+	RoutineMethods     []SQLRoutineMethod `json:",omitempty"`
+	Exceptions         map[string]string
+	CallTargets        []CallTarget
 	AuditSecurityCalls bool
 }
 
-// SQLSite describes an SQL call or a registered statement declaration or use.
-// Typed row families, including locking reads, use Kind "typed_rows".
-// Transaction advisory locks and routine plans use
-// "typed_plan" with the declaring function or concrete method receiver.
-// ID is independent of line numbers.
 type SQLSite struct {
 	ID, File         string
 	Line             int
 	Receiver, Method string
 	SQL              string `json:",omitempty"`
 	QueryKey         string `json:",omitempty"`
-	// Definition is the owning descriptor when its name is resolved from source.
-	Definition string `json:",omitempty"`
-	// NoFilter records a scalar aggregate call with an explicit nil where argument.
-	// Only these calls can use the aggregate SQL from a descriptor snapshot.
-	NoFilter  bool   `json:",omitempty"`
-	Kind      string `json:",omitempty"`
-	Dynamic   bool   `json:",omitempty"`
-	Exception string `json:",omitempty"`
+	Definition       string `json:",omitempty"`
+	NoFilter         bool   `json:",omitempty"`
+	Kind             string `json:",omitempty"`
+	Dynamic          bool   `json:",omitempty"`
+	Exception        string `json:",omitempty"`
 }
 
-// SQLInventory retains reviewed sites, typed security/factory call sites, and
-// reports unreviewed dynamic SQL and stale exceptions.
 type SQLInventory struct {
 	Sites     []SQLSite
 	CallSites []CallSite `json:",omitempty"`
@@ -148,14 +117,6 @@ type buildPackage struct {
 	ImportMap               map[string]string
 }
 
-// CollectSQL resolves Go types and constants using the installed Go toolchain,
-// including aliases and imported constants. It recognizes View.DefineQuery,
-// View.TryDefineQuery, and single-table aggregate calls (Max, Min, Sum, Avg,
-// CountBy, Exists) as static sites when their key or column is compile-time
-// constant, and collects typed call sites for CallTargets / AuditSecurityCalls.
-// Typed row declarations and executions are built-in sites. Indirect plan
-// handles can be resolved through SQLBinding.Definition and SQLBinding.Plan.
-// Raw SQL methods and additional call targets are optional.
 func CollectSQL(ctx context.Context, cfg InventoryConfig) (SQLInventory, error) {
 	var out SQLInventory
 	methods, err := compileSQLMethods(cfg.Methods, cfg.RoutineMethods)

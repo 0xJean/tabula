@@ -57,7 +57,6 @@ func TestCLICheckAgainstRealPostgres(t *testing.T) {
 	require.Equal(t, 1, code)
 	require.Contains(t, errBuf.String(), "missing_col")
 
-	// check-rls fails when widgets lacks RLS, and passes once RLS + FORCE + RESTRICTIVE are enabled.
 	out.Reset()
 	errBuf.Reset()
 	code = run(ctx, []string{"check-rls", "--dsn", dsn, "--schema", schema, "--tables", "widgets", "--force", "--restrictive"}, &out, &errBuf)

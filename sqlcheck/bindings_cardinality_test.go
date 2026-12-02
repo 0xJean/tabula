@@ -37,12 +37,12 @@ func TestMappedReadInventory(t *testing.T) {
 		"brief/Page":               {"list.data.sort.offset.offset", "list.data.sort.offset.offset.where.first"},
 		"brief/Count":              {"list.count", "list.count.where.first"},
 		"brief/Find":               {"data"},
-		"lookup/One":               {"single_first.sort.offset", "single_first.sort.offset.where.first"},
-		"lookup/MaybeFirst":        {"single_first.sort.offset", "single_first.sort.offset.where.first"},
+		"lookup/OneFor":            {"list.single_first.sort.offset", "list.single_first.sort.offset.where.first"},
+		"lookup/MaybeFirstFor":     {"list.single_first.sort.offset", "list.single_first.sort.offset.where.first"},
 		"visible/DefineExists":     {"exists"},
 		"visible/Exists":           {"exists"},
-		"unlocked/MaybeOne":        {"data.sort.offset", "data.sort.offset.where.first"},
-		"unlocked/First":           {"firstrow.sort.offset", "firstrow.sort.offset.where.first"},
+		"unlocked/MaybeOneFor":     {"list.data.sort.offset", "list.data.sort.offset.where.first"},
+		"unlocked/FirstFor":        {"list.firstrow.sort.offset", "list.firstrow.sort.offset.where.first"},
 		"joined/TryDefineRead":     {"data", "single", "list.count", "list.data.sort.offset.offset"},
 		"joined/Page":              {"list.data.sort.offset.offset"},
 		"joined/List":              {"list.count", "list.data.sort.offset.offset"},
@@ -58,10 +58,10 @@ func TestMappedReadInventory(t *testing.T) {
 		}
 		require.ElementsMatch(t, forms, got, role)
 	}
-	require.Len(t, work["lookup/TryDefineTableRows"], 8)
-	require.Len(t, work["unlocked/DefineRowsWithForms"], 8)
+	require.Len(t, work["lookup/TryDefineTableRead"], 7)
+	require.Len(t, work["unlocked/DefineRead"], 7)
 	require.Len(t, work, len(want)+2)
-	needs, err := work.Readiness("lookup/One")
+	needs, err := work.Readiness("lookup/OneFor")
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"id": true}, needs.Privileges.Columns[`"public"."items"`]["SELECT"])
 	needs, err = work.Readiness("visible/Exists")
@@ -78,14 +78,14 @@ func TestMappedReadInventory(t *testing.T) {
 
 func TestExactShapeFallback(t *testing.T) {
 	const plan = "look"
-	data := "look.global.data.sort.where.where.offset"
+	data := "look.global.list.data.sort.where.where.offset"
 	d := tabula.Definition{StatementQueries: map[string]string{}}
 	shape := tabula.StatementShape{Effects: tabula.EffectRead}
-	require.True(t, matchesSingleRow(data, plan, "One", shape, d))
-	require.False(t, matchesSingleRow("look.global.data.sort.where.first", plan, "MaybeOne", shape, d))
-	require.False(t, matchesSingleRow(data, plan, "MaybeFirst", shape, d))
-	d.StatementQueries["look.global.single_first.sort.where.where.offset"] = plan
-	require.False(t, matchesSingleRow(data, plan, "One", shape, d))
+	require.True(t, matchesSingleRow(data, plan, "OneFor", shape, d))
+	require.False(t, matchesSingleRow("look.global.list.data.sort.where.first", plan, "MaybeOneFor", shape, d))
+	require.False(t, matchesSingleRow(data, plan, "MaybeFirstFor", shape, d))
+	d.StatementQueries["look.global.list.single_first.sort.where.where.offset"] = plan
+	require.False(t, matchesSingleRow(data, plan, "OneFor", shape, d))
 	shape.Effects |= tabula.EffectRowLock
 	require.False(t, matchesSingleRow("look.global.data", plan, "One", shape, d))
 }

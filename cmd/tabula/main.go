@@ -1,6 +1,3 @@
-// Command tabula verifies SQL and PostgreSQL authorization. Run tabula --help
-// for the command list and tabula <command> -h for its flags. Database commands
-// accept TABULA_DSN. See docs/AUTHORIZATION.md for the configuration formats.
 package main
 
 import (
@@ -15,6 +12,7 @@ import (
 
 	_ "github.com/lib/pq"
 
+	"github.com/0xJean/tabula"
 	"github.com/0xJean/tabula/sqlcheck"
 )
 
@@ -78,158 +76,152 @@ func flagExitCode(err error) int {
 	return 2
 }
 
-func runCheck(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
+func runDBCheck(
+	ctx context.Context,
+	name string,
+	args []string,
+	stdout, stderr io.Writer,
+	setup func(*flag.FlagSet),
+	validate func() error,
+	check func(context.Context, *sql.DB) (failures []string, failSummary, okMsg string, err error),
+) int {
+	prefix := "tabula " + name
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dsn := fs.String("dsn", "", "PostgreSQL DSN (defaults to TABULA_DSN)")
-	*dsn = os.Getenv("TABULA_DSN")
-	snapshotPath := fs.String("snapshot", "", "path to a sqlcheck snapshot file")
-	role := fs.String("role", "", "optional PostgreSQL role to SET LOCAL ROLE before PREPARE/EXPLAIN")
+	setup(fs)
 	if err := fs.Parse(args); err != nil {
 		return flagExitCode(err)
 	}
 	if *dsn == "" {
-		_, _ = fmt.Fprintln(stderr, "tabula check: --dsn (or TABULA_DSN) is required")
+		*dsn = os.Getenv("TABULA_DSN")
+	}
+	if *dsn == "" {
+		_, _ = fmt.Fprintf(stderr, "%s: --dsn (or TABULA_DSN) is required\n", prefix)
 		return 2
 	}
-	if *snapshotPath == "" {
-		_, _ = fmt.Fprintln(stderr, "tabula check: --snapshot is required")
-		return 2
+	if validate != nil {
+		if err := validate(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", prefix, err)
+			return 2
+		}
 	}
-	raw, err := os.ReadFile(*snapshotPath)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tabula check: read snapshot: %v\n", err)
-		return 2
-	}
-	defs, err := sqlcheck.ParseSnapshot(string(raw))
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tabula check: parse snapshot: %v\n", err)
-		return 2
-	}
-	totalStmts := 0
-	for _, d := range defs {
-		totalStmts += len(d.Statements)
-	}
-	if totalStmts == 0 {
-		_, _ = fmt.Fprintln(stderr, "tabula check: snapshot contains no statements")
-		return 2
-	}
-
-	db, err := openDB(ctx, *dsn, "tabula check", stderr)
+	db, err := openDB(ctx, *dsn, prefix, stderr)
 	if err != nil {
 		return 2
 	}
 	defer func() { _ = db.Close() }()
-
-	failures, err := sqlcheck.VerifyStatements(ctx, db, defs, *role)
+	failures, failSummary, okMsg, err := check(ctx, db)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tabula check: verify statements: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", prefix, err)
 		return 2
 	}
 	if len(failures) > 0 {
 		for _, f := range failures {
 			_, _ = fmt.Fprintln(stderr, f)
 		}
-		_, _ = fmt.Fprintf(stderr, "tabula check: %d of %d statements failed\n", len(failures), totalStmts)
+		_, _ = fmt.Fprintf(stderr, "%s: %s\n", prefix, failSummary)
 		return 1
 	}
-	if *role != "" {
-		_, _ = fmt.Fprintf(stdout, "tabula check: %d statements across %d tables verified as role %s\n", totalStmts, len(defs), *role)
-	} else {
-		_, _ = fmt.Fprintf(stdout, "tabula check: %d statements across %d tables verified\n", totalStmts, len(defs))
-	}
+	_, _ = fmt.Fprintf(stdout, "%s: %s\n", prefix, okMsg)
 	return 0
+}
+
+func runCheck(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
+	var (
+		snapshotPath, role *string
+		defs               []tabula.Definition
+		totalStmts         int
+	)
+	return runDBCheck(ctx, name, args, stdout, stderr,
+		func(fs *flag.FlagSet) {
+			snapshotPath = fs.String("snapshot", "", "path to a sqlcheck snapshot file")
+			role = fs.String("role", "", "optional PostgreSQL role to SET LOCAL ROLE before PREPARE/EXPLAIN")
+		},
+		func() error {
+			if *snapshotPath == "" {
+				return errors.New("--snapshot is required")
+			}
+			raw, err := os.ReadFile(*snapshotPath)
+			if err != nil {
+				return fmt.Errorf("read snapshot: %w", err)
+			}
+			defs, err = sqlcheck.ParseSnapshot(string(raw))
+			if err != nil {
+				return fmt.Errorf("parse snapshot: %w", err)
+			}
+			for _, d := range defs {
+				totalStmts += len(d.Statements)
+			}
+			if totalStmts == 0 {
+				return errors.New("snapshot contains no statements")
+			}
+			return nil
+		},
+		func(ctx context.Context, db *sql.DB) ([]string, string, string, error) {
+			failures, err := sqlcheck.VerifyStatements(ctx, db, defs, *role)
+			if err != nil {
+				return nil, "", "", fmt.Errorf("verify statements: %w", err)
+			}
+			okMsg := fmt.Sprintf("%d statements across %d tables verified", totalStmts, len(defs))
+			if *role != "" {
+				okMsg += " as role " + *role
+			}
+			return failures, fmt.Sprintf("%d of %d statements failed", len(failures), totalStmts), okMsg, nil
+		},
+	)
 }
 
 func runCheckRLS(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	dsn := fs.String("dsn", "", "PostgreSQL DSN (defaults to TABULA_DSN)")
-	*dsn = os.Getenv("TABULA_DSN")
-	schema := fs.String("schema", "public", "PostgreSQL schema to audit")
-	tablesCSV := fs.String("tables", "", "comma-separated table names that must have RLS enabled (default: all RLS tables in schema)")
-	force := fs.Bool("force", true, "require FORCE ROW LEVEL SECURITY")
-	restrictive := fs.Bool("restrictive", false, "require at least one RESTRICTIVE policy per table")
-	forbidCSV := fs.String("forbid-roles", "", "comma-separated role names forbidden from appearing directly in policies")
-	if err := fs.Parse(args); err != nil {
-		return flagExitCode(err)
-	}
-	if *dsn == "" {
-		_, _ = fmt.Fprintln(stderr, "tabula check-rls: --dsn (or TABULA_DSN) is required")
-		return 2
-	}
-
-	db, err := openDB(ctx, *dsn, "tabula check-rls", stderr)
-	if err != nil {
-		return 2
-	}
-	defer func() { _ = db.Close() }()
-
-	failures, err := sqlcheck.CheckRLS(ctx, db, sqlcheck.RLSExpectation{
-		Schema:               *schema,
-		Tables:               splitCSV(*tablesCSV),
-		RequireForce:         *force,
-		RequireRestrictive:   *restrictive,
-		ForbiddenPolicyRoles: splitCSV(*forbidCSV),
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tabula check-rls: %v\n", err)
-		return 2
-	}
-	if len(failures) > 0 {
-		for _, f := range failures {
-			_, _ = fmt.Fprintln(stderr, f)
-		}
-		_, _ = fmt.Fprintf(stderr, "tabula check-rls: %d RLS violations found\n", len(failures))
-		return 1
-	}
-	_, _ = fmt.Fprintf(stdout, "tabula check-rls: schema %s RLS check passed\n", *schema)
-	return 0
+	var (
+		schema, tablesCSV, forbidCSV *string
+		force, restrictive           *bool
+	)
+	return runDBCheck(ctx, name, args, stdout, stderr,
+		func(fs *flag.FlagSet) {
+			schema = fs.String("schema", "public", "PostgreSQL schema to audit")
+			tablesCSV = fs.String("tables", "", "comma-separated table names that must have RLS enabled (default: all RLS tables in schema)")
+			force = fs.Bool("force", true, "require FORCE ROW LEVEL SECURITY")
+			restrictive = fs.Bool("restrictive", false, "require at least one RESTRICTIVE policy per table")
+			forbidCSV = fs.String("forbid-roles", "", "comma-separated role names forbidden from appearing directly in policies")
+		},
+		nil,
+		func(ctx context.Context, db *sql.DB) ([]string, string, string, error) {
+			failures, err := sqlcheck.CheckRLS(ctx, db, sqlcheck.RLSExpectation{
+				Schema:               *schema,
+				Tables:               splitCSV(*tablesCSV),
+				RequireForce:         *force,
+				RequireRestrictive:   *restrictive,
+				ForbiddenPolicyRoles: splitCSV(*forbidCSV),
+			})
+			return failures, fmt.Sprintf("%d RLS violations found", len(failures)), fmt.Sprintf("schema %s RLS check passed", *schema), err
+		},
+	)
 }
 
 func runCheckLoginRole(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	dsn := fs.String("dsn", "", "PostgreSQL DSN (defaults to TABULA_DSN)")
-	*dsn = os.Getenv("TABULA_DSN")
-	role := fs.String("role", "", "PostgreSQL login role name to audit (required)")
-	memberOfCSV := fs.String("member-of", "", "comma-separated exact role memberships allowed for the login role")
-	schemasCSV := fs.String("schemas", "public", "comma-separated schemas where CREATE must be denied")
-	if err := fs.Parse(args); err != nil {
-		return flagExitCode(err)
-	}
-	if *dsn == "" {
-		_, _ = fmt.Fprintln(stderr, "tabula check-login-role: --dsn (or TABULA_DSN) is required")
-		return 2
-	}
-	if strings.TrimSpace(*role) == "" {
-		_, _ = fmt.Fprintln(stderr, "tabula check-login-role: --role is required")
-		return 2
-	}
-	db, err := openDB(ctx, *dsn, "tabula check-login-role", stderr)
-	if err != nil {
-		return 2
-	}
-	defer func() { _ = db.Close() }()
-
-	failures, err := sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
-		Role:     *role,
-		MemberOf: splitCSV(*memberOfCSV),
-		Schemas:  splitCSV(*schemasCSV),
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tabula check-login-role: %v\n", err)
-		return 2
-	}
-	if len(failures) > 0 {
-		for _, f := range failures {
-			_, _ = fmt.Fprintln(stderr, f)
-		}
-		_, _ = fmt.Fprintf(stderr, "tabula check-login-role: %d login role violations found\n", len(failures))
-		return 1
-	}
-	_, _ = fmt.Fprintf(stdout, "tabula check-login-role: role %s passed hygiene checks\n", *role)
-	return 0
+	var role, memberOfCSV, schemasCSV *string
+	return runDBCheck(ctx, name, args, stdout, stderr,
+		func(fs *flag.FlagSet) {
+			role = fs.String("role", "", "PostgreSQL login role name to audit (required)")
+			memberOfCSV = fs.String("member-of", "", "comma-separated exact role memberships allowed for the login role")
+			schemasCSV = fs.String("schemas", "public", "comma-separated schemas where CREATE must be denied")
+		},
+		func() error {
+			if strings.TrimSpace(*role) == "" {
+				return errors.New("--role is required")
+			}
+			return nil
+		},
+		func(ctx context.Context, db *sql.DB) ([]string, string, string, error) {
+			failures, err := sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
+				Role:     *role,
+				MemberOf: splitCSV(*memberOfCSV),
+				Schemas:  splitCSV(*schemasCSV),
+			})
+			return failures, fmt.Sprintf("%d login role violations found", len(failures)), fmt.Sprintf("role %s passed hygiene checks", *role), err
+		},
+	)
 }
 
 func openDB(ctx context.Context, dsn, prefix string, stderr io.Writer) (*sql.DB, error) {

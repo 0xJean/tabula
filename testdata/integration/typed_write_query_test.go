@@ -63,8 +63,6 @@ INSERT INTO `+schema+`.items VALUES(1,2,'first'),(2,3,'second')`)
 			}
 			_, err = returning.Bind(effectDirect(t, driver, reg.SQLAuthority())).All(ctx, tplan.BindValue(key, int64(4)), tplan.BindValue(delta, int32(9)))
 			require.ErrorIs(t, err, q.ErrReadOnly)
-			// Reading the base table in a sibling observes the statement snapshot,
-			// while the CTE's own result contains the newly changed values.
 			snapshot := tplan.DefineReturning(out, "snapshot", tplan.Select(tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr())).From(i).
 				Where(tplan.Eq(rank.Expr(), delta.Expr())).With(tplan.EffectCTE("modified", tplan.UpdateOf(i).Set(tplan.Assign(rank, delta.Expr())).AllRows())))
 			require.NoError(t, run(ctx, func(ctx context.Context, s session) error {

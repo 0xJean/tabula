@@ -1,35 +1,33 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-
 	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/0xJean/tabula"
 )
 
-// aggregateCall retains one root. Modifiers never wrap scalar expressions or
-// each other, so duplicate modifiers and nested aggregates fail at definition.
 type aggregateCall struct {
-	fn                            string
-	args                          []scalarOperand
-	result                        catalogType
-	star, valid, legacy, distinct bool
-	order                         []RowTerm
-	filter                        *Pred
-	err                           error
+	fn          string
+	args        []scalarOperand
+	result      catalogType
+	star, valid bool
+	distinct    bool
+	order       []RowTerm
+	filter      *Pred
+	err         error
 }
 
-type aggregateRoot interface{ aggregateRoot() aggregateCall }
-
-func (a aggregateCall) aggregateRoot() aggregateCall                { return a }
 func (a aggregateCall) nullableAfterJoin(map[*occurrence]bool) bool { return a.fn != "count" }
+
 func (a aggregateCall) expressionTraits() expressionTraits {
-	t := expressionTraits{identity: "aggregate/" + a.fn + "/" + a.result.Qualified() + "/" + strconv.FormatBool(a.star) + "/" + strconv.FormatBool(a.distinct), aggregate: true}
-	// JSON's polymorphic conversion is catalog-STABLE. An unspecified input
-	// order also cannot establish a reproducible result cursor.
+	t := expressionTraits{
+		identity:  "aggregate/" + a.fn + "/" + a.result.Qualified() + "/" + strconv.FormatBool(a.star) + "/" + strconv.FormatBool(a.distinct),
+		aggregate: true,
+	}
 	if a.fn == "json_agg" || a.fn == "jsonb_agg" || (a.fn == "string_agg" || a.fn == "array_agg") && len(a.order) == 0 {
 		t.stability = expressionStable
 	}
@@ -48,8 +46,55 @@ func (a aggregateCall) expressionTraits() expressionTraits {
 	return t
 }
 
-// FilterWhere applies SQL FILTER to one aggregate, including existing CountOf,
-// SumOf and AvgOf expressions. Filtering preserves the native empty-input result.
+func CountAll() Expr[int64] {
+	return Expr[int64]{aggregateCall{fn: "count", star: true, valid: true, result: typeID(Int8())}, Int8(), false}
+}
+
+func CountOf[V any](f Expr[V]) Expr[int64] {
+	return Expr[int64]{aggregateCall{fn: "count", args: []scalarOperand{f.scalarOperand()}, valid: f.part != nil, result: typeID(Int8())}, Int8(), false}
+}
+
+func CountDistinct[V any](value Expr[V]) Expr[int64] { return DistinctInputs(CountOf(value)) }
+
+func MinOf[V any](f Expr[V]) Expr[V] {
+	return Expr[V]{aggregateCall{fn: "min", args: []scalarOperand{f.scalarOperand()}, valid: f.part != nil, result: typeID(f.kind)}, f.kind, true}
+}
+
+func MaxOf[V any](f Expr[V]) Expr[V] {
+	return Expr[V]{aggregateCall{fn: "max", args: []scalarOperand{f.scalarOperand()}, valid: f.part != nil, result: typeID(f.kind)}, f.kind, true}
+}
+
+func SumOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R] {
+	return numericAggregate("sum", f, result)
+}
+
+func AvgOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R] {
+	return numericAggregate("avg", f, result)
+}
+
+func numericAggregate[V, R any](fn string, f Expr[V], result tabula.PGType[R]) Expr[R] {
+	name := typeID(f.kind).Name
+	var want string
+	switch name {
+	case "int2", "int4":
+		want = "int8"
+		if fn == "avg" {
+			want = "numeric"
+		}
+	case "int8", "numeric":
+		want = "numeric"
+	case "float4", "float8":
+		want = name
+		if fn == "avg" {
+			want = "float8"
+		}
+	case "interval":
+		want = "interval"
+	}
+	valid := f.part != nil && want != "" && typeID(f.kind).Schema == "pg_catalog" && typeID(result).Schema == "pg_catalog" && typeID(result).Name == want
+	return Expr[R]{aggregateCall{fn: fn, args: []scalarOperand{f.scalarOperand()}, valid: valid, result: typeID(result)}, result, true}
+}
+
 func FilterWhere[V any](aggregate Expr[V], condition Pred) Expr[V] {
 	a := modifiedAggregate(aggregate.part)
 	if a.filter != nil {
@@ -60,8 +105,6 @@ func FilterWhere[V any](aggregate Expr[V], condition Pred) Expr[V] {
 	return aggregate
 }
 
-// DistinctInputs removes duplicate argument tuples before aggregation. It
-// requires comparable arguments and does not accept CountAll or JSON inputs.
 func DistinctInputs[V any](aggregate Expr[V]) Expr[V] {
 	a := modifiedAggregate(aggregate.part)
 	if a.distinct {
@@ -72,11 +115,6 @@ func DistinctInputs[V any](aggregate Expr[V]) Expr[V] {
 	return aggregate
 }
 
-// CountDistinct counts distinct non-NULL values using their native equality.
-func CountDistinct[V any](value Expr[V]) Expr[int64] { return DistinctInputs(CountOf(value)) }
-
-// AggregateOrder declares input order for string, array or JSON aggregation.
-// With DistinctInputs each ordering expression must also be an argument.
 func AggregateOrder[V any](aggregate Expr[V], first RowTerm, rest ...RowTerm) Expr[V] {
 	a := modifiedAggregate(aggregate.part)
 	if len(a.order) != 0 {
@@ -88,23 +126,17 @@ func AggregateOrder[V any](aggregate Expr[V], first RowTerm, rest ...RowTerm) Ex
 }
 
 func modifiedAggregate(part expressionPart) aggregateCall {
-	root, ok := part.(aggregateRoot)
+	a, ok := part.(aggregateCall)
 	if !ok {
 		return aggregateCall{err: fmt.Errorf("tabula: aggregate modifier requires a single aggregate root")}
 	}
-	a := root.aggregateRoot()
-	a.legacy = false
 	return a
 }
 
-// StringAgg concatenates non-NULL text values with the bound text delimiter.
-// Empty or all-NULL input returns SQL NULL. Use AggregateOrder for input order.
 func StringAgg[A, B ~string](value Expr[A], delimiter Expr[B]) Expr[string] {
 	return newAggregate("string_agg", Text(), value.scalarOperand(), delimiter.scalarOperand())
 }
 
-// ArrayAgg collects non-NULL scalar elements using the declared array codec.
-// Nullable elements require ArrayAggAs with an array-of-nullable result type.
 func ArrayAgg[V any](element Expr[V]) Expr[[]V] {
 	if typeID(element.kind).GoType == nil || typeID(element.kind).Element != nil {
 		return Expr[[]V]{part: aggregateCall{err: fmt.Errorf("tabula: ArrayAgg needs a declared scalar element")}}
@@ -112,15 +144,10 @@ func ArrayAgg[V any](element Expr[V]) Expr[[]V] {
 	return ArrayAggAs(ArrayOf(element.kind), element)
 }
 
-// ArrayAggAs collects scalar elements into the exact declared array type.
-// A nullable input requires a result codec preserving individual NULL elements.
-// Empty input returns a NULL array, independently of a NULL array element.
 func ArrayAggAs[R, V any](result tabula.PGType[R], element Expr[V]) Expr[R] {
 	return newAggregate("array_agg", result, element.scalarOperand())
 }
 
-// JSONAgg collects typed values, including SQL NULL as JSON null, using the
-// declared json or jsonb result codec. Empty input returns SQL NULL.
 func JSONAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R] {
 	fn := "json_agg"
 	if typeID(result).Name == "jsonb" {
@@ -129,16 +156,12 @@ func JSONAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R] {
 	return newAggregate(fn, result, value.scalarOperand())
 }
 
-// JSONBAgg is JSONAgg restricted to a declared pg_catalog.jsonb result.
 func JSONBAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R] {
 	return newAggregate("jsonb_agg", result, value.scalarOperand())
 }
 
-// BoolOr reports whether any non-NULL input is true. Empty or all-NULL input
-// yields NULL. It accepts FilterWhere and DistinctInputs.
 func BoolOr(value Pred) Expr[bool] { return newAggregate("bool_or", Bool(), value.scalarOperand()) }
 
-// BoolAnd reports whether every non-NULL input is true, with BoolOr's NULL contract.
 func BoolAnd(value Pred) Expr[bool] { return newAggregate("bool_and", Bool(), value.scalarOperand()) }
 
 func newAggregate[R any](fn string, result tabula.PGType[R], args ...scalarOperand) Expr[R] {
@@ -225,17 +248,7 @@ func (a aggregateCall) checkSignature(outer map[*occurrence]bool) error {
 	case "json_agg", "jsonb_agg":
 		valid = len(a.args) == 1 && a.result.Schema == "pg_catalog" && a.result.Name == strings.TrimSuffix(a.fn, "_agg") && aggregateJSONInput(a.args[0].kind)
 	case "min", "max":
-		if a.legacy {
-			return nil
-		}
-		// PostgreSQL does not supply min/max for bool, jsonb or bytea.
-		valid = len(a.args) == 1 && resultComparable(a.args[0].kind)
-		if valid {
-			switch a.args[0].kind.Name {
-			case "bool", "jsonb", "bytea", "uuid", "varchar", "cidr", "macaddr", "macaddr8":
-				valid = false
-			}
-		}
+		valid = len(a.args) == 1 && minMaxSupported(a.args[0].kind)
 	}
 	if !valid {
 		return fmt.Errorf("tabula: invalid PostgreSQL argument or result type for %s", a.fn)
@@ -243,27 +256,26 @@ func (a aggregateCall) checkSignature(outer map[*occurrence]bool) error {
 	return nil
 }
 
+func minMaxSupported(t catalogType) bool {
+	if t.Element != nil {
+		return resultComparable(t)
+	}
+	return nativeType(t, "bpchar", "date", "float4", "float8", "inet", "int2", "int4", "int8",
+		"interval", "money", "numeric", "oid", "pg_lsn", "text", "tid", "time", "timestamp", "timestamptz", "timetz", "xid8")
+}
+
 func arrayAggregateElement(t catalogType) bool {
-	if t.Schema != "pg_catalog" || t.Element != nil || t.GoType == nil {
-		return false
-	}
-	switch t.Name {
-	case "bool", "int2", "int4", "int8", "oid", "float4", "float8", "text", "varchar", "bpchar":
-		return true
-	}
-	return false
+	return nativeType(t, "bool", "int2", "int4", "int8", "oid", "float4", "float8", "text", "varchar", "bpchar")
 }
 
 func aggregateJSONInput(t catalogType) bool {
 	if t.Element != nil {
 		return aggregateJSONInput(*t.Element)
 	}
-	return resultComparable(t) || t.Schema == "pg_catalog" && t.Name == "json" && t.GoType != nil
+	return resultComparable(t) || nativeType(t, "json")
 }
 
-func (a aggregateCall) render(c *typedCompiler) (string, error) {
-	return a.renderCall(c, false)
-}
+func (a aggregateCall) render(c *typedCompiler) (string, error) { return a.renderCall(c, false) }
 
 func (a aggregateCall) renderCall(c *typedCompiler, window bool) (string, error) {
 	if err := a.validatePhase(nil, window); err != nil {
@@ -299,27 +311,8 @@ func (a aggregateCall) renderCall(c *typedCompiler, window bool) (string, error)
 		}
 		query += " FILTER (WHERE " + filter + ")"
 	}
-	if a.legacy {
-		c.legacyAggregates = append(c.legacyAggregates, a)
-	} else {
-		c.requireNative(a.signature())
-	}
+	c.requireNative(a.signature())
 	return query, nil
-}
-
-// Old MIN/MAX declarations also accept catalog types whose effective
-// overload can only be resolved by PostgreSQL. Record a known native
-// overload when a legacy aggregate is composed into a new expression.
-func (a aggregateCall) knownLegacySignature() string {
-	if a.fn != "min" && a.fn != "max" {
-		return a.signature()
-	}
-	t := a.args[0].kind
-	if t.Element != nil || nativeType(t, "bpchar", "date", "float4", "float8", "inet", "int2", "int4", "int8",
-		"interval", "money", "numeric", "oid", "pg_lsn", "text", "tid", "time", "timestamp", "timestamptz", "timetz", "xid8") {
-		return a.signature()
-	}
-	return ""
 }
 
 func (a aggregateCall) signature() string {
@@ -344,23 +337,127 @@ func (a aggregateCall) signature() string {
 	return "pg_catalog." + a.fn + "(" + strings.Join(args, ",") + ")"
 }
 
-func checkAggregateNulls(p expressionPart, outer map[*occurrence]bool) error {
-	if w, ok := p.(windowExpression); ok {
-		if err := w.validate(outer); err != nil {
+func resultComparable(t catalogType) bool {
+	if t.Element != nil {
+		return resultComparable(*t.Element)
+	}
+	return nativeType(t, "bool", "int2", "int4", "int8", "oid", "float4", "float8", "numeric",
+		"text", "varchar", "bpchar", "bytea", "uuid", "date", "time", "timetz",
+		"timestamp", "timestamptz", "interval", "jsonb", "inet", "cidr", "macaddr", "macaddr8")
+}
+
+func groupOrderComparable(v scalarOperand) bool {
+	if f, ok := v.part.(*fieldRef); ok {
+		return f != nil && f.kind.GoType != nil
+	}
+	return resultComparable(v.kind)
+}
+
+func checkGroupKeys(groups []scalarOperand, sources map[*occurrence]bool) error {
+	for i, group := range groups {
+		if !groupOrderComparable(group) {
+			return fmt.Errorf("tabula: GROUP BY operand %d requires a comparable native type, got %s", i+1, group.kind.Qualified())
+		}
+		if err := checkRowExpr(group.part, nil); err != nil {
+			return fmt.Errorf("tabula: GROUP BY operand %d: %w", i+1, err)
+		}
+		if err := walkExpr(group.part, func(p expressionPart, _ expressionTraits) error {
+			if f, ok := p.(*fieldRef); ok {
+				if _, present := sources[f.source]; !present {
+					return fmt.Errorf("tabula: expression field is outside its relation scope")
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
+		for _, earlier := range groups[:i] {
+			if sameExpression(earlier.part, group.part) {
+				return fmt.Errorf("tabula: duplicate GROUP BY expression")
+			}
+		}
 	}
-	if a, ok := p.(aggregateRoot); ok {
-		return a.aggregateRoot().validate(outer)
+	return nil
+}
+
+func groupDetermined(p expressionPart, groups []scalarOperand) error {
+	if slices.ContainsFunc(groups, func(g scalarOperand) bool { return sameExpression(g.part, p) }) {
+		return nil
 	}
 	t, ok := expressionStructure(p)
 	if !ok {
 		return fmt.Errorf("tabula: unsupported or undeclared row expression")
 	}
+	if t.aggregate {
+		return nil
+	}
+	if _, ok := p.(queryResultRef); ok {
+		return fmt.Errorf("tabula: ungrouped exported result field")
+	}
+	if f, ok := p.(*fieldRef); ok {
+		return fmt.Errorf("tabula: ungrouped field %q on occurrence %q", f.name, f.source.alias)
+	}
 	for _, child := range t.children {
-		if err := checkAggregateNulls(child, outer); err != nil {
+		if err := groupDetermined(child, groups); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func groupingExpressions(project []Projection, having []Pred, order []RowTerm, groups []scalarOperand) (bool, error) {
+	parts := make([]expressionPart, 0, len(project)+len(having)+len(order))
+	for _, p := range project {
+		parts = append(parts, p.part)
+	}
+	for _, p := range having {
+		if err := checkRowExpr(p.part, func(expressionPart) error { return nil }); err != nil {
+			return false, err
+		}
+		parts = append(parts, p.part)
+	}
+	for _, term := range order {
+		parts = append(parts, term.orderValue().part)
+	}
+	aggregate := len(groups) > 0 || len(having) > 0 || slices.ContainsFunc(parts, hasAggregate)
+	for _, part := range parts {
+		if err := checkResultExpr(part, func(expressionPart) error { return nil }); err != nil {
+			return false, err
+		}
+		if aggregate {
+			if err := groupDetermined(part, groups); err != nil {
+				return false, err
+			}
+		}
+	}
+	return aggregate, nil
+}
+
+func stableGroupValue(part expressionPart, keys []scalarOperand, exact bool) bool {
+	for _, key := range keys {
+		if sameExpression(part, key.part) {
+			_, fixed := key.part.(*typedInput)
+			return !exact || fixed || readOrderDeterminesValue(key.kind)
+		}
+	}
+	traits, ok := expressionStructure(part)
+	if !ok {
+		return false
+	}
+	if traits.aggregate {
+		return true
+	}
+	exact = true
+	switch v := part.(type) {
+	case rowNull, rowBoolTest, membership:
+		exact = false
+	case comparison:
+		exact = v.op == "LIKE" || v.op == "ILIKE"
+	}
+	for _, child := range traits.children {
+		if !stableGroupValue(child, keys, exact) {
+			return false
+		}
+	}
+	return true
 }

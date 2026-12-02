@@ -100,20 +100,20 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, []lockResult{{1}, {2}}, many)
 				for _, lock := range f.statusLocks {
-					visible, err := lock.Bind(s).Find(c, plan.RowChoice{})
+					visible, err := lock.Bind(s).Find(c)
 					require.NoError(t, err)
 					require.Equal(t, []lockResult{{1}}, visible)
 				}
-				held, err := f.row[plan.Wait].Bind(s).Find(c, plan.RowChoice{}, id)
+				held, err := f.row[plan.Wait].Bind(s).Find(c, id)
 				require.NoError(t, err)
 				require.Equal(t, []lockResult{{1}}, held)
 				require.NoError(t, run(ctx, func(other context.Context, s session) error {
-					got, err := f.row[plan.SkipLocked].Bind(s).Find(other, plan.RowChoice{}, id)
+					got, err := f.row[plan.SkipLocked].Bind(s).Find(other, id)
 					require.Empty(t, got)
 					return err
 				}))
 				err = run(ctx, func(other context.Context, s session) error {
-					_, err := f.row[plan.NoWait].Bind(s).Find(other, plan.RowChoice{}, id)
+					_, err := f.row[plan.NoWait].Bind(s).Find(other, id)
 					return err
 				})
 				require.Equal(t, "55P03", q.SQLState(err))
@@ -127,7 +127,7 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 			})
 			checkRestricted := func(ctx context.Context, s session) {
 				t.Helper()
-				_, err := f.row[plan.Wait].Bind(s).Find(ctx, plan.RowChoice{}, id)
+				_, err := f.row[plan.Wait].Bind(s).Find(ctx, id)
 				require.ErrorIs(t, err, q.ErrReadOnly)
 				require.Empty(t, q.SQLState(err))
 				_, err = f.routines["add_one"].Bind(s).One(ctx, id)
@@ -154,7 +154,6 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 				require.Empty(t, q.SQLState(err))
 			}
 
-			// The write channel checks Returning's outer-command policy for both cardinalities.
 			policy := q.StatementPolicy{Read: []string{"select"}, Write: []string{"insert", "update"}, RequireReturning: true}
 			restricted := authorizedEffectRunner(t, driver, db, pool, f.role, auth, policy, nil, false)
 			require.NoError(t, restricted(ctx, func(c context.Context, s session) error {
@@ -185,8 +184,6 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 			})
 			require.ErrorIs(t, err, q.ErrForbiddenStatement)
 
-			// A changed catalog declaration fails readiness. PostgreSQL's actual
-			// read-only transaction also preserves its error and SQLSTATE.
 			drift := plan.DeclareRoutine(plan.RoutineSpec[int64]{Schema: f.schema, Name: "add_one", Result: plan.Int8(), Cardinality: plan.RoutineOne, ReadOnly: true, SecurityDefiner: true}, plan.Parameter("id", plan.Int8()))
 			drifted := plan.DefineRoutine(f.view, "drift", drift, plan.Arg(plan.FormalOf(drift, "id", plan.Int8()), f.id.Expr()))
 			missing, err := sqlcheck.CheckReadiness(ctx, db, f.role, effectReadiness(t, f.view.Definition(), "drift.call"))
@@ -208,7 +205,7 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 			_, err = db.ExecContext(ctx, "REVOKE UPDATE(note) ON "+f.table+" FROM "+f.role)
 			require.NoError(t, err)
 			err = run(ctx, func(c context.Context, s session) error {
-				_, err := f.row[plan.Wait].Bind(s).Find(c, plan.RowChoice{}, id)
+				_, err := f.row[plan.Wait].Bind(s).Find(c, id)
 				return err
 			})
 			require.Equal(t, "42501", q.SQLState(err))

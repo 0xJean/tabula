@@ -13,7 +13,7 @@ import (
 
 func renderScalar(t *testing.T, value Scalar) (string, *typedCompiler) {
 	t.Helper()
-	c, err := newTypedCompiler(false)
+	c, err := newTestCompiler(false)
 	require.NoError(t, err)
 	v := value.scalarOperand()
 	query, err := v.part.render(c)
@@ -126,7 +126,7 @@ func TestScalarInvalidDeclarations(t *testing.T) {
 		NullIf(ArrayExpr(GenRandomUUID()), TypedNull(ArrayOf(tabula.CatalogType[string]("pg_catalog", "uuid", nil)))),
 	}
 	for _, value := range cases {
-		c, err := newTypedCompiler(false)
+		c, err := newTestCompiler(false)
 		require.NoError(t, err)
 		_, err = value.scalarOperand().part.render(c)
 		require.Error(t, err, "%#v", value)

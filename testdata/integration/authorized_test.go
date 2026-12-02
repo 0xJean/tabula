@@ -43,8 +43,16 @@ func TestAuthorizedDescriptorSessions(t *testing.T) {
 			require.NoError(t, err)
 			seal := tabula.NewSessionKey()
 			reg := tabula.NewRegistry(tabula.RegistryConfig[itemScope]{Deny: tabula.DenyLegacySQL, SessionKey: seal})
-			spec := tabula.TableSpec[authorityItem, int64]{Name: table, Order: "id DESC", AllowDelete: true, GroupBy: []string{"scope_id"}, Aggregates: tabula.ScalarAggregates{Max: []string{"id"}}}
+			spec := tabula.TableSpec[authorityItem, int64]{Name: table, Order: "id DESC", AllowDelete: true}
 			tab := tabula.Define(reg, spec)
+			type maxRow struct {
+				MaxID *int64 `db:"max_id"`
+			}
+			maxIDQ := tabula.DefineSQL[maxRow, tabula.NoArgs](reg, tabula.SQLSpec{
+				Name:  table + ".max_id",
+				SQL:   "SELECT max(id) AS max_id FROM " + table + " WHERE scope_id = @scope_id AND NOT removed",
+				Scope: tabula.ScopeParam("scope_id"),
+			})
 			foreign := tabula.Define(tabula.NewRegistry(tabula.RegistryConfig[itemScope]{SessionKey: seal}), spec)
 			for _, empty := range []tabula.Session[itemScope]{new(stdsql.RawSession[itemScope]), new(pgxdriver.RawSession[itemScope])} {
 				_, err := tab.Bind(empty).Get(ctx, 1)
@@ -78,7 +86,6 @@ func TestAuthorizedDescriptorSessions(t *testing.T) {
 				require.ErrorIs(t, err, tabula.ErrLegacySQL)
 				require.ErrorIs(t, s.Each(marked, query, nil, nil), tabula.ErrLegacySQL)
 				require.ErrorIs(t, s.Returning(marked, query, nil), tabula.ErrLegacySQL)
-				require.ErrorIs(t, rows.Scan(ctx, query, []any{key, 1}), tabula.ErrLegacySQL)
 				require.Equal(t, before, len(trace.keys))
 				_, err = foreign.Bind(s).Get(ctx, key)
 				require.ErrorIs(t, err, tabula.ErrStatementAuthority)
@@ -86,15 +93,11 @@ func TestAuthorizedDescriptorSessions(t *testing.T) {
 				require.ErrorIs(t, err, tabula.ErrStatementAuthority)
 				_, err = rows.Get(t.Context(), key)
 				require.ErrorIs(t, err, tabula.ErrCallbackContext)
-				_, _, err = rows.List(ctx, func(*tabula.Filter) { t.Fatal("unexpected filter call") }, tabula.Listing{})
-				require.ErrorIs(t, err, tabula.ErrLegacySQL)
-				_, _, err = rows.List(ctx, nil, tabula.Listing{Size: 1})
-				require.ErrorIs(t, err, tabula.ErrLegacySQL)
 				_, err = rows.Upsert(ctx, otherPlan, &row)
 				require.ErrorIs(t, err, tabula.ErrLegacySQL)
 				_, err = rows.UpsertMany(ctx, plan, []authorityItem{row})
 				require.ErrorIs(t, err, tabula.ErrLegacySQL)
-				require.ErrorIs(t, rows.Set(ctx, row, "label"), tabula.ErrLegacySQL)
+				require.ErrorIs(t, rows.SaveReturning(ctx, &row, "label"), tabula.ErrLegacySQL)
 				got, err := rows.Lock(ctx, key)
 				require.NoError(t, err)
 				require.Equal(t, &row, got)
@@ -104,19 +107,19 @@ func TestAuthorizedDescriptorSessions(t *testing.T) {
 				inserted, err := rows.Upsert(ctx, plan, &another)
 				require.NoError(t, err)
 				require.True(t, inserted)
-				list, total, err := rows.List(ctx, nil, tabula.Listing{})
+				list, err := rows.All(ctx)
+				require.NoError(t, err)
+				total, err := rows.Count(ctx)
 				require.NoError(t, err)
 				require.EqualValues(t, 2, total)
 				require.Equal(t, []authorityItem{another, row}, list)
-				counts, err := tabula.CountBy[int64](ctx, rows, "scope_id", nil)
+				hasAny, err := rows.Exists(ctx)
 				require.NoError(t, err)
-				require.Equal(t, map[int64]int64{1: 2}, counts)
-				maxID, ok, err := tabula.Max[int64](ctx, rows, "id", nil)
+				require.True(t, hasAny)
+				maxGot, err := maxIDQ.Bind(s).One(ctx, tabula.NoArgs{})
 				require.NoError(t, err)
-				require.True(t, ok)
-				require.Equal(t, another.ID, maxID)
-				_, _, err = tabula.Min[int64](ctx, rows, "id", nil)
-				require.ErrorIs(t, err, tabula.ErrLegacySQL)
+				require.NotNil(t, maxGot.MaxID)
+				require.Equal(t, another.ID, *maxGot.MaxID)
 				require.NoError(t, rows.Delete(ctx, another.ID))
 				return nil
 			}
@@ -175,7 +178,7 @@ func TestAuthorizedDescriptorSessions(t *testing.T) {
 			require.NoError(t, observe(ctx, direct, true))
 			_, err = tab.Bind(direct).Lock(ctx, key)
 			require.ErrorIs(t, err, tabula.ErrReadOnly)
-			visible, err := tab.Bind(direct).Find(ctx, nil, tabula.Listing{})
+			visible, err := tab.Bind(direct).All(ctx)
 			require.NoError(t, err)
 			require.Len(t, visible, 1)
 			require.ErrorIs(t, direct.Scan(ctx, tab.Definition().Statements["get"], []any{key, 1}), tabula.ErrLegacySQL)

@@ -32,9 +32,6 @@ func nullableArrayColumn(ft reflect.Type) (func(any) any, error) {
 	}
 }
 
-// lib/pq delegates element conversion to sql.Scanner for slices without
-// a specialized codec. Decode into temporary storage to keep the destination
-// intact on a conversion error or an unexpected NULL.
 type scannedArray[E any] struct{ dst reflect.Value }
 
 func scannedArrayOf[E any](ptr any) any {

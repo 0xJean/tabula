@@ -13,39 +13,29 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// ReadinessNeeds describes minimum capabilities for one role. Privileges accepts
-// the result of CollectPrivilegeNeeds. Relations and function signatures must be
-// schema-qualified. Schema and column names are their exact catalog names.
 type ReadinessNeeds struct {
 	Privileges      PrivilegeNeeds
 	SchemaUsage     []string
-	TableSelect     []string                        // table-level SELECT via has_table_privilege
-	TableInsert     []string                        // table-level INSERT via has_table_privilege
-	TableUpdate     []string                        // table-level UPDATE via has_table_privilege
-	TableDelete     []string                        // table-level DELETE via has_table_privilege
-	AnyColumnSelect []string                        // SELECT on at least one column of each relation
-	AnyColumnUpdate []string                        // UPDATE on at least one column of each locked relation
-	Routines        []tabula.RoutineRequirement     // exact function catalog contracts
-	ForceRLS        []string                        // both ENABLE and FORCE ROW LEVEL SECURITY
-	SequenceUsage   []string                        // named sequences in addition to column-owned sequences
-	Keys            []tabula.KeyRequirement         // immediate primary-key premises
-	Comparisons     []tabula.ComparisonRequirement  // native ordering and deterministic collations
-	UniqueMatches   []tabula.UniqueMatchRequirement // immediate unique write-source premises
-	Defaults        []tabula.DefaultRequirement     // actual default sequence dependencies, including omitted physical columns
-	Conflicts       []tabula.ConflictRequirement    // native conflict-arbiter catalog premises
+	TableSelect     []string
+	TableInsert     []string
+	TableUpdate     []string
+	TableDelete     []string
+	AnyColumnSelect []string
+	AnyColumnUpdate []string
+	Routines        []tabula.RoutineRequirement
+	ForceRLS        []string
+	SequenceUsage   []string
+	Keys            []tabula.KeyRequirement
+	Comparisons     []tabula.ComparisonRequirement
+	UniqueMatches   []tabula.UniqueMatchRequirement
+	Defaults        []tabula.DefaultRequirement
+	Conflicts       []tabula.ConflictRequirement
 }
 
-// MissingRequirement identifies one unmet capability. Column is set for a named
-// column grant or its owned sequence. Kind is ROLE, SCHEMA, TABLE, COLUMN,
-// SEQUENCE, FUNCTION, KEY, COMPARISON, UNIQUE or CONFLICT. A missing role produces only the
-// ROLE/EXISTS finding.
 type MissingRequirement struct {
 	Kind, Object, Column, Privilege string
 }
 
-// CheckReadiness checks the union of all needs for role in one catalog query.
-// It returns sorted missing capabilities, including absent objects. Use
-// CheckRolePrivileges for an audit that also reports extra grants.
 func CheckReadiness(ctx context.Context, db *sql.DB, role string, needs ...ReadinessNeeds) ([]MissingRequirement, error) {
 	if db == nil {
 		return nil, errors.New("sqlcheck: readiness requires a database")
@@ -72,19 +62,24 @@ type readinessRoutine struct {
 	ReturnsSet, ReadOnly, SecurityDefiner bool
 }
 
-func checkReadiness(ctx context.Context, db queryer, role string, groups []ReadinessNeeds) ([]MissingRequirement, error) {
-	if !catalogName(role) {
-		return nil, fmt.Errorf("sqlcheck: invalid readiness role %q", role)
-	}
+func marshalReadinessItems(groups []ReadinessNeeds) (string, error) {
 	items := make([]readinessItem, 0)
 	for _, group := range groups {
 		groupItems, err := readinessItems(group)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		items = append(items, groupItems...)
 	}
 	input, err := json.Marshal(items)
+	return string(input), err
+}
+
+func checkReadiness(ctx context.Context, db queryer, role string, groups []ReadinessNeeds) ([]MissingRequirement, error) {
+	if !catalogName(role) {
+		return nil, fmt.Errorf("sqlcheck: invalid readiness role %q", role)
+	}
+	input, err := marshalReadinessItems(groups)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +87,7 @@ func checkReadiness(ctx context.Context, db queryer, role string, groups []Readi
 		var m MissingRequirement
 		err := rows.Scan(&m.Kind, &m.Object, &m.Column, &m.Privilege)
 		return m, err
-	}, role, string(input))
+	}, role, input)
 }
 
 func catalogName(s string) bool {

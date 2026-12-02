@@ -18,12 +18,15 @@ import (
 	"strings"
 )
 
-var tabulaAggregateFuncs = map[string]bool{
-	"Max":     true,
-	"Min":     true,
-	"Sum":     true,
-	"Avg":     true,
-	"CountBy": true,
+var tabulaSQLDeclFuncs = map[string]bool{
+	"DefineSQL":             true,
+	"TryDefineSQL":          true,
+	"DefineSQLExec":         true,
+	"TryDefineSQLExec":      true,
+	"DefineSQLReturning":    true,
+	"TryDefineSQLReturning": true,
+	"DefineSQLList":         true,
+	"TryDefineSQLList":      true,
 }
 
 func unwrapCallTarget(fun ast.Expr) ast.Expr {
@@ -164,7 +167,6 @@ func (p buildPackage) inventory(
 						return true
 					}
 					recvName, sigRecvName := methodReceiverNames(sel)
-					// 1. Registered SQL methods.
 					m, ok := methods[[2]string{recvName, node.Sel.Name}]
 					if !ok && sigRecvName != "" {
 						m, ok = methods[[2]string{sigRecvName, node.Sel.Name}]
@@ -186,36 +188,6 @@ func (p buildPackage) inventory(
 						addSite(owner, site, node)
 					}
 
-					// 2. Built-in View.DefineQuery / View.TryDefineQuery static site recognition.
-					if (recvName == tabulaPkgPath+".View" || sigRecvName == tabulaPkgPath+".View") &&
-						(node.Sel.Name == "DefineQuery" || node.Sel.Name == "TryDefineQuery") {
-						site := SQLSite{
-							File:     rel,
-							Line:     pos.Line,
-							Receiver: tabulaPkgPath + ".View",
-							Method:   node.Sel.Name,
-							Kind:     "composed_query",
-							Dynamic:  true,
-						}
-						var expr ast.Expr = node
-						if c := selectorCalls[node]; c != nil {
-							site.Definition = source.definitionName(methodReceiver(node, sel, c))
-							keyIdx := 0
-							if sel.Kind() == types.MethodExpr {
-								keyIdx++
-							}
-							if keyIdx < len(c.Args) {
-								expr = c.Args[keyIdx]
-								if keyVal, ok := source.constantString(expr); ok && keyVal != "" {
-									site.QueryKey = keyVal
-									site.Dynamic = false
-								}
-							}
-						}
-						addSite(owner, site, expr)
-					}
-
-					// 3. Built-in Rows.Exists static aggregate recognition.
 					if (recvName == tabulaPkgPath+".Rows" || sigRecvName == tabulaPkgPath+".Rows") &&
 						node.Sel.Name == "Exists" {
 						site := SQLSite{
@@ -233,7 +205,6 @@ func (p buildPackage) inventory(
 						addSite(owner, site, node)
 					}
 
-					// 4. Method CallTargets.
 					t, found := targets.methods[[2]string{recvName, node.Sel.Name}]
 					matchRecv := recvName
 					if !found && sigRecvName != "" {
@@ -284,40 +255,34 @@ func (p buildPackage) inventory(
 						if call := identCalls[node]; call != nil {
 							site.Definition, site.QueryKey = source.rowPlan(call, 0)
 							expr = call
-							if _, keyArg := planOwnerArguments(fnName); len(call.Args) > keyArg {
-								expr = call.Args[keyArg]
+							if len(call.Args) > 1 {
+								expr = call.Args[1]
 							}
 						}
 						addSite(owner, site, expr)
 					}
 
-					// Built-in single-table package-level aggregates: tabula.{Max,Min,Sum,Avg,CountBy}.
-					if fnPkg == tabulaPkgPath && tabulaAggregateFuncs[fnName] {
+					if fnPkg == tabulaPkgPath && tabulaSQLDeclFuncs[fnName] {
 						site := SQLSite{
 							File:     rel,
 							Line:     pos.Line,
 							Receiver: tabulaPkgPath,
 							Method:   fnName,
-							Kind:     "aggregate",
+							Kind:     "sql_declaration",
 							Dynamic:  true,
 						}
 						var expr ast.Expr = node
-						if c := identCalls[node]; c != nil && len(c.Args) > 2 {
-							expr = c.Args[2]
-							site.Definition = source.definitionName(c.Args[1])
-							if fnName != "CountBy" && len(c.Args) == 4 {
-								arg, ok := ast.Unparen(c.Args[3]).(*ast.Ident)
-								site.NoFilter = ok && info.Uses[arg] == types.Universe.Lookup("nil")
-							}
-							if col, ok := source.constantString(expr); ok && col != "" {
-								site.QueryKey = strings.ToLower(fnName) + ":" + col
+						if c := identCalls[node]; c != nil && len(c.Args) == 2 {
+							expr = c.Args[1]
+							if name := source.specLiteralName(expr); name != "" {
+								site.Definition = name
+								site.QueryKey = name
 								site.Dynamic = false
 							}
 						}
 						addSite(owner, site, expr)
 					}
 
-					// Package-level function CallTargets (works with import aliases, dot imports, generics, escaped values).
 					if t, found := targets.funcs[[2]string{fnPkg, fnName}]; found {
 						callSites = append(callSites, CallSite{
 							Package:  pkgPath,

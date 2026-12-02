@@ -29,22 +29,26 @@ func TestPlanSourceDeclaration(t *testing.T) {
 	require.Empty(t, source.Insert())
 	require.Equal(t, []tabula.Definition{legacy, d}, reg.Defined())
 
-	rel := FromTable(source, "i", tabula.ByScopeColumn())
-	scope := FieldOf(rel, "scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil))
-	src := RowsFrom(source, rel, scope.Column())
+	layout := MapTable(source,
+		ColumnType("scope_id", tabula.CatalogType[customTenant]("pg_catalog", "text", nil)),
+		ColumnType("revision", tabula.CatalogType[int]("pg_catalog", "int8", nil)),
+	)
+	src := layout.As("i")
+	rel := src.Rel()
 	id, rank := FieldOf(rel, "id", Int8()), FieldOf(rel, "rank", Int8())
 	rev := FieldOf(rel, "revision", tabula.CatalogType[int]("pg_catalog", "int8", nil))
 	slot := Input("value", Int8())
-	filter := RowFilter{Where: Eq(id.Expr(), slot.Expr())}
-	mutation := MutationSpec{RowFilter: filter, Version: ExpectVersion(rev, Input("version", tabula.CatalogType[int]("pg_catalog", "int8", nil)))}
-	_, err = TryDefineUpdateMany(src, "change", mutation, RowSet{"rank", []RowAssignment{Assign(rank, slot.Expr())}})
+	ver := ExpectVersion(rev, Input("version", tabula.CatalogType[int]("pg_catalog", "int8", nil)))
+	_, err = TryDefineWrite(src, "change", UpdateOf(src).Where(Eq(id.Expr(), slot.Expr())).Version(ver).Sets(
+		RowSet{"rank", []RowAssignment{Assign(rank, slot.Expr())}},
+	))
 	require.NoError(t, err)
 	key := "change.scoped.set.rank"
 	d = source.Definition()
 	require.Len(t, d.Statements, 1)
-	require.Contains(t, d.Statements[key], `"i"."removed" = FALSE`)
-	require.Contains(t, d.Statements[key], `"i"."scope_id"`)
-	require.Contains(t, d.Statements[key], `"i"."revision" + 1`)
+	require.Contains(t, d.Statements[key], `"_tabula_0"."removed" OPERATOR(pg_catalog.=) FALSE`)
+	require.Contains(t, d.Statements[key], `"_tabula_0"."scope_id"`)
+	require.Contains(t, d.Statements[key], `"_tabula_0"."revision" OPERATOR(pg_catalog.+) 1`)
 	var read []string
 	for _, p := range d.StatementShapes[key].Privileges {
 		if p.Privilege == "SELECT" {
@@ -53,9 +57,11 @@ func TestPlanSourceDeclaration(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"id", "scope_id", "removed", "revision"}, read)
 	label := FieldOf(rel, "label", Text())
-	_, err = TryDefineUpdateMany(src, "denied", mutation, RowSet{"label", []RowAssignment{Assign(label, Input("label", Text()).Expr())}})
+	_, err = TryDefineWrite(src, "denied", UpdateOf(src).Where(Eq(id.Expr(), slot.Expr())).Version(ver).Sets(
+		RowSet{"label", []RowAssignment{Assign(label, Input("label", Text()).Expr())}},
+	))
 	require.ErrorIs(t, err, tabula.ErrOperationDenied)
-	_, err = TryDefineDeleteMany(src, "remove", mutation)
+	_, err = TryDefineWrite(src, "remove", DeleteFrom(src).Where(Eq(id.Expr(), slot.Expr())).Version(ver))
 	require.ErrorIs(t, err, tabula.ErrOperationDenied)
 	require.Equal(t, d, source.Definition())
 	require.Equal(t, legacy, reg.Defined()[0])
@@ -69,11 +75,9 @@ func TestPlanSourceTypedWriteLimits(t *testing.T) {
 		{Name: "public.items", RelationScope: tabula.Global(), AllowDelete: true},
 	} {
 		table := tabula.DefinePlanSource(reg, spec)
-		rel := FromTable(table, "i", tabula.Global())
-		id := FieldOf(rel, "id", Int8())
-		src := RowsFrom(table, rel)
-		where := RowFilter{Where: Eq(id.Expr(), Input("id", Int8()).Expr())}
-		_, err := TryDefineDeleteMany(src, "remove", MutationSpec{RowFilter: where})
+		src := MapTable(table).As("i")
+		id := FieldOf(src.Rel(), "id", Int8())
+		_, err := TryDefineWrite(src, "remove", DeleteFrom(src).Where(Eq(id.Expr(), Input("id", Int8()).Expr())))
 		switch {
 		case spec.ReadOnly:
 			require.ErrorIs(t, err, tabula.ErrReadOnly)
@@ -83,7 +87,7 @@ func TestPlanSourceTypedWriteLimits(t *testing.T) {
 		default:
 			require.ErrorIs(t, err, tabula.ErrOperationDenied)
 			out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
-			_, err = TryDefineRows(out, "search", src, RowsSpec{}, Project(Output(out, "id", Int8()), id.Expr()))
+			_, err = TryDefineRead(out, "search", Select(Project(Output(out, "id", Int8()), id.Expr())).From(src))
 			require.ErrorIs(t, err, tabula.ErrOperationDenied)
 			require.Empty(t, out.Definition().Statements)
 		}
@@ -99,14 +103,13 @@ func TestPlanSourceCompositeKeyLock(t *testing.T) {
 	for _, mode := range []tabula.WriteMode{tabula.WriteDefault, tabula.WriteUpdateOnly} {
 		reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{Deny: tabula.DenyLegacySQL})
 		table := tabula.DefinePlanSource(reg, tabula.TableSpec[groupKey, groupKey]{Name: "public.groups", RelationScope: tabula.Global(), WriteMode: mode})
-		rel := FromTable(table, "g", tabula.Global())
-		id := FieldOf(rel, "item_id", Int8())
+		src := MapTable(table).As("g")
+		id := FieldOf(src.Rel(), "item_id", Int8())
 		out := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
-		DefineRows(out, "hold", RowsFrom(table, rel), RowsSpec{Lock: ForRows(ForUpdate, rel, NoWait)},
-			Project(Output(out, "id", Int8()), id.Expr()))
+		DefineRead(out, "hold", Select(Project(Output(out, "id", Int8()), id.Expr())).From(src).Lock(ForRows(ForUpdate, src.Rel(), NoWait)))
 		d := out.Definition()
 		require.Len(t, d.Statements, 1)
-		require.Contains(t, d.Statements["hold.global.data"], `FOR UPDATE OF "g" NOWAIT`)
+		require.Contains(t, d.Statements["hold.global.data"], `FOR UPDATE OF "_tabula_0" NOWAIT`)
 		require.Equal(t, []string{`"public"."groups"`}, d.StatementShapes["hold.global.data"].AnyColumnUpdate)
 		require.Equal(t, []tabula.DefinedPrivilege{{Table: `"public"."groups"`, Privilege: "SELECT", Columns: []string{"item_id"}}}, d.StatementShapes["hold.global.data"].Privileges)
 		require.Empty(t, table.Definition().Statements)

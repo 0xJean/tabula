@@ -44,8 +44,46 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 		Statements: tabula.StatementPolicy{
 			Read: []string{"select"}, Write: []string{"insert", "update", "delete"}, RequireReturning: true,
 		},
+		SQLAuthority: reg.SQLAuthority(),
 	})
 	require.NoError(t, err)
+	type bumpArgs struct {
+		ID    int64 `db:"id"`
+		Delta int   `db:"delta"`
+	}
+	bumpJob := tabula.DefineSQLExec[bumpArgs](reg, tabula.SQLSpec{
+		Name:  name + ".bump",
+		SQL:   "UPDATE " + name + " SET attempts = attempts + @delta, updated = now() WHERE id = @id AND tenant = @tenant",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+	lockNext := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  name + ".lock_next",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR UPDATE",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+	claimSkip := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  name + ".claim_skip",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+	claimNoWait := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  name + ".claim_nowait",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR UPDATE NOWAIT",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+	lockShare := tabula.DefineSQL[job, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  name + ".lock_share",
+		SQL:   "SELECT " + tbl.Cols() + " FROM " + name + " WHERE tenant = @tenant ORDER BY id LIMIT 1 FOR SHARE",
+		Scope: tabula.ScopeParam("tenant"),
+	})
+	type maxAttemptsRow struct {
+		Max *int `db:"max_attempts"`
+	}
+	maxAttemptsQ := tabula.DefineSQL[maxAttemptsRow, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name:  name + ".max_attempts",
+		SQL:   "SELECT max(attempts) AS max_attempts FROM " + name + " WHERE tenant = @tenant",
+		Scope: tabula.ScopeParam("tenant"),
+	})
 	require.NoError(t, router.Within(ctx, "a", func(ctx context.Context, s *stdsql.Session[tenant]) error {
 		for _, args := range [][]any{nil, {1}} {
 			query := "SELECT 1; SELECT 2"
@@ -62,13 +100,13 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 	}))
 	plan := tbl.DefineUpsert("up", tabula.UpsertSpec{Conflict: []string{"id"}, Update: []string{"attempts"}, Returning: []string{"updated"}})
 	skip := tbl.DefineUpsert("skip", tabula.UpsertSpec{Conflict: []string{"id"}})
-	within := func(scope tenant, fn func(*tabula.Rows[job, int64, tenant]) error) error {
-		return router.Within(ctx, scope, func(_ context.Context, s *stdsql.Session[tenant]) error { return fn(tbl.Bind(s)) })
+	within := func(scope tenant, fn func(*stdsql.Session[tenant], *tabula.Rows[job, int64, tenant]) error) error {
+		return router.Within(ctx, scope, func(_ context.Context, s *stdsql.Session[tenant]) error { return fn(s, tbl.Bind(s)) })
 	}
-	require.NoError(t, within("all", func(r *tabula.Rows[job, int64, tenant]) error {
+	require.NoError(t, within("all", func(_ *stdsql.Session[tenant], r *tabula.Rows[job, int64, tenant]) error {
 		return r.InsertMany(ctx, []job{{ID: 1, Tenant: "a"}, {ID: 2, Tenant: "a"}, {ID: 3, Tenant: "b"}})
 	}))
-	require.NoError(t, within("a", func(r *tabula.Rows[job, int64, tenant]) error {
+	require.NoError(t, within("a", func(s *stdsql.Session[tenant], r *tabula.Rows[job, int64, tenant]) error {
 		other, err := r.Get(ctx, 3)
 		require.NoError(t, err)
 		require.Nil(t, other)
@@ -82,35 +120,35 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 		n, err = r.UpsertMany(ctx, skip, []job{{ID: 1, Tenant: "a"}, {ID: 4, Tenant: "a"}})
 		require.NoError(t, err)
 		require.EqualValues(t, 1, n)
-		require.NoError(t, r.SetExpr(ctx, 1, tabula.Add("attempts", 3), tabula.SetNow("updated")))
+		n, err = bumpJob.Bind(s).Exec(ctx, bumpArgs{ID: 1, Delta: 3})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
 		got, err := r.Get(ctx, 1)
 		require.NoError(t, err)
 		require.Equal(t, 5, got.Attempts)
 		require.NotNil(t, got.Updated)
-		require.ErrorIs(t, r.SetExpr(ctx, 3, tabula.Add("attempts", 1)), tabula.ErrRowCount)
-		require.Error(t, r.SetExpr(ctx, 1, tabula.Add("id", 1)))
+		n, err = bumpJob.Bind(s).Exec(ctx, bumpArgs{ID: 3, Delta: 1})
+		require.NoError(t, err)
+		require.Zero(t, n)
 		return nil
 	}))
 
-	// Hold a lock in a fresh transaction. No earlier write locks this row.
-	require.NoError(t, within("a", func(r *tabula.Rows[job, int64, tenant]) error {
+	require.NoError(t, within("a", func(s *stdsql.Session[tenant], r *tabula.Rows[job, int64, tenant]) error {
 		var claimed int64
-		for job, err := range r.Iter(ctx, nil, tabula.Listing{Lock: tabula.LockUpdate, Size: 1}) {
+		for j, err := range lockNext.Bind(s).Iter(ctx, tabula.NoArgs{}) {
 			require.NoError(t, err)
-			claimed = job.ID
-			_, err = r.Get(ctx, job.ID)
+			claimed = j.ID
+			_, err = r.Get(ctx, j.ID)
 			require.ErrorIs(t, err, tabula.ErrSessionBusy)
 			break
 		}
 		require.EqualValues(t, 1, claimed)
-		// The first cursor is closed. Its row lock is held until commit.
-		// Open an independent transaction explicitly with WithoutTransaction.
-		err = router.Within(tabula.WithoutTransaction(ctx), "a", func(wCtx context.Context, s *stdsql.Session[tenant]) error {
-			worker := tbl.Bind(s)
-			page, err := worker.ListKeyset(wCtx, nil, tabula.KeysetListing{Lock: tabula.LockSkipLocked, Limit: 1})
+		err = router.Within(tabula.WithoutTransaction(ctx), "a", func(wCtx context.Context, ws *stdsql.Session[tenant]) error {
+			got, ok, err := claimSkip.Bind(ws).First(wCtx, tabula.NoArgs{})
 			require.NoError(t, err)
-			require.EqualValues(t, 2, page.Items[0].ID)
-			_, err = worker.Find(wCtx, nil, tabula.Listing{Size: 1, Lock: tabula.LockNoWait})
+			require.True(t, ok)
+			require.EqualValues(t, 2, got.ID)
+			_, err = claimNoWait.Bind(ws).All(wCtx, tabula.NoArgs{})
 			return err
 		})
 		require.Equal(t, "55P03", tabula.SQLState(err))
@@ -120,7 +158,7 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 		return nil
 	}))
 
-	require.NoError(t, within("a", func(r *tabula.Rows[job, int64, tenant]) error {
+	require.NoError(t, within("a", func(s *stdsql.Session[tenant], r *tabula.Rows[job, int64, tenant]) error {
 		row := job{ID: 5, Tenant: "a"}
 		require.NoError(t, r.Insert(ctx, &row))
 		row.Attempts = 7
@@ -128,17 +166,17 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 		changed, err := r.Upsert(ctx, plan, &row)
 		require.NoError(t, err)
 		require.True(t, changed)
-		got, ok, err := tabula.Max[int](ctx, r, "attempts", nil)
+		agg, err := maxAttemptsQ.Bind(s).One(ctx, tabula.NoArgs{})
 		require.NoError(t, err)
-		require.True(t, ok)
-		require.Equal(t, 7, got)
-		list, _, err := r.List(ctx, nil, tabula.Listing{Size: 10})
+		require.NotNil(t, agg.Max)
+		require.Equal(t, 7, *agg.Max)
+		list, err := r.All(ctx)
 		require.NoError(t, err)
 		require.NotEmpty(t, list)
 		return r.Delete(ctx, row.ID)
 	}))
 
-	direct, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[tenant]{})
+	direct, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[tenant]{}, stdsql.DirectSQLAuthority(reg.SQLAuthority()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = direct.Close() })
 	direct.SetMaxOpenConns(4)
@@ -152,10 +190,11 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 	got, err := r.Get(ctx, 3)
 	require.NoError(t, err)
 	require.Nil(t, got)
-	require.ErrorIs(t, r.SetExpr(ctx, 1, tabula.Add("attempts", 1)), tabula.ErrReadOnly)
+	_, err = bumpJob.Bind(sess).Exec(ctx, bumpArgs{ID: 1, Delta: 1})
+	require.ErrorIs(t, err, tabula.ErrReadOnly)
 	_, err = r.Lock(ctx, 1)
 	require.ErrorIs(t, err, tabula.ErrReadOnly)
-	_, _, err = r.List(ctx, nil, tabula.Listing{Lock: tabula.LockShare})
+	_, err = lockShare.Bind(sess).All(ctx, tabula.NoArgs{})
 	require.ErrorIs(t, err, tabula.ErrReadOnly)
 	var on bool
 	require.NoError(t, sess.Scan(ctx, "SELECT current_setting('transaction_read_only')::bool", nil, &on))
@@ -179,29 +218,27 @@ func TestArrayAndNetworkProjection(t *testing.T) {
 		Optional *netip.Addr  `db:"optional"`
 	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{ArrayColumn: pqdriver.ArrayColumn})
-	view := tabula.DefineView(reg, tabula.ViewSpec[Projection]{Name: "types"})
-	pool, err := stdsql.Direct("postgres", os.Getenv("TABULA_TEST_DSN"), stdsql.NoScopePolicy())
+	roundTrip := tabula.DefineSQL[Projection, Projection](reg, tabula.SQLSpec{
+		Name: "types_roundtrip",
+		SQL:  "SELECT @flags::boolean[], @nums::integer[], @rates::float8[], @host::inet, @network::cidr, @optional::inet",
+	})
+	badHost := tabula.DefineSQL[Projection, tabula.NoArgs](reg, tabula.SQLSpec{
+		Name: "types_bad_host",
+		SQL:  "SELECT NULL,NULL,NULL,'192.0.2.1/24'::inet,NULL,NULL",
+	})
+	pool, err := stdsql.Direct("postgres", os.Getenv("TABULA_TEST_DSN"), stdsql.NoScopePolicy(), stdsql.DirectSQLAuthority(reg.SQLAuthority()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })
-	r := view.Bind(pool.Session(struct{}{}))
 	input := Projection{Flags: []flag{true, false}, Numbers: []int32{}, Rates: []float64{1.25}, Host: netip.MustParseAddr("192.0.2.1"), Network: netip.MustParsePrefix("2001:db8::/48")}
-	// Value bindings below exercise the same converters that Table writes use.
-	type values struct {
-		ID int64 `db:"id,key,serial"`
-		Projection
-	}
-	table := tabula.Define(reg, tabula.TableSpec[values, int64]{Name: "values_test"})
-	args := table.Bind(pool.Session(struct{}{})).Args(values{Projection: input})
-	query := "SELECT $1::boolean[], $2::integer[], $3::float8[], $4::inet, $5::cidr, $6::inet"
 	var seen int
-	for row, err := range r.Iter(t.Context(), query, args...) {
+	for row, err := range roundTrip.Bind(pool.Session(struct{}{})).Iter(t.Context(), input) {
 		require.NoError(t, err)
 		require.Equal(t, input, row)
 		seen++
 	}
 	require.Equal(t, 1, seen)
 	seen = 0
-	for _, err := range r.Iter(t.Context(), "SELECT NULL,NULL,NULL,'192.0.2.1/24'::inet,NULL,NULL") {
+	for _, err := range badHost.Bind(pool.Session(struct{}{})).Iter(t.Context(), tabula.NoArgs{}) {
 		require.Error(t, err)
 		seen++
 	}
@@ -224,7 +261,7 @@ func TestUpsertManyRollsBackEarlierChunks(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	table := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: name})
 	plan := table.DefineUpsert("upsert", tabula.UpsertSpec{Conflict: []string{"id"}, Update: []string{"qty"}})
-	batch := make([]item, 32768) // Two parameters per row exceed the protocol limit by one.
+	batch := make([]item, 32768)
 	for i := range batch {
 		batch[i] = item{ID: int64(i), Quantity: 1}
 	}

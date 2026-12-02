@@ -106,8 +106,9 @@ func TestSingleReadDrivers(t *testing.T) {
 	reg := q.NewRegistry(q.RegistryConfig[struct{}]{Deny: q.DenyLegacySQL})
 	table := q.DefinePlanSource(reg, q.TableSpec[singleItem, int64]{Name: schema + ".items", RelationScope: q.ByRLS(),
 		SoftDelete: &q.SoftDelete{AliveValue: "open", DeletedValue: "closed"}})
-	left, right := plan.FromTable(table, "a", q.ByRLS()), plan.FromTable(table, "b", q.ByRLS())
-	src := plan.RowsFrom(table, left)
+	layout := plan.MapTable(table)
+	src := layout.As("a")
+	left, right := src.Rel(), layout.As("b").Rel()
 	id, otherID := plan.FieldOf(left, "id", plan.Int8()), plan.FieldOf(right, "id", plan.Int8())
 	group, peer := plan.FieldOf(left, "group_id", plan.Int4()), plan.FieldOf(right, "group_id", plan.Int4())
 	key := plan.Input("key", plan.Int8())
@@ -117,8 +118,8 @@ func TestSingleReadDrivers(t *testing.T) {
 		plan.Project(plan.Output(out, "note", plan.Text()), plan.FieldOf(left, "note", plan.Text()).Expr())}
 	forms := plan.ReadForms{Exact: true, First: plan.OrderedFirst}
 	sort := plan.RowOrder{Name: "forward", Terms: []plan.RowTerm{plan.Asc(id)}}
-	spec := plan.RowsSpec{RowFilter: filter, Orders: []plan.RowOrder{sort}, WithExists: true}
-	rows := plan.DefineRowsWithForms(out, "by_key", src, spec, forms, project...)
+	listSpec := plan.ReadListSpec{Orders: []plan.RowOrder{sort}, Forms: forms, WithExists: true}
+	rows := plan.DefineRead(out, "by_key", plan.Select(project...).From(src).Where(filter.Where).WithList(listSpec))
 	probe := plan.DefineExists(src, "visible", plan.RowFilter{Optional: []plan.RowPredicate{{Name: "by_id", When: plan.Eq(id.Expr(), key.Expr())}}})
 	match := plan.Select(project...).From(src).InnerJoin(right, plan.Eq(group.Expr(), peer.Expr())).
 		Where(filter.Where, plan.Le(otherID.Expr(), key.Expr()))
@@ -126,12 +127,13 @@ func TestSingleReadDrivers(t *testing.T) {
 	unordered := plan.DefineRead(out, "any_pair", match.WithForms(plan.ReadForms{First: plan.UnorderedFirst}))
 	totals := q.DefineView(reg, q.ViewSpec[lockResult]{Name: "notes"})
 	count := plan.Project(plan.Output(totals, "id", plan.Int8()), plan.CountAll())
-	scalar := plan.DefineRows(totals, "total", src, plan.RowsSpec{RowFilter: filter}, count)
+	scalar := plan.DefineRead(totals, "total", plan.Select(count).From(src).Where(filter.Where))
 	grouped := plan.DefineRead(totals, "totals", plan.Select(count).From(src).Where(filter.Where).
 		GroupBy(group.Expr()).OrderBy(plan.Asc(group)).WithForms(forms))
 
-	spec.Lock, spec.WithExists = plan.ForRows(plan.ForUpdate, left, plan.SkipLocked), false
-	locked := plan.DefineRowsWithForms(out, "locked", src, spec, forms, project...)
+	lockedSpec := plan.ReadListSpec{Orders: []plan.RowOrder{sort}, Forms: forms}
+	locked := plan.DefineRead(out, "locked", plan.Select(project...).From(src).Where(filter.Where).
+		Lock(plan.ForRows(plan.ForUpdate, left, plan.SkipLocked)).WithList(lockedSpec))
 	joinedLock := plan.DefineRead(out, "locked_pairs", match.OrderBy(plan.Asc(id), plan.Asc(otherID)).
 		Lock(plan.ForRows(plan.ForUpdate, left, plan.SkipLocked)).WithForms(forms))
 	work := sqlcheck.RoleStatements{}
@@ -155,10 +157,10 @@ func TestSingleReadDrivers(t *testing.T) {
 			require.NoError(t, run(ctx, func(c context.Context, s session) error {
 				b := rows.Bind(s)
 				checkSingleResults(t, singleCalls{
-					one:        func(v plan.Binding) (singleResult, error) { return b.One(c, choice, v) },
-					first:      func(v plan.Binding) (singleResult, error) { return b.First(c, choice, v) },
-					maybeOne:   func(v plan.Binding) (singleResult, bool, error) { return b.MaybeOne(c, choice, v) },
-					maybeFirst: func(v plan.Binding) (singleResult, bool, error) { return b.MaybeFirst(c, choice, v) },
+					one:        func(v plan.Binding) (singleResult, error) { return b.OneFor(c, choice, v) },
+					first:      func(v plan.Binding) (singleResult, error) { return b.FirstFor(c, choice, v) },
+					maybeOne:   func(v plan.Binding) (singleResult, bool, error) { return b.MaybeOneFor(c, choice, v) },
+					maybeFirst: func(v plan.Binding) (singleResult, bool, error) { return b.MaybeFirstFor(c, choice, v) },
 				}, key)
 				j := joined.Bind(s)
 				checkSingleResults(t, singleCalls{
@@ -184,7 +186,7 @@ func TestSingleReadDrivers(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, n != 0, got)
 				}
-				total, found, err := scalar.Bind(s).MaybeOne(c, plan.RowChoice{}, plan.BindValue(key, 0))
+				total, found, err := scalar.Bind(s).MaybeOne(c, plan.BindValue(key, 0))
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Zero(t, total.ID)
@@ -196,7 +198,6 @@ func TestSingleReadDrivers(t *testing.T) {
 				require.EqualValues(t, 1, total.ID)
 				_, err = grouped.Bind(s).One(c, plan.BindValue(key, 6))
 				require.ErrorIs(t, err, q.ErrMultipleRows)
-				// The completed cursor releases the session for the next read.
 				found, err = probe.Bind(s).Exists(c, nil)
 				require.True(t, found)
 				return err
@@ -206,16 +207,16 @@ func TestSingleReadDrivers(t *testing.T) {
 				require.NoError(t, run(ctx, func(c context.Context, s session) error {
 					b := locked.Bind(s)
 					if hold == 1 {
-						first, found, err := b.MaybeFirst(c, choice, all)
+						first, found, err := b.MaybeFirstFor(c, choice, all)
 						require.NoError(t, err)
 						require.True(t, found)
 						require.EqualValues(t, 1, first.ID)
 					} else {
-						_, err := b.One(c, choice, all)
+						_, err := b.OneFor(c, choice, all)
 						require.ErrorIs(t, err, q.ErrMultipleRows)
 					}
 					return run(ctx, func(other context.Context, s session) error {
-						free, err := locked.Bind(s).Find(other, choice, all)
+						free, err := locked.Bind(s).Page(other, choice, all)
 						require.NoError(t, err)
 						require.Len(t, free, 6-hold)
 						require.EqualValues(t, hold+1, free[0].ID)
@@ -227,7 +228,7 @@ func TestSingleReadDrivers(t *testing.T) {
 			checkReadOnly := func(c context.Context, s session) error {
 				_, _, err := joinedLock.Bind(s).MaybeOne(c, all)
 				require.ErrorIs(t, err, q.ErrReadOnly)
-				_, err = locked.Bind(s).First(c, choice, all)
+				_, err = locked.Bind(s).FirstFor(c, choice, all)
 				return err
 			}
 			require.ErrorIs(t, ro(ctx, checkReadOnly), q.ErrReadOnly)
@@ -249,7 +250,6 @@ func TestSingleReadLateError(t *testing.T) {
 	db, pool := databases(t)
 	ns, role := prepareSingleTables(t, db)
 	notes := ns + ".notes"
-	// The server emits two rows before evaluating the failing expression.
 	_, err := db.ExecContext(t.Context(), "CREATE VIEW "+notes+" AS "+
 		"SELECT CASE WHEN n <= 2 THEN n ELSE 1 / (n - n) END AS id FROM generate_series(1::bigint,3) n")
 	require.NoError(t, err)
@@ -260,28 +260,28 @@ func TestSingleReadLateError(t *testing.T) {
 	}
 	reg := q.NewRegistry(q.RegistryConfig[struct{}]{Deny: q.DenyLegacySQL})
 	table := q.DefinePlanSource(reg, q.TableSpec[record, int64]{Name: notes, RelationScope: q.Global()})
-	rel := plan.FromTable(table, "n", q.Global())
-	src := plan.RowsFrom(table, rel)
+	src := plan.MapTable(table).As("n")
+	rel := src.Rel()
 	out := q.DefineView(reg, q.ViewSpec[lockResult]{Name: "entries"})
 	project := plan.Project(plan.Output(out, "id", plan.Int8()), plan.FieldOf(rel, "id", plan.Int8()).Expr())
-	unbounded := plan.DefineRows(out, "all_notes", src, plan.RowsSpec{}, project)
-	bounded := plan.DefineRowsWithForms(out, "some_notes", src, plan.RowsSpec{}, plan.ReadForms{Exact: true}, project)
-	// A mismatched result type fails in each driver's result decoder.
+	unbounded := plan.DefineRead(out, "all_notes", plan.Select(project).From(src))
+	bounded := plan.DefineRead(out, "some_notes", plan.Select(project).From(src).WithForms(plan.ReadForms{Exact: true}))
 	entries := ns + ".entries"
 	_, err = db.ExecContext(t.Context(), "CREATE VIEW "+entries+" AS SELECT 'invalid'::text AS id")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), "GRANT SELECT ON "+entries+" TO "+role)
 	require.NoError(t, err)
 	bad := q.DefinePlanSource(reg, q.TableSpec[record, int64]{Name: entries, RelationScope: q.Global()})
-	b := plan.FromTable(bad, "e", q.Global())
+	bSrc := plan.MapTable(bad).As("e")
+	b := bSrc.Rel()
 	scan := plan.DefineRead(out, "entry", plan.Select(plan.Project(plan.Output(out, "id", plan.Int8()), plan.FieldOf(b, "id", plan.Int8()).Expr())).
 		From(b).WithForms(plan.ReadForms{First: plan.UnorderedFirst}))
-	available := plan.DefineExists(plan.RowsFrom(bad, b), "present", plan.RowFilter{})
+	available := plan.DefineExists(bSrc, "present", plan.RowFilter{})
 	for _, driver := range []string{"pq", "pgx"} {
 		t.Run(driver, func(t *testing.T) {
 			run := authorizedEffectRunner(t, driver, db, pool, role, reg.SQLAuthority(), q.StatementPolicy{}, nil, false)
 			read := func(ctx context.Context, s session) error {
-				row, found, err := unbounded.Bind(s).MaybeOne(ctx, plan.RowChoice{})
+				row, found, err := unbounded.Bind(s).MaybeOne(ctx)
 				require.Zero(t, row)
 				require.False(t, found)
 				return err
@@ -291,8 +291,7 @@ func TestSingleReadLateError(t *testing.T) {
 			direct := effectDirect(t, driver, reg.SQLAuthority())
 			err = read(t.Context(), direct)
 			require.Equal(t, "22012", q.SQLState(err), "%v", err)
-			// The bounded query completes after its second row on the server.
-			_, err = bounded.Bind(direct).One(t.Context(), plan.RowChoice{})
+			_, err = bounded.Bind(direct).One(t.Context())
 			require.ErrorIs(t, err, q.ErrMultipleRows)
 			require.NoError(t, run(t.Context(), func(c context.Context, s session) error {
 				row, found, err := scan.Bind(s).MaybeFirst(c)

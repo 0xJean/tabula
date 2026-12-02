@@ -91,21 +91,21 @@ func TestPlanSourceDrivers(t *testing.T) {
 
 			table := q.DefinePlanSource(reg, q.TableSpec[sourceItem, int64]{Name: items, RelationScope: q.ByRLS(),
 				WriteMode: q.WriteUpdateOnly, UpdateColumns: []string{"rank"}})
-			i := plan.FromTable(table, "i", q.ByRLS())
-			src := plan.RowsFrom(table, i)
+			src := plan.MapTable(table).As("i")
+			i := src.Rel()
 			id, label, rank := plan.FieldOf(i, "id", plan.Int8()), plan.FieldOf(i, "label", plan.Text()), plan.FieldOf(i, "rank", plan.Int4())
 			key, value := plan.Input("key", plan.Int8()), plan.Input("value", plan.Int4())
 			where := plan.RowFilter{Where: plan.Eq(id.Expr(), key.Expr())}
 			out := q.DefineView(reg, q.ViewSpec[sourceResult]{Name: "entries"})
 			projection := []plan.Projection{plan.Project(plan.Output(out, "id", plan.Int8()), id.Expr()), plan.Project(plan.Output(out, "label", plan.Text()), label.Expr())}
-			search := plan.DefineRows(out, "search", src, plan.RowsSpec{RowFilter: where}, projection...)
+			search := plan.DefineRead(out, "search", plan.Select(projection...).From(src).Where(where.Where))
 			other := plan.FromTable(table, "j", q.ByRLS())
 			lookup := plan.DefineRead(out, "lookup", plan.Select(projection[0],
 				plan.Project(plan.Output(out, "label", plan.Text()), plan.FieldOf(other, "label", plan.Text()).Expr())).
 				From(src).InnerJoin(other, plan.Eq(id.Expr(), plan.FieldOf(other, "id", plan.Int8()).Expr())).Where(where.Where))
-			change := plan.DefineUpdateMany(src, "change", plan.MutationSpec{RowFilter: where}, plan.RowSet{
+			change := plan.DefineWrite(src, "change", plan.UpdateOf(src).Where(where.Where).Sets(plan.RowSet{
 				Name: "rank", Assignments: []plan.RowAssignment{plan.Assign(rank, value.Expr())},
-			})
+			}))
 			read, write := q.Definition(out.Definition()), table.Definition()
 			needs, empty := sqlcheck.CollectPrivilegeNeeds([]q.Definition{write, read})
 			require.Empty(t, empty)
@@ -114,7 +114,7 @@ func TestPlanSourceDrivers(t *testing.T) {
 			checkSourceRole(t, db, reader, read)
 			checkSourceRole(t, db, writer, write)
 			require.NoError(t, run(reader, func(ctx context.Context, s q.Session[itemScope]) error {
-				got, err := search.Bind(s).Find(ctx, plan.RowChoice{}, plan.BindValue(key, 1))
+				got, err := search.Bind(s).Find(ctx, plan.BindValue(key, 1))
 				require.NoError(t, err)
 				require.Equal(t, []sourceResult{{1, "first"}}, got)
 				joined, err := lookup.Bind(s).Find(ctx, plan.BindValue(key, 1))
@@ -125,7 +125,7 @@ func TestPlanSourceDrivers(t *testing.T) {
 				return nil
 			}))
 			update := func(ctx context.Context, s q.Session[itemScope]) error {
-				n, err := change.Bind(s).UpdateMany(ctx, "rank", nil, plan.BindValue(key, 1), plan.BindValue(value, 7))
+				n, err := change.Bind(s).ExecFor(ctx, plan.WriteChoice{Set: "rank"}, plan.BindValue(key, 1), plan.BindValue(value, 7))
 				if err == nil {
 					require.EqualValues(t, 1, n)
 				}
@@ -159,21 +159,21 @@ func checkSourceKeyLock(t *testing.T, db *sql.DB, schema, role string, exec func
 	exec("INSERT INTO " + name + " VALUES (3,5)")
 	exec("GRANT SELECT (item_id), UPDATE (group_id) ON " + name + " TO " + role)
 	table := q.DefinePlanSource(reg, q.TableSpec[sourceKey, sourceKey]{Name: name, RelationScope: q.Global()})
-	g := plan.FromTable(table, "g", q.Global())
+	gSrc := plan.MapTable(table).As("g")
+	g := gSrc.Rel()
 	type itemID struct {
 		ID int64 `db:"id"`
 	}
 	out := q.DefineView(reg, q.ViewSpec[itemID]{Name: "notes"})
-	hold := plan.DefineRows(out, "hold", plan.RowsFrom(table, g), plan.RowsSpec{Lock: plan.ForRows(plan.ForUpdate, g, plan.NoWait)},
-		plan.Project(plan.Output(out, "id", plan.Int8()), plan.FieldOf(g, "item_id", plan.Int8()).Expr()))
+	hold := plan.DefineRead(out, "hold", plan.Select(plan.Project(plan.Output(out, "id", plan.Int8()), plan.FieldOf(g, "item_id", plan.Int8()).Expr())).
+		From(gSrc).Lock(plan.ForRows(plan.ForUpdate, g, plan.NoWait)))
 	require.Empty(t, table.Definition().Statements)
 	d := q.Definition(out.Definition())
 	checkSourceRole(t, db, role, d)
 	lock := func(ctx context.Context, s q.Session[itemScope]) error {
-		rows, err := hold.Bind(s).Find(ctx, plan.RowChoice{})
+		rows, err := hold.Bind(s).Find(ctx)
 		if err == nil {
 			require.Equal(t, []itemID{{5}}, rows)
-			// A separate transaction encounters the lock before the callback commits.
 			_, conflict := db.ExecContext(ctx, "SELECT item_id FROM "+name+" FOR UPDATE NOWAIT")
 			require.Equal(t, "55P03", q.SQLState(conflict))
 		}

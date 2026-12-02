@@ -57,7 +57,6 @@ func resolveFilterWhen[Args any](
 		return wf.active, wf.tagName, nil
 	}
 
-	// Auto-infer when omitted: require exactly one distinct non-scope Args parameter of pointer type.
 	var nonScope []string
 	for _, p := range fragParams {
 		if scope.mode == scopeParam && p == scope.param {
@@ -85,19 +84,19 @@ type builtSQLListVariant struct {
 
 var intAllowedTypes = []string{"smallint", "integer", "bigint"}
 
-func (l *SQLList[Row, Args, S]) resolveOrder(sortKey string, dir SortDirection) (compiledSQLListSort, SortDirection, string, error) {
+func (l *SQLList[Row, Args, S]) resolveOrder(sortKey string, dir SortDirection) (compiledSort, SortDirection, string, error) {
 	if sortKey == "" {
 		sortKey = l.defaultSort
 	}
 	idx, ok := l.sortIndex[sortKey]
 	if !ok {
-		return compiledSQLListSort{}, SortDefault, "", fmt.Errorf("%s.SQLList %s: unknown sort key %q", l.reg.prefix, l.name, sortKey)
+		return compiledSort{}, SortDefault, "", fmt.Errorf("%s.SQLList %s: unknown sort key %q", l.reg.prefix, l.name, sortKey)
 	}
 	cs := l.sorts[idx]
 	primaryDir := cs.terms[0].dir
 	fallback := cmp.Or(dir, primaryDir, l.defaultDir)
 	if _, err := fallback.sql(); err != nil {
-		return compiledSQLListSort{}, SortDefault, "", fmt.Errorf("%s.SQLList %s: %w", l.reg.prefix, l.name, err)
+		return compiledSort{}, SortDefault, "", fmt.Errorf("%s.SQLList %s: %w", l.reg.prefix, l.name, err)
 	}
 	parts := make([]string, len(cs.terms))
 	for i, term := range cs.terms {
@@ -108,12 +107,13 @@ func (l *SQLList[Row, Args, S]) resolveOrder(sortKey string, dir SortDirection) 
 }
 
 type listSlotTable[Args any] struct {
-	args   *compiledSQLArgs[Args]
-	scope  resolvedSQLScope
-	allSec bool
-	byName map[string]int
-	slots  []sqlParamSlot
-	inputs []ShapeInput
+	args         *compiledSQLArgs[Args]
+	scope        resolvedSQLScope
+	allSec       bool
+	byName       map[string]int
+	scopeColSlot int
+	slots        []sqlParamSlot
+	inputs       []ShapeInput
 }
 
 func newListSlotTable[Args any](args *compiledSQLArgs[Args], scope resolvedSQLScope, allSec bool) *listSlotTable[Args] {
@@ -123,6 +123,16 @@ func newListSlotTable[Args any](args *compiledSQLArgs[Args], scope resolvedSQLSc
 		allSec: allSec,
 		byName: make(map[string]int),
 	}
+}
+
+func (t *listSlotTable[Args]) allocScopeColumnSlot() int {
+	if t.scopeColSlot > 0 {
+		return t.scopeColSlot
+	}
+	t.slots = append(t.slots, sqlParamSlot{name: "scope", isScope: true, secret: t.allSec})
+	t.inputs = append(t.inputs, ShapeInput{Name: "scope", Scope: true, Secret: t.allSec, AllowedTypes: slices.Clone(t.scope.types)})
+	t.scopeColSlot = len(t.slots)
+	return t.scopeColSlot
 }
 
 func (t *listSlotTable[Args]) slotFor(name string, forceSecret bool) (int, error) {
@@ -160,27 +170,42 @@ func (t *listSlotTable[Args]) rewrite(frag namedFragment, forceSecret bool) (str
 	})
 }
 
-func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, sortKey string, dir SortDirection, withOffset, withKeysetLimit, withAfter bool) (builtSQLListVariant, error) {
-	tbl := newListSlotTable(l.args, l.scope, l.meta.secret)
-	selSQL, err := tbl.rewrite(l.selectFrag, false)
-	if err != nil {
-		return builtSQLListVariant{}, err
-	}
+func (l *SQLList[Row, Args, S]) appendWhere(tbl *listSlotTable[Args], enabled []int, scoped bool) ([]string, error) {
 	var whereParts []string
 	if l.hasWhere {
 		wSQL, err := tbl.rewrite(l.whereFrag, false)
 		if err != nil {
-			return builtSQLListVariant{}, err
+			return nil, err
 		}
 		whereParts = append(whereParts, "("+wSQL+")")
+	}
+	if l.scope.mode == scopeColumns && scoped {
+		slot := tbl.allocScopeColumnSlot()
+		holder := "$" + strconv.Itoa(slot)
+		for _, col := range l.scope.cols {
+			whereParts = append(whereParts, "("+col+" = "+holder+")")
+		}
 	}
 	for _, idx := range enabled {
 		f := l.filters[idx]
 		fSQL, err := tbl.rewrite(f.frag, f.secret)
 		if err != nil {
-			return builtSQLListVariant{}, err
+			return nil, err
 		}
 		whereParts = append(whereParts, "("+fSQL+")")
+	}
+	return whereParts, nil
+}
+
+func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, scoped bool, sortKey string, dir SortDirection, withOffset, withKeysetLimit, withAfter bool) (builtSQLListVariant, error) {
+	tbl := newListSlotTable(l.args, l.scope, l.meta.secret)
+	selSQL, err := tbl.rewrite(l.selectFrag, false)
+	if err != nil {
+		return builtSQLListVariant{}, err
+	}
+	whereParts, err := l.appendWhere(tbl, enabled, scoped)
+	if err != nil {
+		return builtSQLListVariant{}, err
 	}
 	cs, effDir, orderSQL, err := l.resolveOrder(sortKey, dir)
 	if err != nil {
@@ -191,27 +216,21 @@ func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, sortKey string
 		if effDir == SortDesc {
 			op = "<"
 		}
-		if len(cs.terms) == 1 {
+		exprs := make([]string, len(cs.terms))
+		holders := make([]string, len(cs.terms))
+		for i, term := range cs.terms {
 			next := len(tbl.inputs) + 1
 			tbl.inputs = append(tbl.inputs, ShapeInput{
-				Name:         "after_" + cs.terms[0].colName,
+				Name:         "after_" + term.colName,
 				Secret:       l.meta.secret,
-				AllowedTypes: slices.Clone(cs.terms[0].allowedTypes),
+				AllowedTypes: slices.Clone(term.allowedTypes),
 			})
-			whereParts = append(whereParts, "("+cs.terms[0].expr+" "+op+" $"+strconv.Itoa(next)+")")
+			exprs[i] = term.expr
+			holders[i] = "$" + strconv.Itoa(next)
+		}
+		if len(cs.terms) == 1 {
+			whereParts = append(whereParts, "("+exprs[0]+" "+op+" "+holders[0]+")")
 		} else {
-			exprs := make([]string, len(cs.terms))
-			holders := make([]string, len(cs.terms))
-			for i, term := range cs.terms {
-				next := len(tbl.inputs) + 1
-				tbl.inputs = append(tbl.inputs, ShapeInput{
-					Name:         "after_" + term.colName,
-					Secret:       l.meta.secret,
-					AllowedTypes: slices.Clone(term.allowedTypes),
-				})
-				exprs[i] = term.expr
-				holders[i] = "$" + strconv.Itoa(next)
-			}
 			whereParts = append(whereParts, "(("+strings.Join(exprs, ", ")+") "+op+" ("+strings.Join(holders, ", ")+"))")
 		}
 	}
@@ -250,69 +269,48 @@ func (l *SQLList[Row, Args, S]) buildSelectVariant(enabled []int, sortKey string
 	return builtSQLListVariant{
 		sql: b.String(),
 		shape: StatementShape{
-			Inputs:    tbl.inputs,
-			Result:    l.resultFields,
-			Effects:   EffectRead,
-			StructSQL: true,
+			Inputs:       tbl.inputs,
+			Result:       l.resultFields,
+			Effects:      EffectRead,
+			UnscopedOnly: l.scope.mode == scopeColumns && !scoped,
+			StructSQL:    true,
 		},
 		slots: tbl.slots,
 	}, nil
 }
 
-func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int) (builtSQLListVariant, error) {
+func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int, scoped bool) (builtSQLListVariant, error) {
 	tbl := newListSlotTable(l.args, l.scope, l.meta.secret)
-	var baseSQL string
-	var err error
+	frag := l.selectFrag
 	if l.hasCountBase {
-		baseSQL, err = tbl.rewrite(l.countFrag, false)
-	} else {
-		baseSQL, err = tbl.rewrite(l.selectFrag, false)
+		frag = l.countFrag
 	}
+	baseSQL, err := tbl.rewrite(frag, false)
 	if err != nil {
 		return builtSQLListVariant{}, err
 	}
-	var whereParts []string
-	if l.hasWhere {
-		wSQL, err := tbl.rewrite(l.whereFrag, false)
-		if err != nil {
-			return builtSQLListVariant{}, err
-		}
-		whereParts = append(whereParts, "("+wSQL+")")
-	}
-	for _, idx := range enabled {
-		f := l.filters[idx]
-		fSQL, err := tbl.rewrite(f.frag, f.secret)
-		if err != nil {
-			return builtSQLListVariant{}, err
-		}
-		whereParts = append(whereParts, "("+fSQL+")")
+	whereParts, err := l.appendWhere(tbl, enabled, scoped)
+	if err != nil {
+		return builtSQLListVariant{}, err
 	}
 
-	var query string
-	if l.hasCountBase {
-		var b strings.Builder
-		b.WriteString(baseSQL)
-		if len(whereParts) > 0 {
-			b.WriteString("\nWHERE ")
-			b.WriteString(strings.Join(whereParts, "\n  AND "))
+	var b strings.Builder
+	b.WriteString(baseSQL)
+	if len(whereParts) > 0 {
+		b.WriteString("\nWHERE ")
+		b.WriteString(strings.Join(whereParts, "\n  AND "))
+	}
+	if !l.hasCountBase && l.hasTail {
+		tSQL, err := tbl.rewrite(l.tailFrag, false)
+		if err != nil {
+			return builtSQLListVariant{}, err
 		}
-		query = b.String()
-	} else {
-		var inner strings.Builder
-		inner.WriteString(baseSQL)
-		if len(whereParts) > 0 {
-			inner.WriteString("\nWHERE ")
-			inner.WriteString(strings.Join(whereParts, "\n  AND "))
-		}
-		if l.hasTail {
-			tSQL, err := tbl.rewrite(l.tailFrag, false)
-			if err != nil {
-				return builtSQLListVariant{}, err
-			}
-			inner.WriteByte('\n')
-			inner.WriteString(tSQL)
-		}
-		query = "SELECT count(*) FROM (" + inner.String() + ") AS tabula_count"
+		b.WriteByte('\n')
+		b.WriteString(tSQL)
+	}
+	query := b.String()
+	if !l.hasCountBase {
+		query = "SELECT count(*) FROM (" + query + ") AS tabula_count"
 	}
 
 	return builtSQLListVariant{
@@ -323,8 +321,9 @@ func (l *SQLList[Row, Args, S]) buildCountVariant(enabled []int) (builtSQLListVa
 				Name:         "count",
 				AllowedTypes: slices.Clone(intAllowedTypes),
 			}},
-			Effects:   EffectRead,
-			StructSQL: true,
+			Effects:      EffectRead,
+			UnscopedOnly: l.scope.mode == scopeColumns && !scoped,
+			StructSQL:    true,
 		},
 		slots: tbl.slots,
 	}, nil
@@ -338,8 +337,7 @@ func (l *SQLList[Row, Args, S]) buildVerificationDefinition() (Definition, error
 		StatementQueries: make(map[string]string),
 		StatementShapes:  make(map[string]StatementShape),
 	}
-	add := func(key string, build func() (builtSQLListVariant, error)) error {
-		built, err := build()
+	add := func(key string, built builtSQLListVariant, err error) error {
 		if err != nil {
 			return err
 		}
@@ -361,78 +359,73 @@ func (l *SQLList[Row, Args, S]) buildVerificationDefinition() (Definition, error
 		}
 		def.Statements[key] = built.sql
 		def.StatementQueries[key] = l.name
-		def.StatementShapes[key] = cloneShape(built.shape)
+		def.StatementShapes[key] = built.shape.Clone()
+		return nil
+	}
+	addFamily := func(prefix string, scoped bool) error {
+		addSel := func(key string, enabled []int, sortKey string, offset, ksLimit, after bool) error {
+			b, err := l.buildSelectVariant(enabled, scoped, sortKey, l.defaultDir, offset, ksLimit, after)
+			return add(prefix+key, b, err)
+		}
+		addCnt := func(key string, enabled []int) error {
+			b, err := l.buildCountVariant(enabled, scoped)
+			return add(prefix+key, b, err)
+		}
+		if err := addSel("find", nil, l.defaultSort, false, false, false); err != nil {
+			return err
+		}
+		if err := addSel("page", nil, l.defaultSort, true, false, false); err != nil {
+			return err
+		}
+		if err := addCnt("count", nil); err != nil {
+			return err
+		}
+		if len(l.filters) > 0 {
+			allIdx := make([]int, len(l.filters))
+			for i := range l.filters {
+				allIdx[i] = i
+			}
+			if err := addSel("all.page", allIdx, l.defaultSort, true, false, false); err != nil {
+				return err
+			}
+			if err := addCnt("all.count", allIdx); err != nil {
+				return err
+			}
+		}
+		for i, flt := range l.filters {
+			one := []int{i}
+			if err := addSel("filter."+flt.name+".page", one, l.defaultSort, true, false, false); err != nil {
+				return err
+			}
+			if err := addCnt("filter."+flt.name+".count", one); err != nil {
+				return err
+			}
+		}
+		for _, cs := range l.sorts {
+			if cs.key != l.defaultSort {
+				if err := addSel("sort."+cs.key+".page", nil, cs.key, true, false, false); err != nil {
+					return err
+				}
+			}
+			if l.keyset {
+				if err := addSel("keyset."+cs.key+".first", nil, cs.key, false, true, false); err != nil {
+					return err
+				}
+				if err := addSel("keyset."+cs.key+".after", nil, cs.key, false, true, true); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}
 
-	if err := add("find", func() (builtSQLListVariant, error) {
-		return l.buildSelectVariant(nil, l.defaultSort, l.defaultDir, false, false, false)
-	}); err != nil {
+	if err := addFamily("", l.scope.mode == scopeColumns); err != nil {
 		return Definition{}, err
 	}
-	if err := add("page", func() (builtSQLListVariant, error) {
-		return l.buildSelectVariant(nil, l.defaultSort, l.defaultDir, true, false, false)
-	}); err != nil {
-		return Definition{}, err
-	}
-	if err := add("count", func() (builtSQLListVariant, error) {
-		return l.buildCountVariant(nil)
-	}); err != nil {
-		return Definition{}, err
-	}
-
-	if len(l.filters) > 0 {
-		allIdx := make([]int, len(l.filters))
-		for i := range l.filters {
-			allIdx[i] = i
-		}
-		if err := add("all.page", func() (builtSQLListVariant, error) {
-			return l.buildSelectVariant(allIdx, l.defaultSort, l.defaultDir, true, false, false)
-		}); err != nil {
-			return Definition{}, err
-		}
-		if err := add("all.count", func() (builtSQLListVariant, error) {
-			return l.buildCountVariant(allIdx)
-		}); err != nil {
+	if l.scope.mode == scopeColumns {
+		if err := addFamily("unscoped.", false); err != nil {
 			return Definition{}, err
 		}
 	}
-
-	for i, flt := range l.filters {
-		one := []int{i}
-		if err := add("filter."+flt.name+".page", func() (builtSQLListVariant, error) {
-			return l.buildSelectVariant(one, l.defaultSort, l.defaultDir, true, false, false)
-		}); err != nil {
-			return Definition{}, err
-		}
-		if err := add("filter."+flt.name+".count", func() (builtSQLListVariant, error) {
-			return l.buildCountVariant(one)
-		}); err != nil {
-			return Definition{}, err
-		}
-	}
-
-	for _, cs := range l.sorts {
-		if cs.key != l.defaultSort {
-			if err := add("sort."+cs.key+".page", func() (builtSQLListVariant, error) {
-				return l.buildSelectVariant(nil, cs.key, l.defaultDir, true, false, false)
-			}); err != nil {
-				return Definition{}, err
-			}
-		}
-		if l.keyset {
-			if err := add("keyset."+cs.key+".first", func() (builtSQLListVariant, error) {
-				return l.buildSelectVariant(nil, cs.key, l.defaultDir, false, true, false)
-			}); err != nil {
-				return Definition{}, err
-			}
-			if err := add("keyset."+cs.key+".after", func() (builtSQLListVariant, error) {
-				return l.buildSelectVariant(nil, cs.key, l.defaultDir, false, true, true)
-			}); err != nil {
-				return Definition{}, err
-			}
-		}
-	}
-
 	return def, nil
 }

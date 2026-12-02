@@ -22,9 +22,10 @@ func classifySQLStatement(query string, kind sqlStmtKind, advisoryLock bool) (sq
 	if !ok {
 		return sqlClassification{}, errors.New("SQL must be a single valid PostgreSQL data statement")
 	}
-	stmt := statementHead(tokens)
-	var bodies [][]pgstmt.Token
-	main := outerCommand(stmt, &bodies)
+	head := statementHeadIndex(tokens, 0, len(tokens))
+	var bodiesBuf [8]tokenSpan
+	mainStart, mainEnd, bodies := outerCommandSpan(tokens, head, len(tokens), bodiesBuf[:0])
+	main := tokens[mainStart:mainEnd]
 	if len(main) == 0 {
 		return sqlClassification{}, errors.New("unsupported SQL statement or CTE form")
 	}
@@ -35,27 +36,24 @@ func classifySQLStatement(query string, kind sqlStmtKind, advisoryLock bool) (sq
 
 	writeCmdSet := make(map[string]bool)
 	hasModifyingCTE := false
-	pending := slices.Clone(bodies)
-	for len(pending) > 0 {
-		last := len(pending) - 1
-		body := pending[last]
-		pending = pending[:last]
-		cmd := outerCommand(statementHead(body), &pending)
+	if err := walkCTEBodies(tokens, bodies, func(cmd []pgstmt.Token) error {
 		if len(cmd) == 0 {
-			return sqlClassification{}, errors.New("unsupported CTE body")
+			return errors.New("unsupported CTE body")
 		}
 		if readCommand(cmd[0].Text) {
 			if hasClause(cmd, "into") {
-				return sqlClassification{}, errors.New("SELECT INTO inside CTE is not allowed")
+				return errors.New("SELECT INTO inside CTE is not allowed")
 			}
-			continue
+			return nil
 		}
 		if writeCommand(cmd[0].Text) {
 			hasModifyingCTE = true
 			writeCmdSet[strings.ToUpper(cmd[0].Text)] = true
-			continue
+			return nil
 		}
-		return sqlClassification{}, fmt.Errorf("unsupported CTE command %q", cmd[0].Text)
+		return fmt.Errorf("unsupported CTE command %q", cmd[0].Text)
+	}); err != nil {
+		return sqlClassification{}, err
 	}
 	outerWrite := writeCommand(outerCmd)
 	if outerWrite {
@@ -149,8 +147,28 @@ func classifySQLStatement(query string, kind sqlStmtKind, advisoryLock bool) (sq
 }
 
 func hasRowLock(tokens []pgstmt.Token) bool {
+	queryCtx := true
+	var stack []bool
 	for i := 0; i < len(tokens); i++ {
-		if tokens[i] != (pgstmt.Token{Kind: pgstmt.Word, Text: "for"}) {
+		tok := tokens[i]
+		if tok == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) {
+			stack = append(stack, queryCtx)
+			next := ""
+			if i+1 < len(tokens) && tokens[i+1].Kind == pgstmt.Word {
+				next = tokens[i+1].Text
+			}
+			queryCtx = next == "select" || next == "with" || next == "table" ||
+				(i+1 < len(tokens) && tokens[i+1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}))
+			continue
+		}
+		if tok == (pgstmt.Token{Kind: pgstmt.Symbol, Text: ")"}) {
+			if n := len(stack); n > 0 {
+				queryCtx = stack[n-1]
+				stack = stack[:n-1]
+			}
+			continue
+		}
+		if !queryCtx || tok != (pgstmt.Token{Kind: pgstmt.Word, Text: "for"}) {
 			continue
 		}
 		if i > 0 && (tokens[i-1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) ||
@@ -219,11 +237,11 @@ func isStandaloneXactAdvisoryLock(tokens []pgstmt.Token) bool {
 		!isXactAdvisoryLockFunc(strings.ToLower(rest[0].Text)) {
 		return false
 	}
-	body, tail := takeGroup(rest[1:])
-	if len(body) == 0 || len(tail) != 0 {
+	bodyStart, bodyEnd, tailStart, ok := takeGroupSpan(rest, 1, len(rest))
+	if !ok || bodyStart >= bodyEnd || tailStart != len(rest) {
 		return false
 	}
-	for _, tok := range body {
+	for _, tok := range rest[bodyStart:bodyEnd] {
 		if tok.Kind == pgstmt.Word && (readCommand(tok.Text) || writeCommand(tok.Text) || tok.Text == "with") {
 			return false
 		}

@@ -12,9 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Exercise every admitted pair against the real parser, including pairs whose
-// Go representations are identical. NULL operands isolate signature resolution
-// from input values; dual-driver tests separately cover values and SQLSTATE.
 func TestScalarCatalogSignatures(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")
 	require.NotEmpty(t, dsn)

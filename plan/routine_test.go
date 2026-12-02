@@ -59,7 +59,7 @@ func TestTypedRoutineDeclaration(t *testing.T) {
 	require.Equal(t, query, snap.Statements[key])
 	require.Equal(t, "lookup", snap.StatementQueries[key])
 	meta := snap.StatementShapes[key]
-	require.Equal(t, []tabula.ShapeInput{{Name: "label", Type: typeID(Text()).Qualified()}, {Name: "id", Type: typeID(Int8()).Qualified()}}, meta.Inputs)
+	require.Equal(t, []tabula.ShapeInput{{Name: "@1:label", Type: typeID(Text()).Qualified()}, {Name: "@2:id", Type: typeID(Int8()).Qualified()}}, meta.Inputs)
 	require.Equal(t, []string{"pg_catalog", "public"}, meta.SchemaUsage)
 	require.Equal(t, []tabula.DefinedPrivilege{{Function: sig, Privilege: "EXECUTE"}}, meta.Privileges)
 	require.Equal(t, []tabula.RoutineRequirement{{Signature: sig, ResultType: typeID(Int8()).Qualified(), ReadOnly: true}}, meta.Routines)
@@ -178,8 +178,8 @@ func TestTypedUnregisteredLockAndRoutine(t *testing.T) {
 	require.ErrorIs(t, err, tabula.ErrStatementAuthority)
 	_, err = routine.Bind(s).All(t.Context())
 	require.ErrorIs(t, err, tabula.ErrStatementAuthority)
-	var rows RowsPlan[typedResult, customTenant]
-	_, err = rows.Bind(s).Find(t.Context(), RowChoice{})
+	var rows ReadPlan[typedResult, customTenant]
+	_, err = rows.Bind(s).Find(t.Context())
 	require.ErrorIs(t, err, tabula.ErrStatementAuthority)
 	var lock AdvisoryLockPlan[lockFlag, customTenant]
 	_, err = lock.Bind(s).Acquire(t.Context())

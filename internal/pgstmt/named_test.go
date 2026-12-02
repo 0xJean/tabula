@@ -149,11 +149,9 @@ func FuzzRewriteNamedSQL(f *testing.F) {
 			if err != nil {
 				continue
 			}
-			// Rewritten SQL must never retain invalid UTF-8 or NUL bytes.
 			if strings.IndexByte(rewritten, 0) >= 0 {
 				t.Fatalf("rewritten SQL contains NUL byte: %q", rewritten)
 			}
-			// Every discovered name must be a valid ASCII identifier.
 			seen := make(map[string]bool, len(names))
 			for _, name := range names {
 				if !ValidNamedParam(name) {
@@ -164,8 +162,6 @@ func FuzzRewriteNamedSQL(f *testing.F) {
 				}
 				seen[name] = true
 			}
-			// Re-scanning rewritten SQL with ScanFragment (when not ending with line comment)
-			// must agree on balanced structure and produce only slots within 1..len(names).
 			if fragment {
 				spans, scanErr := ScanFragment(rewritten)
 				if scanErr != nil {

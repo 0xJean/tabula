@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -33,48 +32,26 @@ func cloneOwner(maintenanceOID, oid int64, name, base string) (string, bool) {
 	return login, ok && validLoginName.MatchString(login)
 }
 
-// PruneClones removes abandoned CloneWithLease databases owned by this
-// maintenance database. A live lease or any connection preserves the clone.
-// A positive maxIdle starts at the first observed idle sweep; zero requests
-// immediate cleanup. It returns names removed by this call and any errors.
 func (f Fixture) PruneClones(ctx context.Context, maxIdle time.Duration) ([]string, error) {
-	if maxIdle < 0 {
-		return nil, errors.New("clone prune requires a nonnegative maxIdle")
-	}
-	if f.Admin == nil {
-		return nil, errors.New("fixture clone cleanup requires Admin")
-	}
-	conn, err := f.Admin.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.Close() }()
-	return pruneClones(ctx, conn, maxIdle)
+	return f.pruneWithConn(ctx, maxIdle, "clone", func(conn *sql.Conn) ([]string, error) {
+		return pruneClones(ctx, conn, maxIdle)
+	})
 }
 
 func cloneCandidates(ctx context.Context, conn *sql.Conn) ([]leasedClone, error) {
-	rows, err := conn.QueryContext(ctx, "SELECT d.datname,d.oid,m.oid,"+cloneComment+cloneFrom+
-		" AND "+cloneComment+" LIKE $1 ORDER BY d.datname", cloneMark+"%")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []leasedClone
-	for rows.Next() {
+	return scanRows(ctx, conn, "SELECT d.datname,d.oid,m.oid,"+cloneComment+cloneFrom+
+		" AND "+cloneComment+" LIKE $1 ORDER BY d.datname", func(rows *sql.Rows) (leasedClone, bool, error) {
 		var c leasedClone
 		var maintenanceOID int64
 		var comment string
 		if err := rows.Scan(&c.name, &c.oid, &maintenanceOID, &comment); err != nil {
-			return nil, err
+			return c, false, err
 		}
 		c.mark, _, _ = strings.Cut(comment, idleMark)
 		login, ok := cloneOwner(maintenanceOID, c.oid, c.name, c.mark)
-		if ok {
-			c.login = login
-			out = append(out, c)
-		}
-	}
-	return out, rows.Err()
+		c.login = login
+		return c, ok, nil
+	}, cloneMark+"%")
 }
 
 func pruneClones(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) ([]string, error) {
@@ -82,23 +59,12 @@ func pruneClones(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) ([]
 	if err != nil {
 		return nil, err
 	}
-	var dropped []string
-	var errs []error
-	for _, c := range candidates {
-		ok, err := c.prune(ctx, conn, maxIdle)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("prune clone %s: %w", c.name, err))
-		}
-		if ok {
-			dropped = append(dropped, c.name)
-		}
-	}
-	return dropped, errors.Join(errs...)
+	return pruneEach(candidates, func(c leasedClone) string { return c.name }, "clone", func(c leasedClone) (bool, error) {
+		return c.prune(ctx, conn, maxIdle)
+	})
 }
 
 func (c leasedClone) prune(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) (dropped bool, err error) {
-	// Acquire in this order. The original login or another pruner can hold
-	// the first lock. Explicit Database.Drop takes only the second lock.
 	for _, key := range []string{c.login, c.name} {
 		var locked bool
 		locked, err = tryExclusive(ctx, conn, key)
@@ -133,8 +99,6 @@ func (c leasedClone) prune(ctx context.Context, conn *sql.Conn, maxIdle time.Dur
 	if !eligible {
 		return false, nil
 	}
-	// A client can connect after the activity check. Let PostgreSQL arbitrate
-	// this race; a host Backend.Drop may use FORCE and disconnect that client.
 	_, err = conn.ExecContext(ctx, "DROP DATABASE "+quoteLoginIdent(c.name))
 	if tabula.SQLState(err) == "55006" {
 		if comment != base {

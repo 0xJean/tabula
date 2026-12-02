@@ -1,11 +1,10 @@
 package plan
 
 import (
-	"github.com/0xJean/tabula"
-	"github.com/0xJean/tabula/internal/planrt"
-
 	"testing"
 
+	"github.com/0xJean/tabula"
+	"github.com/0xJean/tabula/internal/planrt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,20 +32,20 @@ func TestTypedFieldsAndBindings(t *testing.T) {
 	require.Panics(t, func() { FromTable(tab, "i", tabula.Global()) })
 	require.Panics(t, func() { FieldOf(r, "absent", Text()) })
 	require.Panics(t, func() { FieldOf(r, "id", Text()) })
-	comp, err := newTypedCompiler(true, r.source)
+	comp, err := newTestCompiler(true, r.source)
 	require.NoError(t, err)
 	scopePredicate, err := comp.scopePredicate(r.source, catalogType{})
 	require.NoError(t, err)
 	require.Empty(t, scopePredicate)
-	selects, fields, err := comp.project(ownerOutputLayout(planView(view)), []Projection{Project(out, id.Expr())})
+	selects, resultFields, err := comp.projectQueryFields(ownerOutputLayout(planView(view)), []Projection{Project(out, id.Expr())}, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{`"i"."id" AS "id"`}, selects)
-	require.Equal(t, []tabula.ShapeField{{Name: "id", Type: `"pg_catalog"."int8"`}}, fields)
+	require.Equal(t, []tabula.ShapeField{{Name: "id", Type: `"pg_catalog"."int8"`}}, queryShapeFields(resultFields))
 
 	filter := And(Eq(id.Expr(), in.Expr()), IsNotDistinct(FieldOf(r, "label", Text()).Expr(), label.Expr()), Eq(id.Expr(), in.Expr()))
 	sql, err := filter.part.render(comp)
 	require.NoError(t, err)
-	require.Equal(t, `(("i"."id" = CAST($1 AS "pg_catalog"."int8")) AND ("i"."label" IS NOT DISTINCT FROM CAST($2 AS "pg_catalog"."text")) AND ("i"."id" = CAST($1 AS "pg_catalog"."int8")))`, sql)
+	require.Equal(t, `(("i"."id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."int8")) AND ("i"."label" IS NOT DISTINCT FROM CAST($2 AS "pg_catalog"."text")) AND ("i"."id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."int8")))`, sql)
 	args, err := comp.params.bind(nil, []Binding{BindValue(label, "value"), BindValue(in, 9)})
 	require.NoError(t, err)
 	require.Equal(t, []any{int64(9), "value"}, args)
@@ -72,8 +71,10 @@ func TestTypedFieldsAndBindings(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, args)
 	}
-	_, err = otherInput.Expr().part.render(comp)
-	require.ErrorContains(t, err, "distinct inputs")
+	slot3, err := otherInput.Expr().part.render(comp)
+	require.NoError(t, err)
+	require.Equal(t, `CAST($3 AS "pg_catalog"."int8")`, slot3)
+	require.Equal(t, "@3:id", comp.params.snapshotName(otherInput.input))
 	_, err = Eq(FieldOf(other, "id", Int8()).Expr(), in.Expr()).part.render(comp)
 	require.ErrorContains(t, err, "outside")
 	_, err = Eq(FieldOf(r, "label", asUUID).Expr(), label.Expr()).part.render(comp)
@@ -85,11 +86,11 @@ func TestTypedFieldsAndBindings(t *testing.T) {
 	}
 	st := tabula.Define(reg, tabula.TableSpec[scopedItem, int64]{Name: "public.jobs"})
 	sr := FromTable(st, "j", tabula.ByScopeColumn())
-	scoped, err := newTypedCompiler(true, sr.source)
+	scoped, err := newTestCompiler(true, sr.source)
 	require.NoError(t, err)
 	scopePredicate, err = scoped.scopePredicate(sr.source, typeID(tabula.CatalogType[customTenant]("pg_catalog", "text", nil)))
 	require.NoError(t, err)
-	require.Equal(t, `("j"."scope_id" = CAST($1 AS "pg_catalog"."text"))`, scopePredicate)
+	require.Equal(t, `("j"."scope_id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."text"))`, scopePredicate)
 	slot, err := in.Expr().part.render(scoped)
 	require.NoError(t, err)
 	require.Equal(t, `CAST($2 AS "pg_catalog"."int8")`, slot)
@@ -104,9 +105,9 @@ func TestTypedShapeRegistrationAndAuthority(t *testing.T) {
 	src := FromTable(tab, "i", tabula.ByRLS())
 	id := FieldOf(src, "id", Int8())
 	view := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "entries"})
-	c, err := newTypedCompiler(true, src.source)
+	c, err := newTestCompiler(true, src.source)
 	require.NoError(t, err)
-	columns, fields, err := c.project(ownerOutputLayout(planView(view)), []Projection{Project(Output(view, "id", Int8()), id.Expr())})
+	columns, resultFields, err := c.projectQueryFields(ownerOutputLayout(planView(view)), []Projection{Project(Output(view, "id", Int8()), id.Expr())}, nil)
 	require.NoError(t, err)
 	slot := Input("id", Int8())
 	where, err := Eq(id.Expr(), slot.Expr()).part.render(c)
@@ -115,14 +116,14 @@ func TestTypedShapeRegistrationAndAuthority(t *testing.T) {
 	key := "by_id"
 	meta, err := c.readRequirements()
 	require.NoError(t, err)
-	meta.Result = fields
+	meta.Result = queryShapeFields(resultFields)
 	require.Equal(t, []tabula.DefinedPrivilege{{Table: physical, Privilege: "SELECT", Columns: []string{"id"}}}, meta.Privileges)
 	query := "SELECT " + columns[0] + " FROM " + physical + ` AS "i" WHERE ` + where
 	shape, err := c.finishShape(key, query, catalogType{}, meta)
 	require.NoError(t, err)
 	require.Equal(t, []string{physical}, shape.shape.ForceRLS)
 	require.Equal(t, []string{"pg_catalog", "public"}, shape.shape.SchemaUsage)
-	require.Equal(t, []tabula.ShapeInput{{Name: "id", Type: typeID(Int8()).Qualified()}}, shape.shape.Inputs)
+	require.Equal(t, []tabula.ShapeInput{{Name: "@1:id", Type: typeID(Int8()).Qualified()}}, shape.shape.Inputs)
 	extra := Input("later", Int8())
 	_, err = extra.Expr().part.render(c)
 	require.NoError(t, err)
@@ -133,7 +134,7 @@ func TestTypedShapeRegistrationAndAuthority(t *testing.T) {
 	require.NoError(t, registerShapes(planView(view), key, []*compiledShape{shape}))
 	snap := reg.DefinedViews()[0]
 	require.Equal(t, key, snap.StatementQueries[key])
-	require.Equal(t, `SELECT "i"."id" AS "id" FROM "public"."items" AS "i" WHERE ("i"."id" = CAST($1 AS "pg_catalog"."int8"))`, snap.Statements[key])
+	require.Equal(t, `SELECT "i"."id" AS "id" FROM "public"."items" AS "i" WHERE ("i"."id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."int8"))`, snap.Statements[key])
 	snap.StatementShapes[key].Privileges[0].Columns[0] = "changed"
 	snap.StatementShapes[key].ForceRLS[0] = "changed"
 	snap.StatementShapes[key].PhysicalColumns[0].Name = "changed"
@@ -207,20 +208,20 @@ func TestTypedCompilerRelationIdentity(t *testing.T) {
 	b := FromTable(table, "j", tabula.Global())
 	sameAlias := FromTable(table, "i", tabula.Global())
 	other := FromTable(tabula.Define(tabula.NewRegistry(tabula.RegistryConfig[customTenant]{}), spec), "k", tabula.Global())
-	for _, test := range []struct {
-		sources []*occurrence
-		message string
-	}{
-		{[]*occurrence{nil}, "undeclared relation"},
-		{[]*occurrence{a.source, a.source}, "duplicate relation alias"},
-		{[]*occurrence{a.source, sameAlias.source}, "duplicate relation alias"},
-		{[]*occurrence{a.source, other.source}, "different registries"},
-	} {
-		c, err := newTypedCompiler(true, test.sources...)
-		require.ErrorContains(t, err, test.message)
-		require.Nil(t, c)
-	}
-	c, err := newTypedCompiler(true, a.source, b.source)
+
+	_, err := newQueryCompiler(true, a.source.issuer, []rowSource{{rel: nil}})
+	require.ErrorContains(t, err, "one registry")
+	_, err = newQueryCompiler(true, a.source.issuer, []rowSource{{rel: a.source}, {rel: other.source}})
+	require.ErrorContains(t, err, "one registry")
+
+	block, err := newQueryBlock(nil, a.source.issuer)
+	require.NoError(t, err)
+	require.NoError(t, block.addPhysical(a.source))
+	require.ErrorContains(t, block.addPhysical(a.source), "duplicate query alias")
+	require.ErrorContains(t, block.addPhysical(sameAlias.source), "duplicate query alias")
+	require.ErrorContains(t, block.addPhysical(other.source), "foreign physical occurrence")
+
+	c, err := newTestCompiler(true, a.source, b.source)
 	require.NoError(t, err)
 	meta, err := c.readRequirements()
 	require.NoError(t, err)
@@ -238,7 +239,7 @@ func TestTypedColumnScopeBinding(t *testing.T) {
 	src := FromTable(tab, "i", tabula.ByScopeColumn()).source
 	result := []tabula.ShapeField{{Name: "count", Type: typeID(Int8()).Qualified()}}
 	for _, scoped := range []bool{true, false} {
-		c, err := newTypedCompiler(scoped, src)
+		c, err := newTestCompiler(scoped, src)
 		require.NoError(t, err)
 		sql := "SELECT count(*) FROM " + src.table.SQL() + ` AS "i"`
 		scopeType := tabula.CatalogType[customTenant]("pg_catalog", "text", nil)
@@ -290,7 +291,7 @@ func TestTypedShapeTableWriteModes(t *testing.T) {
 	owner := tabula.DefineView(reg, tabula.ViewSpec[typedResult]{Name: "notes"})
 	for _, table := range []*tabula.Table[item, int64, customTenant]{insert, update} {
 		src := FromTable(table, "i", tabula.Global()).source
-		c, err := newTypedCompiler(true, src)
+		c, err := newTestCompiler(true, src)
 		require.NoError(t, err)
 		meta, err := c.readRequirements()
 		physical := src.table.SQL()

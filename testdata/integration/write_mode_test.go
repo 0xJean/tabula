@@ -60,6 +60,16 @@ func TestTableWriteModeRoles(t *testing.T) {
 			updateTable := tabula.Define(reg, tabula.TableSpec[writableItem, int64]{
 				Name: table, WriteMode: tabula.WriteUpdateOnly, UpdateColumns: []string{"rank", "revision", "removed"},
 			})
+			type bumpArgs struct {
+				ID    int64 `db:"id"`
+				Rev   int   `db:"rev"`
+				Delta int64 `db:"delta"`
+			}
+			bumpRank := tabula.DefineSQLExec[bumpArgs](reg, tabula.SQLSpec{
+				Name:  table + ".bump_rank",
+				SQL:   "UPDATE " + table + " SET rank = rank + @delta WHERE id = @id AND scope_id = @scope_id AND revision = @rev AND NOT removed",
+				Scope: tabula.ScopeParam("scope_id"),
+			})
 			checkNeeds := func(def tabula.Definition, role string, missingGrants []string, missing ...sqlcheck.MissingRequirement) {
 				t.Helper()
 				needs, empty := sqlcheck.CollectPrivilegeNeeds([]tabula.Definition{def})
@@ -88,11 +98,11 @@ func TestTableWriteModeRoles(t *testing.T) {
 			run := func(role string, body func(context.Context, tabula.Session[itemScope]) error) error {
 				t.Helper()
 				if driver == "stdsql" {
-					r, err := stdsql.NewRunner(db, stdsql.ScopePolicy[itemScope]{}, stdsql.RunnerOptions{Role: role})
+					r, err := stdsql.NewRunner(db, stdsql.ScopePolicy[itemScope]{}, stdsql.RunnerOptions{Role: role, SQLAuthority: reg.SQLAuthority()})
 					require.NoError(t, err)
 					return r.Within(ctx, 1, func(ctx context.Context, s *stdsql.Session[itemScope]) error { return body(ctx, s) })
 				}
-				r, err := pgxdriver.NewRunner(pool, pgxdriver.ScopePolicy[itemScope]{}, pgxdriver.RunnerOptions{Role: role})
+				r, err := pgxdriver.NewRunner(pool, pgxdriver.ScopePolicy[itemScope]{}, pgxdriver.RunnerOptions{Role: role, SQLAuthority: reg.SQLAuthority()})
 				require.NoError(t, err)
 				return r.Within(ctx, 1, func(ctx context.Context, s *pgxdriver.Session[itemScope]) error { return body(ctx, s) })
 			}
@@ -137,10 +147,9 @@ func TestTableWriteModeRoles(t *testing.T) {
 				require.NoError(t, rows.SaveReturning(ctx, row, "label"))
 				require.Equal(t, "first", row.Label)
 				require.ErrorIs(t, rows.Save(ctx, *row), tabula.ErrConflict)
-				changed, err := rows.SetWhere(ctx, *row, []string{"rank"}, "revision = ?", 2)
+				n, err := bumpRank.Bind(s).Exec(ctx, bumpArgs{ID: key, Rev: 2, Delta: 1})
 				require.NoError(t, err)
-				require.True(t, changed)
-				require.NoError(t, rows.SetExpr(ctx, key, tabula.Add("rank", 1)))
+				require.EqualValues(t, 1, n)
 				row, err = rows.Get(ctx, key)
 				require.NoError(t, err)
 				require.EqualValues(t, 4, row.Rank)
@@ -182,11 +191,13 @@ func TestTableWriteModeRoles(t *testing.T) {
 			checkNeeds(updateTable.Definition(), updateRole, []string{table + " UPDATE(rank)"},
 				sqlcheck.MissingRequirement{Kind: "COLUMN", Object: table, Column: "rank", Privilege: "UPDATE"})
 			issues := verify(updateTable.Definition(), updateRole)
-			require.Len(t, issues, 1)
+			require.Len(t, issues, 2)
 			require.Contains(t, issues[0], table+" update:")
+			require.Contains(t, issues[1], table+" update_returning:")
 			assertDenied(run(updateRole, func(ctx context.Context, s tabula.Session[itemScope]) error {
 				row := entry("second")
-				return updateTable.Bind(s).Set(ctx, row, "rank")
+				row.Revision = 2
+				return updateTable.Bind(s).Save(ctx, row)
 			}))
 		})
 	}

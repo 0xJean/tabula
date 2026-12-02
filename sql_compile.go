@@ -6,36 +6,20 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/0xJean/tabula/internal/pgstmt"
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// NoArgs is an empty parameter struct for DefineSQL, DefineSQLExec,
-// DefineSQLReturning and DefineSQLList declarations that take no named parameters.
 type NoArgs struct{}
 
-// SQLSpec declares a named-parameter SQL statement compiled against a Registry.
-// Parameters use @name placeholders bound from fields of Args with matching
-// `db:"name[,json|zero|array|secret]"` tags. Result Row structs (directly or
-// via anonymous struct embedding) also accept table lifecycle options
-// (`key`, `scope`, `deleted`, `version`, `once`, `serial`) as read-scan no-ops
-// so table structs declared for Define can be shared directly with DefineSQL*.
 type SQLSpec struct {
-	// Name uniquely identifies this statement in the Registry and snapshots.
-	Name string
-	// SQL is one PostgreSQL statement using @name placeholders (no positional $1).
-	SQL string
-	// Scope declares how row scope applies on a scoped Registry. On a scoped
-	// Registry (S != struct{}), leaving Scope unset fails closed at Define time.
-	// Use ScopeByRLS(), ScopeGlobal(), or ScopeParam("param_name").
-	Scope QueryScope
-	// AdvisoryLock opts a transaction-level advisory lock SELECT
-	// (pg_advisory_xact_lock*, pg_try_advisory_xact_lock*) into DefineSQLExec
-	// or marks a DefineSQL lock check with EffectAdvisoryLock (rejected on Direct).
+	Name         string
+	SQL          string
+	Scope        QueryScope
 	AdvisoryLock bool
-	// Observe configures per-statement logging redaction options (Quiet, Secret).
-	Observe []StatementOption
+	Observe      []StatementOption
 }
 
 type sqlStmtKind uint8
@@ -65,7 +49,7 @@ type compiledSQLArgs[Args any] struct {
 }
 
 type whenField[Args any] struct {
-	tagName string // empty for db:"-" fields
+	tagName string
 	goName  string
 	goType  reflect.Type
 	active  func(*Args) bool
@@ -92,13 +76,13 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 		}
 		colName := prefix + parsed.name
 		options := parsed.options
-		if options["serial"] && (parsed.role != keyRole || !integer(f.Type)) {
+		if options["serial"] && (parsed.role != planrt.RoleKey || !integer(f.Type)) {
 			return fail("row column %s: serial requires an integer key column", colName)
 		}
-		if parsed.role == versionRole && !integer(f.Type) {
+		if parsed.role == planrt.RoleVersion && !integer(f.Type) {
 			return fail("row column %s: version column must be an integer", colName)
 		}
-		wrap, err := r.resolve(f.Type, options["json"], options["zero"], options["array"])
+		wrap, isRaw, err := r.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
 		if err != nil {
 			return fail("row column %s: %w", colName, err)
 		}
@@ -107,7 +91,7 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 			return fail("row column %s: %w", colName, err)
 		}
 		field := fieldAccessor[Row](rt, idx)
-		nullable := networkType(f.Type) || f.Type.Kind() == reflect.Pointer || options["zero"] || options["array"]
+		nullable := isNullableGoType(f.Type) || options["zero"] || options["array"]
 		if err := v.add(column[Row]{
 			name:            colName,
 			fieldName:       f.Name,
@@ -116,7 +100,7 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 			goType:          f.Type,
 			nullable:        nullable,
 			needsColumnType: options["json"] || options["array"],
-			target:          func(row *Row) any { return wrap(field(row)) },
+			target:          composeTarget(field, wrap, isRaw),
 			wrap:            wrap,
 			prefix:          prefix,
 		}, fail); err != nil {
@@ -179,7 +163,6 @@ func compileSQLArgs[Args, S any](r *Registry[S], fail func(string, ...any) error
 		return !hasType && !hasZero && !hasDef && !hasFam
 	}
 
-	// Collect top-level db:"-" fields as optional When switches (for SQLList).
 	for i := range rt.NumField() {
 		f := rt.Field(i)
 		if !f.IsExported() {
@@ -257,6 +240,13 @@ func compileSQLArgs[Args, S any](r *Registry[S], fail func(string, ...any) error
 }
 
 func buildWhenPredicate[Args any](rt reflect.Type, idx []int, ft reflect.Type) func(*Args) bool {
+	offset, cur := fieldOffset(rt, idx)
+	switch cur {
+	case reflect.TypeFor[bool]():
+		return func(a *Args) bool { return *(*bool)(unsafe.Add(unsafe.Pointer(a), offset)) }
+	case reflect.TypeFor[string]():
+		return func(a *Args) bool { return *(*string)(unsafe.Add(unsafe.Pointer(a), offset)) != "" }
+	}
 	accessor := fieldAccessor[Args](rt, idx)
 	switch ft.Kind() {
 	case reflect.Bool:
@@ -400,6 +390,50 @@ func compileArgBinder[Args, S any](r *Registry[S], rt reflect.Type, idx []int, f
 	if !supported {
 		return nil, fmt.Errorf("unsupported Go argument type %s (implement driver.Valuer, register with RegisterType/DefaultTypes, or use json/zero/array)", ft)
 	}
+	offset, cur := fieldOffset(rt, idx)
+	switch cur {
+	case reflect.TypeFor[int64]():
+		return func(a *Args) (any, error) { return *(*int64)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[int]():
+		return func(a *Args) (any, error) { return *(*int)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[int32]():
+		return func(a *Args) (any, error) { return *(*int32)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[int16]():
+		return func(a *Args) (any, error) { return *(*int16)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[string]():
+		return func(a *Args) (any, error) { return *(*string)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[bool]():
+		return func(a *Args) (any, error) { return *(*bool)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[float64]():
+		return func(a *Args) (any, error) { return *(*float64)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[time.Time]():
+		return func(a *Args) (any, error) { return *(*time.Time)(unsafe.Add(unsafe.Pointer(a), offset)), nil }, nil
+	case reflect.TypeFor[[]byte]():
+		return func(a *Args) (any, error) {
+			return slices.Clone(*(*[]byte)(unsafe.Add(unsafe.Pointer(a), offset))), nil
+		}, nil
+	case reflect.TypeFor[*int64]():
+		return func(a *Args) (any, error) {
+			if p := *(**int64)(unsafe.Add(unsafe.Pointer(a), offset)); p != nil {
+				return *p, nil
+			}
+			return nil, nil
+		}, nil
+	case reflect.TypeFor[*string]():
+		return func(a *Args) (any, error) {
+			if p := *(**string)(unsafe.Add(unsafe.Pointer(a), offset)); p != nil {
+				return *p, nil
+			}
+			return nil, nil
+		}, nil
+	case reflect.TypeFor[*time.Time]():
+		return func(a *Args) (any, error) {
+			if p := *(**time.Time)(unsafe.Add(unsafe.Pointer(a), offset)); p != nil {
+				return *p, nil
+			}
+			return nil, nil
+		}, nil
+	}
 	if isPtr {
 		return func(a *Args) (any, error) {
 			ptr := reflect.ValueOf(field(a)).Elem()
@@ -435,14 +469,18 @@ func snapshotSliceValue(v reflect.Value) reflect.Value {
 type resolvedSQLScope struct {
 	mode  scopeMode
 	param string
+	cols  []string
 	types []string
 }
 
-func resolveSQLScope[S any](r *Registry[S], scope QueryScope, fail func(string, ...any) error) (resolvedSQLScope, error) {
+func resolveSQLScope[S any](r *Registry[S], scope QueryScope, allowColumns bool, fail func(string, ...any) error) (resolvedSQLScope, error) {
 	mode := scope.mode
 	unscopedRegistry := r.scopeType == reflect.TypeFor[struct{}]()
 	if mode == scopeUnset {
 		if !unscopedRegistry {
+			if allowColumns {
+				return resolvedSQLScope{}, fail("scoped registry requires explicit Scope (ScopeColumns, ScopeParam, ScopeByRLS or ScopeGlobal)")
+			}
 			return resolvedSQLScope{}, fail("scoped registry requires explicit Scope (ScopeByRLS, ScopeGlobal or ScopeParam)")
 		}
 		mode = scopeGlobal
@@ -451,7 +489,37 @@ func resolveSQLScope[S any](r *Registry[S], scope QueryScope, fail func(string, 
 	case scopeByRLS, scopeGlobal:
 		return resolvedSQLScope{mode: mode}, nil
 	case scopeColumns:
-		return resolvedSQLScope{}, fail("ScopeColumns is not supported on DefineSQL* (use ScopeParam, ScopeByRLS or ScopeGlobal)")
+		if !allowColumns {
+			return resolvedSQLScope{}, fail("ScopeColumns is only supported on DefineSQLList (use ScopeParam, ScopeByRLS or ScopeGlobal)")
+		}
+		if unscopedRegistry {
+			return resolvedSQLScope{}, fail("ScopeColumns requires a scoped registry (S != struct{})")
+		}
+		if len(scope.cols) == 0 {
+			return resolvedSQLScope{}, fail("ScopeColumns requires at least one column")
+		}
+		types, err := r.scopeAllowedTypes()
+		if err != nil {
+			return resolvedSQLScope{}, fail("ScopeColumns: %w", err)
+		}
+		seen := make(map[string]bool, len(scope.cols))
+		cols := make([]string, 0, len(scope.cols))
+		for _, rawCol := range scope.cols {
+			col := strings.TrimSpace(rawCol)
+			if col == "" {
+				return resolvedSQLScope{}, fail("invalid scope column %q", rawCol)
+			}
+			toks, err := pgstmt.ScanFragment(col)
+			if err != nil || !fixedRelationName(toks) {
+				return resolvedSQLScope{}, fail("invalid scope column %q", rawCol)
+			}
+			if seen[col] {
+				return resolvedSQLScope{}, fail("duplicate scope column %q", col)
+			}
+			seen[col] = true
+			cols = append(cols, col)
+		}
+		return resolvedSQLScope{mode: scopeColumns, cols: cols, types: types}, nil
 	case scopeParam:
 		if unscopedRegistry {
 			return resolvedSQLScope{}, fail("ScopeParam requires a scoped registry (S != struct{})")
@@ -490,7 +558,7 @@ func (r *Registry[S]) recordSQLDefinition(def Definition) (*registration, error)
 			return nil, fmt.Errorf("%s: SQL declaration %q already registered", r.prefix, def.Name)
 		}
 	}
-	e := &registration{id: new(planrt.EntryID), def: cloneDefinition(def), bySQL: make(map[string]stmtMeta)}
+	e := &registration{id: new(planrt.EntryID), def: cloneDefinition(def)}
 	r.views = append(r.views, e)
 	return e, nil
 }

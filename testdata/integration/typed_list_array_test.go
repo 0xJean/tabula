@@ -23,18 +23,19 @@ func TestListWithArrayFilter(t *testing.T) {
 			}
 			reg := q.NewRegistry(cfg)
 			groups := q.Define(reg, q.TableSpec[joinGroup, int64]{Name: schema + ".groups"})
-			g := tplan.FromTable(groups, "g", q.ByScopeColumn())
-			scope := tplan.FieldOf(g, "scope_id", q.CatalogType[itemScope]("pg_catalog", "int8", nil))
-			source := tplan.RowsFrom(groups, g, scope.Column())
+			source := tplan.MapTable(groups, tplan.ColumnType("scope_id", q.CatalogType[itemScope]("pg_catalog", "int8", nil))).As("g")
+			g := source.Rel()
 			id := tplan.FieldOf(g, "id", tplan.Int8())
 			ids, label := tplan.Input("ids", q.ArrayOf(tplan.Int8())), tplan.Input("label", tplan.Text())
 			out := q.DefineView(reg, q.ViewSpec[planResult]{Name: "entries"})
-			plan := tplan.DefineRows(out, "page", source, tplan.RowsSpec{
-				RowFilter: tplan.RowFilter{Where: tplan.Any(id.Expr(), ids.Expr())},
-				Orders:    []tplan.RowOrder{{Name: "id", Terms: []tplan.RowTerm{tplan.Asc(id)}}},
-				Pages:     tplan.RowPages{Offset: true, MaxLimit: 5, MaxOffset: 5},
-			}, tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr()),
-				tplan.Project(tplan.Output(out, "label", tplan.Text()), label.Expr()))
+			plan := tplan.DefineRead(out, "page", tplan.Select(
+				tplan.Project(tplan.Output(out, "id", tplan.Int8()), id.Expr()),
+				tplan.Project(tplan.Output(out, "label", tplan.Text()), label.Expr()),
+			).From(source).Where(tplan.Any(id.Expr(), ids.Expr())).WithList(tplan.ReadListSpec{
+				Orders:     []tplan.RowOrder{{Name: "id", Terms: []tplan.RowTerm{tplan.Asc(id)}}},
+				Pages:      tplan.RowPages{Offset: true, MaxLimit: 5, MaxOffset: 5},
+				ExactCount: true,
+			}))
 
 			err := runRowPlan(t, db, pool, driver, reg.SQLAuthority(), role, 1, q.LogConfig{}, func(ctx context.Context, s q.Session[itemScope]) error {
 				choice := tplan.RowChoice{Order: "id", Page: tplan.OffsetPage, Limit: 1, Offset: 1}

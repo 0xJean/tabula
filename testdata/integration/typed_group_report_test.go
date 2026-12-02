@@ -109,10 +109,10 @@ func TestMappedRowAndReadKeysetShareCatalogProof(t *testing.T) {
 			label := tplan.MappedColumn[string](layout, "label").On(src.Rel())
 			orders := []tplan.RowOrder{{Name: "key", Terms: []tplan.RowTerm{tplan.AscExpr(label.Expr()).NullsLast(), tplan.Asc(id)}}}
 			pages := tplan.RowPages{Keyset: true, MaxLimit: 2}
-			rows := tplan.DefineTableRows(src, "rows", tplan.RowsSpec{Orders: orders, Pages: pages}, tplan.SelectAll())
+			rows := tplan.DefineTableRead(src, "rows", tplan.SelectColumns(id.Column(), label.Column()), tplan.Select().WithList(tplan.ReadListSpec{Orders: orders, Pages: pages}))
 			read := tplan.DefineTableRead(src, "selection", tplan.SelectAll(), tplan.Select().WithList(tplan.ReadListSpec{Orders: orders, Pages: pages}))
 			def := table.Definition()
-			a := def.StatementShapes["rows.global.data.sort.key.after"]
+			a := def.StatementShapes["rows.global.list.data.sort.key.after"]
 			b := def.StatementShapes["selection.global.list.data.sort.key.after"]
 			require.NotEmpty(t, a.Keys)
 			require.Equal(t, a.Keys, b.Keys)
@@ -128,13 +128,13 @@ func TestMappedRowAndReadKeysetShareCatalogProof(t *testing.T) {
 			run := authorizedEffectRunner(t, driver, db, pool, role, reg.SQLAuthority(), q.StatementPolicy{}, nil, true)
 			require.NoError(t, run(t.Context(), func(ctx context.Context, s session) error {
 				choice := tplan.RowChoice{Order: "key", Limit: 1, Page: tplan.FirstPage}
-				first, err := rows.Bind(s).Find(ctx, choice)
+				first, err := rows.Bind(s).Page(ctx, choice)
 				require.NoError(t, err)
 				require.Equal(t, []item{{1, "first"}}, first)
 				choice.Page = tplan.AfterPage
 				choice.After, err = rows.CursorFrom(choice.Order, first[0])
 				require.NoError(t, err)
-				last, err := rows.Bind(s).Find(ctx, choice)
+				last, err := rows.Bind(s).Page(ctx, choice)
 				require.NoError(t, err)
 				choice.After, err = read.CursorFrom(choice.Order, first[0])
 				require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestMappedRowAndReadKeysetShareCatalogProof(t *testing.T) {
 			require.Equal(t, "KEY", missing[0].Kind)
 			failures, err := sqlcheck.VerifyRoleStatements(t.Context(), db, work)
 			require.NoError(t, err)
-			require.Len(t, failures, 4) // first and after pages from each plan
+			require.Len(t, failures, 4)
 		})
 	}
 }
@@ -173,7 +173,10 @@ func TestPhysicalNameColumnRetainsFieldOrder(t *testing.T) {
 	layout := tplan.MapTable(table, tplan.ColumnType("label", q.CatalogType[string]("pg_catalog", "name", nil)))
 	src := layout.As("i")
 	label := tplan.MappedColumn[string](layout, "label").On(src.Rel())
-	plan := tplan.DefineTableRows(src, "labels", tplan.RowsSpec{GroupBy: []tplan.RowColumn{label.Column()}, Orders: []tplan.RowOrder{{Name: "labels", Terms: []tplan.RowTerm{tplan.Asc(label)}}}}, tplan.SelectColumns(label.Column()))
+	plan := tplan.DefineTableRead(src, "labels", tplan.SelectColumns(label.Column()), tplan.Select().GroupBy(label.Column()).WithList(tplan.ReadListSpec{
+		Orders:     []tplan.RowOrder{{Name: "labels", Terms: []tplan.RowTerm{tplan.Asc(label)}}},
+		ExactCount: true,
+	}))
 	for _, driver := range []string{"pq", "pgx"} {
 		t.Run(driver, func(t *testing.T) {
 			run := authorizedEffectRunner(t, driver, db, pool, "", reg.SQLAuthority(), q.StatementPolicy{}, nil, true)
@@ -221,11 +224,6 @@ func TestGroupedNumericCursorUsesTheDeclaredEquality(t *testing.T) {
 	base := tplan.Select(project...).From(src)
 	_, err = tplan.TryDefineRead(out, "ambiguous", base.GroupBy(amount.Expr()).WithList(list))
 	require.ErrorContains(t, err, "representation of equal GROUP BY values")
-	_, err = tplan.TryDefineRows(out, "ambiguous_rows", src, tplan.RowsSpec{
-		GroupBy: []tplan.RowColumn{amount.Column()}, Orders: orders, Pages: pages,
-	}, project...)
-	require.ErrorContains(t, err, "representation of equal GROUP BY values")
-	// The spelling has its own fixed equality class when it is also grouped.
 	_, err = tplan.TryDefineRead(out, "by_spelling", base.GroupBy(amount.Expr(), spelling).WithList(list))
 	require.NoError(t, err)
 	list.Orders = []tplan.RowOrder{{Name: "amount", Terms: []tplan.RowTerm{tplan.Asc(amount)}}}
