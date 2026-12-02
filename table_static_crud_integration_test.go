@@ -5,8 +5,11 @@ package tabula_test
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -327,4 +330,158 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 	require.Equal(t, "other-tenant", t2Item.Note)
 	_, err = lockByCodeRegion.Bind(directSess).One(ctx, codeRegionArgs{Code: "C1", Region: "us"})
 	require.ErrorIs(t, err, tabula.ErrReadOnly)
+}
+
+type pgTokenID [16]byte
+
+func (id pgTokenID) Value() (driver.Value, error) {
+	var buf [36]byte
+	hex.Encode(buf[0:8], id[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], id[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], id[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], id[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], id[10:16])
+	return string(buf[:]), nil
+}
+
+func (id *pgTokenID) Scan(src any) error {
+	var s string
+	switch v := src.(type) {
+	case string:
+		s = v
+	case []byte:
+		s = string(v)
+	default:
+		return fmt.Errorf("unsupported pgTokenID scan %T", src)
+	}
+	clean := strings.ReplaceAll(s, "-", "")
+	b, err := hex.DecodeString(clean)
+	if err != nil || len(b) != 16 {
+		return fmt.Errorf("invalid pgTokenID %q", s)
+	}
+	copy(id[:], b)
+	return nil
+}
+
+func TestStdSQLPointerValuerWriteRoundTrip(t *testing.T) {
+	db, schema := openIntegrationDB(t)
+	ctx := t.Context()
+
+	tableName := schema + ".ptr_items"
+	_, err := db.ExecContext(ctx, `
+		CREATE TABLE `+tableName+` (
+			id bigserial PRIMARY KEY,
+			code text NOT NULL UNIQUE,
+			own_token uuid NOT NULL,
+			parent_id uuid,
+			origin_id uuid,
+			amount numeric(18,4),
+			note text,
+			released_at timestamptz,
+			version integer NOT NULL DEFAULT 1,
+			deleted_at timestamptz
+		)`)
+	require.NoError(t, err)
+
+	type ptrItem struct {
+		ID         int64      `db:"id,key,serial"`
+		Code       string     `db:"code"`
+		OwnToken   pgTokenID  `db:"own_token"`
+		ParentID   *pgTokenID `db:"parent_id"`
+		OriginID   *pgTokenID `db:"origin_id,once"`
+		Amount     *pgDecimal `db:"amount"`
+		Note       *string    `db:"note"`
+		ReleasedAt *time.Time `db:"released_at"`
+		Version    int        `db:"version,version"`
+		DeletedAt  *time.Time `db:"deleted_at,deleted"`
+	}
+	type codeArgs struct {
+		Code string `db:"code"`
+	}
+
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{
+		TypeFamilies: []tabula.TypeFamily{
+			tabula.TypeFamilyOf[pgTokenID]("uuid"),
+			tabula.TypeFamilyOf[pgDecimal]("numeric"),
+		},
+	})
+	items := tabula.Define(reg, tabula.TableSpec[ptrItem, int64]{Name: tableName, RelationScope: tabula.Global()})
+	lookup := tabula.DefineLookup[ptrItem, int64, codeArgs](items, "by_code", tabula.LookupSpec{Where: []string{"code"}})
+	insPure := tabula.DefineInsert(items, "ins_pure", tabula.InsertSpec{})
+	insRet := tabula.DefineInsert(items, "ins_ret", tabula.InsertSpec{Returning: []string{"id", "parent_id"}})
+	ups := items.DefineUpsert("put_code", tabula.UpsertSpec{Conflict: []string{"code"}, Update: []string{"parent_id", "amount", "note"}})
+
+	runner, err := stdsql.NewRunner(db, stdsql.NoScopePolicy(), stdsql.RunnerOptions{})
+	require.NoError(t, err)
+
+	own := pgTokenID{1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7}
+	parent := pgTokenID{7, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1}
+	amt := pgDecimal("19.2500")
+	note := "stdsql"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	require.NoError(t, runner.Within(ctx, struct{}{}, func(ctx context.Context, s *stdsql.Session[struct{}]) error {
+		r := items.Bind(s)
+		a := ptrItem{Code: "S_NIL", OwnToken: own, Version: 1}
+		require.NoError(t, r.Insert(ctx, &a))
+		b := ptrItem{Code: "S_FULL", OwnToken: own, ParentID: &parent, Amount: &amt, Note: &note, ReleasedAt: &now, Version: 1}
+		require.NoError(t, r.InsertReturning(ctx, &b, "id", "parent_id"))
+		require.NotNil(t, b.ParentID)
+		require.Equal(t, parent, *b.ParentID)
+
+		require.NoError(t, r.InsertMany(ctx, []ptrItem{
+			{Code: "SM_NIL", OwnToken: own, Version: 1},
+			{Code: "SM_FULL", OwnToken: own, ParentID: &parent, Version: 1},
+		}))
+
+		locked, err := r.Lock(ctx, a.ID)
+		require.NoError(t, err)
+		locked.ParentID = &parent
+		locked.Version++
+		require.NoError(t, r.Save(ctx, *locked))
+		locked.ParentID = nil
+		locked.Version++
+		require.NoError(t, r.SaveReturning(ctx, locked, "id", "parent_id"))
+		require.Nil(t, locked.ParentID)
+		locked.Version++
+		locked.DeletedAt = &now
+		require.NoError(t, r.SoftDelete(ctx, *locked))
+
+		u := ptrItem{Code: "SU1", OwnToken: own, Version: 1}
+		_, err = r.Upsert(ctx, ups, &u)
+		require.NoError(t, err)
+		_, err = r.UpsertMany(ctx, ups, []ptrItem{
+			{Code: "SUM_NIL", OwnToken: own, Version: 1},
+			{Code: "SUM_FULL", OwnToken: own, ParentID: &parent, Version: 1},
+		})
+		require.NoError(t, err)
+
+		bi := ptrItem{Code: "SBI_NIL", OwnToken: own, Version: 1}
+		require.NoError(t, insPure.Bind(s).Exec(ctx, &bi))
+		biBatch := []ptrItem{
+			{Code: "SBIB_NIL", OwnToken: own, Version: 1},
+			{Code: "SBIB_FULL", OwnToken: own, ParentID: &parent, Version: 1},
+		}
+		_, err = insRet.Bind(s).ExecMany(ctx, biBatch)
+		require.NoError(t, err)
+		require.Nil(t, biBatch[0].ParentID)
+		require.NotNil(t, biBatch[1].ParentID)
+		require.Equal(t, parent, *biBatch[1].ParentID)
+
+		gotNil, err := lookup.Bind(s).One(ctx, codeArgs{Code: "SBI_NIL"})
+		require.NoError(t, err)
+		require.Nil(t, gotNil.ParentID)
+
+		gotFull, err := lookup.Bind(s).One(ctx, codeArgs{Code: "S_FULL"})
+		require.NoError(t, err)
+		require.NotNil(t, gotFull.ParentID)
+		require.Equal(t, parent, *gotFull.ParentID)
+		require.NotNil(t, gotFull.Amount)
+		require.Equal(t, amt, *gotFull.Amount)
+		return nil
+	}))
 }

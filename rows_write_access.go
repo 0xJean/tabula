@@ -9,7 +9,15 @@ import (
 )
 
 func (r *Rows[T, K, S]) Args(row T) []any {
-	return r.targets(&row, r.t.stmt.insertColumns)
+	return r.writeArgs(&row, r.t.stmt.insertColumns)
+}
+
+func (r *Rows[T, K, S]) writeArgs(row *T, idx []int) []any {
+	out := make([]any, len(idx))
+	for n, i := range idx {
+		out[n] = r.t.cols[i].writeArg(row)
+	}
+	return out
 }
 
 func (r *Rows[T, K, S]) readOnly() bool {
@@ -80,7 +88,7 @@ func (r *Rows[T, K, S]) rowScope(row *T) S {
 func (r *Rows[T, K, S]) onceValues(row *T) ([]driver.Value, error) {
 	out := make([]driver.Value, len(r.t.stmt.onceColumns))
 	for n, i := range r.t.stmt.onceColumns {
-		v, err := driver.DefaultParameterConverter.ConvertValue(r.t.cols[i].target(row))
+		v, err := driver.DefaultParameterConverter.ConvertValue(r.t.cols[i].writeArg(row))
 		if err != nil {
 			return nil, err
 		}

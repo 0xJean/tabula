@@ -232,7 +232,7 @@ func (b *BoundInsert[T, K, S]) checkRowScope(row *T) error {
 func (b *BoundInsert[T, K, S]) rowArgs(row T) []any {
 	out := make([]any, len(b.p.t.stmt.insertColumns))
 	for i, colIdx := range b.p.t.stmt.insertColumns {
-		out[i] = b.p.t.cols[colIdx].target(&row)
+		out[i] = b.p.t.cols[colIdx].writeArg(&row)
 	}
 	return out
 }

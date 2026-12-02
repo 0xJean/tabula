@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -1308,4 +1311,270 @@ func TestUpsertConflictNullabilityPredicates(t *testing.T) {
 		_, err = insTbl.TryDefineUpsert("ins_only_pred", UpsertSpec{ConflictIsNotNull: []string{"ext_key"}})
 		require.ErrorIs(t, err, ErrOperationDenied)
 	})
+}
+
+type tokenID [16]byte
+
+func (id tokenID) Value() (driver.Value, error) {
+	var buf [36]byte
+	hex.Encode(buf[0:8], id[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], id[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], id[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], id[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], id[10:16])
+	return string(buf[:]), nil
+}
+
+func (id *tokenID) Scan(src any) error {
+	var s string
+	switch v := src.(type) {
+	case string:
+		s = v
+	case []byte:
+		s = string(v)
+	default:
+		return fmt.Errorf("unsupported tokenID scan %T", src)
+	}
+	clean := strings.ReplaceAll(s, "-", "")
+	b, err := hex.DecodeString(clean)
+	if err != nil || len(b) != 16 {
+		return fmt.Errorf("invalid tokenID %q", s)
+	}
+	copy(id[:], b)
+	return nil
+}
+
+type ptrOnlyValuer struct {
+	s string
+}
+
+func (p *ptrOnlyValuer) Value() (driver.Value, error) {
+	if p == nil {
+		return nil, errors.New("nil ptrOnlyValuer")
+	}
+	return p.s, nil
+}
+
+func (p *ptrOnlyValuer) Scan(src any) error {
+	switch v := src.(type) {
+	case string:
+		p.s = v
+	case []byte:
+		p.s = string(v)
+	default:
+		return fmt.Errorf("unsupported ptrOnlyValuer scan %T", src)
+	}
+	return nil
+}
+
+type registeredTag struct {
+	v string
+}
+
+type registeredTagCodec struct {
+	p *registeredTag
+}
+
+func (c registeredTagCodec) Scan(src any) error {
+	switch v := src.(type) {
+	case string:
+		c.p.v = v
+	case []byte:
+		c.p.v = string(v)
+	default:
+		return fmt.Errorf("unsupported registeredTag scan %T", src)
+	}
+	return nil
+}
+
+func (c registeredTagCodec) Value() (driver.Value, error) { return c.p.v, nil }
+
+func TestPointerValuerWriteArgUnwrapping(t *testing.T) {
+	reg := NewRegistry(RegistryConfig[struct{}]{
+		TypeFamilies: []TypeFamily{
+			TypeFamilyOf[tokenID]("uuid"),
+			TypeFamilyOf[customNumeric]("numeric"),
+			TypeFamilyOf[ptrOnlyValuer]("text"),
+			TypeFamilyOf[registeredTag]("text"),
+		},
+	})
+	RegisterType(reg, func(p *registeredTag) any { return registeredTagCodec{p: p} })
+
+	type ptrRow struct {
+		ID         int64          `db:"id,key,serial"`
+		Code       string         `db:"code"`
+		OwnToken   tokenID        `db:"own_token"`
+		ParentID   *tokenID       `db:"parent_id"`
+		OriginID   *tokenID       `db:"origin_id,once"`
+		Amount     *customNumeric `db:"amount"`
+		Note       *string        `db:"note"`
+		Count      *int64         `db:"count"`
+		ReleasedAt *time.Time     `db:"released_at"`
+		PtrVal     *ptrOnlyValuer `db:"ptr_val"`
+		RegTag     *registeredTag `db:"reg_tag"`
+		ExtraRef   *tokenID       `db:"-"`
+		Version    int            `db:"version,version"`
+		DeletedAt  *time.Time     `db:"deleted_at,deleted"`
+	}
+
+	tbl := Define(reg, TableSpec[ptrRow, int64]{
+		Name:          "public.items",
+		RelationScope: Global(),
+		Columns: []Column[ptrRow]{
+			Col("extra_ref", func(r *ptrRow) any { return &r.ExtraRef }),
+		},
+	})
+	insPure := DefineInsert(tbl, "ins_pure", InsertSpec{})
+	insRet := DefineInsert(tbl, "ins_ret", InsertSpec{Returning: []string{"id", "parent_id"}})
+	ups := tbl.DefineUpsert("put_code", UpsertSpec{Conflict: []string{"code"}, Update: []string{"parent_id", "amount", "note"}})
+
+	verifyDriverSafe := func(args []any) {
+		t.Helper()
+		for i, a := range args {
+			if a == nil {
+				continue
+			}
+			rv := reflect.ValueOf(a)
+			if rv.Kind() == reflect.Pointer && rv.Elem().Kind() == reflect.Pointer {
+				t.Fatalf("arg[%d] is a double pointer %T", i, a)
+			}
+			if v, ok := a.(driver.Valuer); ok {
+				_, err := v.Value()
+				require.NoError(t, err, "arg[%d] (%T) Value() failed", i, a)
+			}
+		}
+	}
+
+	own := tokenID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	parent := tokenID{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	origin := tokenID{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}
+	extra := tokenID{7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7}
+	amt := customNumeric("12.3400")
+	note := "hello"
+	cnt := int64(99)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pv := ptrOnlyValuer{s: "pv1"}
+	rt := registeredTag{v: "tag1"}
+
+	nilRow := ptrRow{ID: 1, Code: "NIL", OwnToken: own, Version: 1}
+	fullRow := ptrRow{
+		ID: 2, Code: "FULL", OwnToken: own, ParentID: &parent, OriginID: &origin,
+		Amount: &amt, Note: &note, Count: &cnt, ReleasedAt: &now,
+		PtrVal: &pv, RegTag: &rt, ExtraRef: &extra, Version: 1,
+	}
+
+	sess := &plainFakeSession[struct{}]{execRows: 1}
+	rows := tbl.Bind(sess)
+
+	nilArgs := rows.Args(nilRow)
+	verifyDriverSafe(nilArgs)
+	require.Nil(t, nilArgs[2])
+	require.Nil(t, nilArgs[3])
+	require.Nil(t, nilArgs[4])
+	require.Nil(t, nilArgs[5])
+	require.Nil(t, nilArgs[6])
+	require.Nil(t, nilArgs[7])
+	require.Nil(t, nilArgs[8])
+	require.Nil(t, nilArgs[9])
+	require.Nil(t, nilArgs[11])
+
+	fullArgs := rows.Args(fullRow)
+	verifyDriverSafe(fullArgs)
+	require.Equal(t, parent, fullArgs[2])
+	require.Equal(t, origin, fullArgs[3])
+	require.Equal(t, amt, fullArgs[4])
+	require.Equal(t, &note, fullArgs[5])
+	require.Equal(t, &cnt, fullArgs[6])
+	require.Equal(t, &now, fullArgs[7])
+	require.Equal(t, &pv, fullArgs[8])
+	require.IsType(t, registeredTagCodec{}, fullArgs[9])
+	require.Equal(t, extra, fullArgs[11])
+
+	sess.scanFn = func(dest ...any) error {
+		if len(dest) == 1 {
+			*dest[0].(*int64) = 10
+		} else if len(dest) == 2 {
+			*dest[0].(*int64) = 10
+			*dest[1].(**tokenID) = nil
+		}
+		return nil
+	}
+	rNil := nilRow
+	require.NoError(t, rows.Insert(t.Context(), &rNil))
+	verifyDriverSafe(sess.lastArgs)
+	rFull := fullRow
+	require.NoError(t, rows.Insert(t.Context(), &rFull))
+	verifyDriverSafe(sess.lastArgs)
+
+	require.NoError(t, rows.InsertReturning(t.Context(), &rNil, "id", "parent_id"))
+	verifyDriverSafe(sess.lastArgs)
+	require.Nil(t, rNil.ParentID)
+
+	sess.execRows = 2
+	require.NoError(t, rows.InsertMany(t.Context(), []ptrRow{nilRow, fullRow}))
+	verifyDriverSafe(sess.lastArgs)
+	_, err := rows.UpsertMany(t.Context(), ups, []ptrRow{nilRow, fullRow})
+	require.NoError(t, err)
+	verifyDriverSafe(sess.lastArgs)
+
+	sess.execRows = 1
+	_, err = rows.Upsert(t.Context(), ups, &rNil)
+	require.NoError(t, err)
+	verifyDriverSafe(sess.lastArgs)
+	_, err = rows.Upsert(t.Context(), ups, &rFull)
+	require.NoError(t, err)
+	verifyDriverSafe(sess.lastArgs)
+
+	require.NoError(t, rows.Save(t.Context(), nilRow))
+	verifyDriverSafe(sess.lastArgs)
+	require.NoError(t, rows.Save(t.Context(), fullRow))
+	verifyDriverSafe(sess.lastArgs)
+
+	require.NoError(t, rows.SaveReturning(t.Context(), &rNil, "id", "parent_id"))
+	verifyDriverSafe(sess.lastArgs)
+
+	softRow := nilRow
+	softRow.DeletedAt = &now
+	require.NoError(t, rows.SoftDelete(t.Context(), softRow))
+	verifyDriverSafe(sess.lastArgs)
+
+	rows.remember(nilRow)
+	require.NoError(t, rows.unchanged(t.Context(), nilRow))
+	rows.remember(fullRow)
+	require.NoError(t, rows.unchanged(t.Context(), fullRow))
+	changedOnce := fullRow
+	changedOnce.OriginID = nil
+	require.ErrorIs(t, rows.unchanged(t.Context(), changedOnce), ErrOnce)
+
+	require.NoError(t, insPure.Bind(sess).Exec(t.Context(), &rNil))
+	verifyDriverSafe(sess.lastArgs)
+	require.NoError(t, insPure.Bind(sess).Exec(t.Context(), &rFull))
+	verifyDriverSafe(sess.lastArgs)
+	_, err = insPure.Bind(sess).ExecMany(t.Context(), []ptrRow{nilRow, fullRow})
+	require.NoError(t, err)
+	verifyDriverSafe(sess.lastArgs)
+
+	require.NoError(t, insRet.Bind(sess).Exec(t.Context(), &rNil))
+	verifyDriverSafe(sess.lastArgs)
+	_, err = insRet.Bind(sess).ExecMany(t.Context(), []ptrRow{nilRow, fullRow})
+	require.NoError(t, err)
+	verifyDriverSafe(sess.lastArgs)
+
+	var scanTarget *registeredTag
+	codec := wrapPtrType(reflect.TypeFor[registeredTag](), func(p any) any { return registeredTagCodec{p: p.(*registeredTag)} })(&scanTarget).(*ptrTypeCodec)
+	vNil, err := codec.Value()
+	require.NoError(t, err)
+	require.Nil(t, vNil)
+	require.NoError(t, codec.Scan("tag-scanned"))
+	require.NotNil(t, scanTarget)
+	require.Equal(t, "tag-scanned", scanTarget.v)
+	vNonNil, err := codec.Value()
+	require.NoError(t, err)
+	require.Equal(t, "tag-scanned", vNonNil)
+	require.NoError(t, codec.Scan(nil))
+	require.Nil(t, scanTarget)
 }

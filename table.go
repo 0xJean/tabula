@@ -83,8 +83,17 @@ type column[T any] struct {
 	nullable        bool
 	needsColumnType bool
 	target          func(*T) any
+	arg             func(*T) any
 	field           func(*T) any
 	wrap            func(any) any
+	argWrap         func(any) any
+}
+
+func (c column[T]) writeArg(row *T) any {
+	if c.arg != nil {
+		return c.arg(row)
+	}
+	return c.target(row)
 }
 
 type Definition struct {
@@ -271,7 +280,7 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 	if t.reg.scopeType != nil && f.Type == t.reg.scopeType && r != planrt.RoleScope {
 		return fail("column %s: %s maps only the scope column", name, t.reg.scopeType)
 	}
-	wrap, isRaw, err := t.reg.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
+	wrap, argWrap, isRaw, err := t.reg.resolveColumnCodecs(f.Type, options["json"], options["zero"], options["array"])
 	if err != nil {
 		return fail("column %s: %w", name, err)
 	}
@@ -289,7 +298,10 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 		isJSON: options["json"], isArray: options["array"], coalesceLit: coalesceLit, field: field,
 		goType: f.Type, nullable: isNullableGoType(f.Type) || options["zero"] || options["array"] || options["coalesce"],
 		needsColumnType: options["json"] || options["array"],
-		target:          composeTarget(field, wrap, isRaw), wrap: wrap,
+		target:          composeTarget(field, wrap, isRaw),
+		arg:             composeTarget(field, argWrap, isRaw && f.Type.Kind() != reflect.Pointer),
+		wrap:            wrap,
+		argWrap:         argWrap,
 	}, fail)
 }
 

@@ -181,16 +181,21 @@ func (d *descriptor[T, S]) escape(c Column[T], fail func(string, ...any) error) 
 		return fail("Col %q needs a name and an address", c.Name)
 	}
 	target := c.Addr
+	arg := c.Addr
+	argWrap := raw
 	vt := reflect.TypeOf(c.Addr(new(T)))
 	if !scanner(vt) {
 		if vt == nil || vt.Kind() != reflect.Pointer {
 			return fail("column %s: Col must address a field, got %v", c.Name, vt)
 		}
-		wrap, err := d.reg.Resolve(vt.Elem(), false, false)
+		ft := vt.Elem()
+		wrap, aw, isRaw, err := d.reg.resolveColumnCodecs(ft, false, false, false)
 		if err != nil {
 			return fail("column %s: %w", c.Name, err)
 		}
-		target = func(row *T) any { return wrap(c.Addr(row)) }
+		target = composeTarget(c.Addr, wrap, isRaw)
+		arg = composeTarget(c.Addr, aw, isRaw && ft.Kind() != reflect.Pointer)
+		argWrap = aw
 	}
 	held := vt
 	if held.Kind() == reflect.Pointer {
@@ -205,7 +210,10 @@ func (d *descriptor[T, S]) escape(c Column[T], fail func(string, ...any) error) 
 		}
 	}
 	nullable := isNullableGoType(held) || c.coalesce
-	return d.add(column[T]{name: c.Name, once: c.once, secret: c.secret, coalesceLit: coalesceLit, target: target, goType: held, nullable: nullable}, fail)
+	return d.add(column[T]{
+		name: c.Name, once: c.once, secret: c.secret, coalesceLit: coalesceLit,
+		target: target, arg: arg, argWrap: argWrap, goType: held, nullable: nullable,
+	}, fail)
 }
 
 func (d *descriptor[T, S]) add(c column[T], fail func(string, ...any) error) error {

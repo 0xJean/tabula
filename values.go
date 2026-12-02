@@ -76,48 +76,155 @@ func composeTarget[T any](field func(*T) any, wrap func(any) any, isRaw bool) fu
 }
 
 func (r *Registry[S]) resolveTarget(ft reflect.Type, jsonOption, zeroOption, arrayOption bool) (func(any) any, bool, error) {
+	targetWrap, _, isRaw, err := r.resolveColumnCodecs(ft, jsonOption, zeroOption, arrayOption)
+	return targetWrap, isRaw, err
+}
+
+func (r *Registry[S]) resolveColumnCodecs(ft reflect.Type, jsonOption, zeroOption, arrayOption bool) (targetWrap, argWrap func(any) any, isRaw bool, err error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	switch {
 	case arrayOption:
 		if r.arrayColFn == nil {
-			return nil, false, fmt.Errorf("array option requires RegistryConfig.ArrayColumn for type %s", ft)
+			return nil, nil, false, fmt.Errorf("array option requires RegistryConfig.ArrayColumn for type %s", ft)
 		}
 		fn, err := r.arrayColFn(ft)
-		return fn, false, err
+		return fn, fn, false, err
 	case jsonOption:
-		return JSON, false, nil
+		return JSON, JSON, false, nil
 	case zeroOption:
 		if wrap, ok := r.zeros[ft]; ok {
-			return wrap, false, nil
+			return wrap, wrap, false, nil
 		}
-		return nil, false, fmt.Errorf("zero option has no registered type %s", ft)
+		return nil, nil, false, fmt.Errorf("zero option has no registered type %s", ft)
 	}
 	if wrap, ok := r.types[ft]; ok {
-		return wrap, false, nil
+		return wrap, wrap, false, nil
+	}
+	if ft.Kind() == reflect.Pointer {
+		if elemWrap, ok := r.types[ft.Elem()]; ok {
+			return wrapPtrType(ft.Elem(), elemWrap), ptrRegisteredArgWrap(elemWrap), false, nil
+		}
 	}
 	base := ft
 	if base.Kind() == reflect.Pointer {
 		base = base.Elem()
 	}
-	if scanner(reflect.PointerTo(base)) && reflect.PointerTo(base).Implements(valuerType) {
-		return raw, true, nil
-	}
-	switch base.Kind() {
-	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64, reflect.String:
-		return raw, true, nil
-	case reflect.Slice:
-		if base.Elem().Kind() == reflect.Uint8 {
-			return raw, true, nil
-		}
-	case reflect.Struct:
-		if base == timeType {
-			return raw, true, nil
+	supported := scanner(reflect.PointerTo(base)) && reflect.PointerTo(base).Implements(valuerType)
+	if !supported {
+		switch base.Kind() {
+		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+			reflect.Float32, reflect.Float64, reflect.String:
+			supported = true
+		case reflect.Slice:
+			supported = base.Elem().Kind() == reflect.Uint8
+		case reflect.Struct:
+			supported = base == timeType
 		}
 	}
-	return nil, false, fmt.Errorf("unsupported Go type %s (implement sql.Scanner and driver.Valuer, or use json/zero)", ft)
+	if !supported {
+		return nil, nil, false, fmt.Errorf("unsupported Go type %s (implement sql.Scanner and driver.Valuer, or use json/zero)", ft)
+	}
+	if ft.Kind() == reflect.Pointer {
+		return raw, rawPtrArgWrap(ft, base), true, nil
+	}
+	return raw, raw, true, nil
+}
+
+func ptrRegisteredArgWrap(elemWrap func(any) any) func(any) any {
+	return func(p any) any {
+		ptr := reflect.ValueOf(p).Elem()
+		if ptr.IsNil() {
+			return nil
+		}
+		return elemWrap(ptr.Interface())
+	}
+}
+
+func rawPtrArgWrap(ft, base reflect.Type) func(any) any {
+	if base.Implements(valuerType) {
+		return func(p any) any {
+			ptr := reflect.ValueOf(p).Elem()
+			if ptr.IsNil() {
+				return nil
+			}
+			return ptr.Elem().Interface()
+		}
+	}
+	switch ft {
+	case reflect.TypeFor[*string]():
+		return func(p any) any {
+			if v := *p.(**string); v != nil {
+				return v
+			}
+			return nil
+		}
+	case reflect.TypeFor[*int64]():
+		return func(p any) any {
+			if v := *p.(**int64); v != nil {
+				return v
+			}
+			return nil
+		}
+	case reflect.TypeFor[*time.Time]():
+		return func(p any) any {
+			if v := *p.(**time.Time); v != nil {
+				return v
+			}
+			return nil
+		}
+	}
+	return func(p any) any {
+		ptr := reflect.ValueOf(p).Elem()
+		if ptr.IsNil() {
+			return nil
+		}
+		return ptr.Interface()
+	}
+}
+
+type ptrTypeCodec struct {
+	elem     reflect.Type
+	elemWrap func(any) any
+	dst      any
+}
+
+func wrapPtrType(elem reflect.Type, elemWrap func(any) any) func(any) any {
+	return func(p any) any {
+		return &ptrTypeCodec{elem: elem, elemWrap: elemWrap, dst: p}
+	}
+}
+
+func (c *ptrTypeCodec) Scan(src any) error {
+	dv := reflect.ValueOf(c.dst).Elem()
+	if src == nil {
+		dv.SetZero()
+		return nil
+	}
+	v := reflect.New(c.elem)
+	wrapped := c.elemWrap(v.Interface())
+	sc, ok := wrapped.(sql.Scanner)
+	if !ok {
+		return fmt.Errorf("tabula: registered type %s wrapper %T does not implement sql.Scanner", c.elem, wrapped)
+	}
+	if err := sc.Scan(src); err != nil {
+		return err
+	}
+	dv.Set(v)
+	return nil
+}
+
+func (c *ptrTypeCodec) Value() (driver.Value, error) {
+	ptr := reflect.ValueOf(c.dst).Elem()
+	if ptr.IsNil() {
+		return nil, nil
+	}
+	wrapped := c.elemWrap(ptr.Interface())
+	if val, ok := wrapped.(driver.Valuer); ok {
+		return val.Value()
+	}
+	return driver.DefaultParameterConverter.ConvertValue(wrapped)
 }
 
 func scanner(t reflect.Type) bool { return t != nil && t.Implements(scannerType) }

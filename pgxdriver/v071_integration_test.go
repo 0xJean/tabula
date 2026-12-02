@@ -6,9 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -409,6 +411,285 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		changed, err = items.Bind(s).Upsert(ctx, upsertPartial, &nullB)
 		require.NoError(t, err)
 		require.True(t, changed)
+		return nil
+	}))
+}
+
+type pgxTokenID [16]byte
+
+func (id pgxTokenID) Value() (driver.Value, error) {
+	var buf [36]byte
+	hex.Encode(buf[0:8], id[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], id[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], id[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], id[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], id[10:16])
+	return string(buf[:]), nil
+}
+
+func (id *pgxTokenID) Scan(src any) error {
+	var s string
+	switch v := src.(type) {
+	case string:
+		s = v
+	case []byte:
+		if len(v) == 16 {
+			copy(id[:], v)
+			return nil
+		}
+		s = string(v)
+	case [16]byte:
+		copy(id[:], v[:])
+		return nil
+	default:
+		return fmt.Errorf("unsupported pgxTokenID scan %T", src)
+	}
+	clean := strings.ReplaceAll(s, "-", "")
+	b, err := hex.DecodeString(clean)
+	if err != nil || len(b) != 16 {
+		return fmt.Errorf("invalid pgxTokenID %q", s)
+	}
+	copy(id[:], b)
+	return nil
+}
+
+type pgxRegLabel struct {
+	s string
+}
+
+type pgxRegLabelCodec struct {
+	p *pgxRegLabel
+}
+
+func (c pgxRegLabelCodec) Scan(src any) error {
+	switch v := src.(type) {
+	case string:
+		c.p.s = v
+	case []byte:
+		c.p.s = string(v)
+	default:
+		return fmt.Errorf("unsupported pgxRegLabel scan %T", src)
+	}
+	return nil
+}
+
+func (c pgxRegLabelCodec) Value() (driver.Value, error) { return c.p.s, nil }
+
+func TestPGXPointerValuerWriteAndCopyFrom(t *testing.T) {
+	dsn := os.Getenv("TABULA_TEST_DSN")
+	require.NotEmpty(t, dsn, "TABULA_TEST_DSN is required for integration tests")
+	ctx := t.Context()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	ns := fmt.Sprintf("tabula_ptr_%d", time.Now().UnixNano())
+	table := ns + ".items"
+	_, err = pool.Exec(ctx, "CREATE SCHEMA "+ns)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP SCHEMA "+ns+" CASCADE") })
+	_, err = pool.Exec(ctx, `CREATE TABLE `+table+` (
+		id bigserial PRIMARY KEY,
+		code text NOT NULL UNIQUE,
+		own_token uuid NOT NULL,
+		parent_id uuid,
+		origin_id uuid,
+		amount numeric(18,4),
+		note text,
+		reg_label text,
+		released_at timestamptz,
+		version integer NOT NULL DEFAULT 1,
+		deleted_at timestamptz
+	)`)
+	require.NoError(t, err)
+
+	type ptrItem struct {
+		ID         int64        `db:"id,key,serial"`
+		Code       string       `db:"code"`
+		OwnToken   pgxTokenID   `db:"own_token"`
+		ParentID   *pgxTokenID  `db:"parent_id"`
+		OriginID   *pgxTokenID  `db:"origin_id,once"`
+		Amount     *pgxDecimal  `db:"amount"`
+		Note       *string      `db:"note"`
+		RegLabel   *pgxRegLabel `db:"reg_label"`
+		ReleasedAt *time.Time   `db:"released_at"`
+		Version    int          `db:"version,version"`
+		DeletedAt  *time.Time   `db:"deleted_at,deleted"`
+	}
+	type codeArgs struct {
+		Code string `db:"code"`
+	}
+
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{
+		ArrayColumn: pgxdriver.ArrayColumn,
+		TypeFamilies: []tabula.TypeFamily{
+			tabula.TypeFamilyOf[pgxTokenID]("uuid"),
+			tabula.TypeFamilyOf[pgxDecimal]("numeric"),
+			tabula.TypeFamilyOf[pgxRegLabel]("text"),
+		},
+	})
+	tabula.RegisterType(reg, func(p *pgxRegLabel) any { return pgxRegLabelCodec{p: p} })
+
+	items := tabula.Define(reg, tabula.TableSpec[ptrItem, int64]{
+		Name:          table,
+		RelationScope: tabula.Global(),
+		Order:         "id ASC",
+	})
+	lookupByCode := tabula.DefineLookup[ptrItem, int64, codeArgs](items, "by_code", tabula.LookupSpec{Where: []string{"code"}})
+	lookupIncDel := tabula.DefineLookup[ptrItem, int64, codeArgs](items, "by_code_any", tabula.LookupSpec{Where: []string{"code"}, IncludeDeleted: true})
+	insPure := tabula.DefineInsert(items, "ins_pure", tabula.InsertSpec{})
+	insRet := tabula.DefineInsert(items, "ins_ret", tabula.InsertSpec{Returning: []string{"id", "parent_id"}})
+	ups := items.DefineUpsert("put_code", tabula.UpsertSpec{
+		Conflict:  []string{"code"},
+		Update:    []string{"parent_id", "amount", "note", "reg_label", "released_at"},
+		Returning: []string{"id", "parent_id"},
+	})
+
+	runner, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{})
+	require.NoError(t, err)
+
+	own := pgxTokenID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	parent := pgxTokenID{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	origin := pgxTokenID{10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160}
+	amt := pgxDecimal("42.5000")
+	note := "non-nil"
+	lbl := pgxRegLabel{s: "reg-1"}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	require.NoError(t, runner.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error {
+		r := items.Bind(s)
+
+		insNil := ptrItem{Code: "INS_NIL", OwnToken: own, Version: 1}
+		require.NoError(t, r.Insert(ctx, &insNil))
+		require.Positive(t, insNil.ID)
+
+		insFull := ptrItem{
+			Code: "INS_FULL", OwnToken: own, ParentID: &parent, OriginID: &origin,
+			Amount: &amt, Note: &note, RegLabel: &lbl, ReleasedAt: &now, Version: 1,
+		}
+		require.NoError(t, r.InsertReturning(ctx, &insFull, "id", "parent_id"))
+		require.Positive(t, insFull.ID)
+		require.NotNil(t, insFull.ParentID)
+		require.Equal(t, parent, *insFull.ParentID)
+
+		require.NoError(t, r.InsertMany(ctx, []ptrItem{
+			{Code: "MANY_NIL", OwnToken: own, Version: 1},
+			{Code: "MANY_FULL", OwnToken: own, ParentID: &parent, Amount: &amt, Note: &note, RegLabel: &lbl, ReleasedAt: &now, Version: 1},
+		}))
+
+		locked, err := r.Lock(ctx, insNil.ID)
+		require.NoError(t, err)
+		require.NotNil(t, locked)
+		require.Nil(t, locked.ParentID)
+		require.Nil(t, locked.OriginID)
+		locked.ParentID = &parent
+		locked.Amount = &amt
+		locked.Note = &note
+		locked.RegLabel = &lbl
+		locked.ReleasedAt = &now
+		locked.Version++
+		require.NoError(t, r.Save(ctx, *locked))
+
+		locked.ParentID = nil
+		locked.Amount = nil
+		locked.Note = nil
+		locked.RegLabel = nil
+		locked.ReleasedAt = nil
+		locked.Version++
+		require.NoError(t, r.SaveReturning(ctx, locked, "id", "parent_id"))
+		require.Nil(t, locked.ParentID)
+
+		softRow := *locked
+		softRow.Version++
+		softRow.DeletedAt = &now
+		require.NoError(t, r.SoftDelete(ctx, softRow))
+
+		upsRow := ptrItem{Code: "UPS1", OwnToken: own, Version: 1}
+		changed, err := r.Upsert(ctx, ups, &upsRow)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Nil(t, upsRow.ParentID)
+
+		upsRow.ParentID = &parent
+		upsRow.Amount = &amt
+		upsRow.Note = &note
+		upsRow.RegLabel = &lbl
+		upsRow.ReleasedAt = &now
+		changed, err = r.Upsert(ctx, ups, &upsRow)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.NotNil(t, upsRow.ParentID)
+		require.Equal(t, parent, *upsRow.ParentID)
+
+		nUps, err := r.UpsertMany(ctx, ups, []ptrItem{
+			{Code: "UPSM_NIL", OwnToken: own, Version: 1},
+			{Code: "UPSM_FULL", OwnToken: own, ParentID: &parent, Amount: &amt, Version: 1},
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, nUps)
+
+		biNil := ptrItem{Code: "BI_NIL", OwnToken: own, Version: 1}
+		require.NoError(t, insPure.Bind(s).Exec(ctx, &biNil))
+		biFull := ptrItem{Code: "BI_FULL", OwnToken: own, ParentID: &parent, Amount: &amt, Note: &note, RegLabel: &lbl, ReleasedAt: &now, Version: 1}
+		require.NoError(t, insRet.Bind(s).Exec(ctx, &biFull))
+		require.Positive(t, biFull.ID)
+		require.NotNil(t, biFull.ParentID)
+		require.Equal(t, parent, *biFull.ParentID)
+
+		biBatch := []ptrItem{
+			{Code: "BIB_NIL", OwnToken: own, Version: 1},
+			{Code: "BIB_FULL", OwnToken: own, ParentID: &parent, Amount: &amt, Version: 1},
+		}
+		nBI, err := insRet.Bind(s).ExecMany(ctx, biBatch)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, nBI)
+		require.Nil(t, biBatch[0].ParentID)
+		require.NotNil(t, biBatch[1].ParentID)
+		require.Equal(t, parent, *biBatch[1].ParentID)
+
+		copied, err := pgxdriver.CopyFrom(ctx, s, items, []ptrItem{
+			{Code: "COPY_NIL", OwnToken: own, Version: 1},
+			{Code: "COPY_FULL", OwnToken: own, ParentID: &parent, OriginID: &origin, Amount: &amt, Note: &note, RegLabel: &lbl, ReleasedAt: &now, Version: 1},
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, copied)
+
+		gotSoft, err := lookupIncDel.Bind(s).One(ctx, codeArgs{Code: "INS_NIL"})
+		require.NoError(t, err)
+		require.Nil(t, gotSoft.ParentID)
+		require.NotNil(t, gotSoft.DeletedAt)
+
+		for _, code := range []string{"MANY_NIL", "UPSM_NIL", "BI_NIL", "BIB_NIL", "COPY_NIL"} {
+			got, err := lookupByCode.Bind(s).One(ctx, codeArgs{Code: code})
+			require.NoError(t, err, code)
+			require.Equal(t, own, got.OwnToken, code)
+			require.Nil(t, got.ParentID, code)
+			require.Nil(t, got.Amount, code)
+			require.Nil(t, got.Note, code)
+			require.Nil(t, got.RegLabel, code)
+			require.Nil(t, got.ReleasedAt, code)
+		}
+
+		for _, code := range []string{"INS_FULL", "MANY_FULL", "UPS1", "BI_FULL", "COPY_FULL"} {
+			got, err := lookupByCode.Bind(s).One(ctx, codeArgs{Code: code})
+			require.NoError(t, err, code)
+			require.Equal(t, own, got.OwnToken, code)
+			require.NotNil(t, got.ParentID, code)
+			require.Equal(t, parent, *got.ParentID, code)
+			require.NotNil(t, got.Amount, code)
+			require.Equal(t, amt, *got.Amount, code)
+			require.NotNil(t, got.Note, code)
+			require.Equal(t, note, *got.Note, code)
+			require.NotNil(t, got.RegLabel, code)
+			require.Equal(t, lbl, *got.RegLabel, code)
+			require.NotNil(t, got.ReleasedAt, code)
+			require.True(t, now.Equal(*got.ReleasedAt), code)
+		}
 		return nil
 	}))
 }

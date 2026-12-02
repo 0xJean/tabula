@@ -100,7 +100,7 @@ func (r *Rows[T, K, S]) batchValues(chunk []T, mask []bool) (string, []any, []bo
 			if j > 0 {
 				b.WriteString(", ")
 			}
-			args = append(args, r.t.cols[col].target(&chunk[i]))
+			args = append(args, r.t.cols[col].writeArg(&chunk[i]))
 			b.WriteByte('$')
 			b.WriteString(strconv.Itoa(len(args)))
 		}
@@ -117,7 +117,7 @@ func (r *Rows[T, K, S]) Save(ctx context.Context, row T) error {
 	if err := r.unchanged(ctx, row); err != nil {
 		return err
 	}
-	args, secret := r.saveArgs(&row)
+	args, secret := r.saveArgs(row)
 	_, err := r.execWrite(ctx, "save", r.fixedMeta("update", false), r.t.stmt.update, args, secret, 1, 1, r.t.reg.conflictErr())
 	return err
 }
@@ -141,7 +141,7 @@ func (r *Rows[T, K, S]) SaveReturning(ctx context.Context, row *T, columns ...st
 		query = r.t.stmt.update + " RETURNING " + r.t.columnList(idx)
 		meta = stmtMeta{key: r.t.name + ".save_returning"}
 	}
-	args, secret := r.saveArgs(row)
+	args, secret := r.saveArgs(*row)
 	_, err := r.returning(ctx, "save_returning", meta, query, args, secret, r.t.reg.conflictErr(), r.targets(row, idx)...)
 	return err
 }
@@ -175,20 +175,19 @@ func (r *Rows[T, K, S]) Delete(ctx context.Context, key K) error {
 	return err
 }
 
-func (r *Rows[T, K, S]) saveArgs(row *T) ([]any, []bool) {
-	addrs := r.addrs(row)
+func (r *Rows[T, K, S]) saveArgs(row T) ([]any, []bool) {
 	args := make([]any, 0, len(r.t.keys)+1+len(r.t.stmt.setColumns))
 	secret := make([]bool, 0, cap(args))
 	for _, keyIdx := range r.t.keys {
-		args = append(args, addrs[keyIdx])
+		args = append(args, r.t.cols[keyIdx].writeArg(&row))
 		secret = append(secret, r.t.cols[keyIdx].secret)
 	}
 	if r.t.scope >= 0 {
-		args = append(args, r.t.reg.scopeValue(r.rowScope(row)))
+		args = append(args, r.t.reg.scopeValue(r.rowScope(&row)))
 		secret = append(secret, r.t.cols[r.t.scope].secret)
 	}
 	for _, i := range r.t.stmt.setColumns {
-		args = append(args, addrs[i])
+		args = append(args, r.t.cols[i].writeArg(&row))
 		secret = append(secret, r.t.cols[i].secret)
 	}
 	return args, secret
