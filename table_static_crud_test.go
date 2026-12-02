@@ -1030,3 +1030,282 @@ func TestStaticTablePlansDirectSessionAndNilSafety(t *testing.T) {
 	_, err = strictLookup.Bind(sess).One(t.Context(), codeArgs{Code: "A1"})
 	require.ErrorIs(t, err, ErrStatementAuthority)
 }
+
+func TestDefineInsertValidationAndExecution(t *testing.T) {
+	reg := newTestArrayRegistry(RegistryConfig[customTenant]{
+		ScopeID:      func(s customTenant) any { return string(s) },
+		Deny:         DenyLegacySQL | DenyUnscopedWrites,
+		TypeFamilies: []TypeFamily{TypeFamilyOf[customNumeric]("numeric")},
+	})
+	tbl := Define(reg, TableSpec[staticCrudItem, int64]{
+		Name:                  "public.items",
+		OmitDefaultStatements: true,
+	})
+
+	pureIns := DefineInsert(tbl, "insert_pure", InsertSpec{})
+	wantPureSQL := "INSERT INTO public.items (tenant_id, code, region, state, note, rank, score, amount, active, tags, created_by, secret_tok, version, released_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
+	require.Equal(t, "insert_pure", pureIns.Key())
+	require.Equal(t, wantPureSQL, pureIns.SQL())
+
+	pureDef := pureIns.Definition()
+	require.Equal(t, "public.items", pureDef.Name)
+	require.Equal(t, wantPureSQL, pureDef.Statements["insert_pure"])
+	require.Len(t, pureDef.Privileges, 2)
+	require.Equal(t, "INSERT", pureDef.Privileges[0].Privilege)
+	require.Equal(t, DefinedPrivilege{Table: "public.items", Privilege: "USAGE", Sequence: "id"}, pureDef.Privileges[1])
+	pureShape := pureDef.StatementShapes["insert_pure"]
+	require.Equal(t, EffectWrite, pureShape.Effects)
+	require.Len(t, pureShape.Inputs, 14)
+	require.True(t, pureShape.Inputs[0].Scope)
+	require.Empty(t, pureShape.Result)
+	require.Equal(t, []ShapeAccess{{Relation: "public.items", Command: "INSERT"}}, pureShape.Access)
+
+	retIns := DefineInsert(tbl, "insert_ret", InsertSpec{Returning: []string{"id", "note"}})
+	wantRetSQL := wantPureSQL + " RETURNING id, COALESCE(note, '') AS note"
+	require.Equal(t, wantRetSQL, retIns.SQL())
+	retDef := retIns.Definition()
+	require.Len(t, retDef.Privileges, 3)
+	require.Equal(t, DefinedPrivilege{Table: "public.items", Privilege: "SELECT", Columns: []string{"id", "note"}}, retDef.Privileges[2])
+	retShape := retDef.StatementShapes["insert_ret"]
+	require.Len(t, retShape.Result, 2)
+	require.Equal(t, "id", retShape.Result[0].Name)
+	require.Equal(t, "note", retShape.Result[1].Name)
+	require.Equal(t, []ShapeAccess{
+		{Relation: "public.items", Command: "INSERT"},
+		{Relation: "public.items", Command: "SELECT"},
+	}, retShape.Access)
+
+	sess := &authFakeSession[customTenant]{
+		scope:     "t1",
+		authority: reg.SQLAuthority(),
+		execRows:  1,
+	}
+	row := staticCrudItem{Tenant: "t1", Code: "C1", Region: "us", State: "open", CreatedBy: "u1", Version: 1}
+	require.NoError(t, pureIns.Bind(sess).WithLogger(slog.Default()).Exec(t.Context(), &row))
+	require.Equal(t, CallExec, sess.lastMethod)
+	require.Equal(t, wantPureSQL, sess.lastQuery)
+
+	batch := []staticCrudItem{
+		{Tenant: "t1", Code: "C2", Region: "us", State: "open", CreatedBy: "u1", Version: 1},
+		{Tenant: "t1", Code: "C3", Region: "eu", State: "open", CreatedBy: "u1", Version: 1},
+	}
+	n, err := pureIns.Bind(sess).ExecMany(t.Context(), batch)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+
+	n, err = pureIns.Bind(sess).ExecMany(t.Context(), nil)
+	require.NoError(t, err)
+	require.Zero(t, n)
+
+	sess.execRows = 0
+	require.ErrorIs(t, pureIns.Bind(sess).Exec(t.Context(), &row), ErrRowCount)
+	sess.execRows = 1
+
+	wrongScope := row
+	wrongScope.Tenant = "t2"
+	require.ErrorIs(t, pureIns.Bind(sess).Exec(t.Context(), &wrongScope), ErrScopeMismatch)
+	_, err = pureIns.Bind(sess).ExecMany(t.Context(), []staticCrudItem{row, wrongScope})
+	require.ErrorIs(t, err, ErrScopeMismatch)
+
+	require.ErrorContains(t, pureIns.Bind(sess).Exec(t.Context(), nil), "row is required")
+
+	sess.readOnly = true
+	require.ErrorIs(t, pureIns.Bind(sess).Exec(t.Context(), &row), ErrReadOnly)
+	_, err = pureIns.Bind(sess).ExecMany(t.Context(), batch)
+	require.ErrorIs(t, err, ErrReadOnly)
+	sess.readOnly = false
+
+	sess.unscoped = true
+	require.ErrorIs(t, pureIns.Bind(sess).Exec(t.Context(), &row), ErrCapabilityDenied)
+	sess.unscoped = false
+
+	var nextID int64 = 100
+	sess.scanFn = func(dest ...any) error {
+		nextID++
+		*dest[0].(*int64) = nextID
+		*dest[1].(*string) = "coalesced"
+		return nil
+	}
+	require.NoError(t, retIns.Bind(sess).Exec(t.Context(), &row))
+	require.Equal(t, CallReturning, sess.lastMethod)
+	require.Equal(t, int64(101), row.ID)
+	require.Equal(t, "coalesced", row.Note)
+
+	n, err = retIns.Bind(sess).ExecMany(t.Context(), batch)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	require.Equal(t, int64(102), batch[0].ID)
+	require.Equal(t, int64(103), batch[1].ID)
+	require.Equal(t, "coalesced", batch[1].Note)
+
+	plainReg := NewRegistry(RegistryConfig[struct{}]{})
+	type simpleRow struct {
+		ID   int64  `db:"id,key,serial"`
+		Code string `db:"code"`
+		Note string `db:"note,coalesce"`
+	}
+	plainTbl := Define(plainReg, TableSpec[simpleRow, int64]{Name: "public.items", RelationScope: Global()})
+	directPure := DefineInsert(plainTbl, "ins_pure", InsertSpec{})
+	directRet := DefineInsert(plainTbl, "ins_ret", InsertSpec{Returning: []string{"id", "note"}})
+	plainSess := &plainFakeSession[struct{}]{
+		execRows: 1,
+		scanFn: func(dest ...any) error {
+			*dest[0].(*int64) = 55
+			*dest[1].(*string) = "hi"
+			return nil
+		},
+	}
+	sr := simpleRow{Code: "X"}
+	require.NoError(t, directPure.Bind(plainSess).Exec(t.Context(), &sr))
+	require.NoError(t, directRet.Bind(plainSess).Exec(t.Context(), &sr))
+	require.Equal(t, int64(55), sr.ID)
+	require.Equal(t, "hi", sr.Note)
+	plainSess.execRows = 0
+	require.ErrorIs(t, directPure.Bind(plainSess).Exec(t.Context(), &sr), ErrRowCount)
+
+	var nilPlan *InsertPlan[simpleRow, int64, struct{}]
+	require.Empty(t, nilPlan.Definition().Name)
+	require.ErrorIs(t, nilPlan.Bind(plainSess).Exec(t.Context(), &sr), ErrStatementAuthority)
+	_, err = nilPlan.Bind(plainSess).ExecMany(t.Context(), []simpleRow{sr})
+	require.ErrorIs(t, err, ErrStatementAuthority)
+
+	require.ErrorIs(t, pureIns.Bind(&plainFakeSession[customTenant]{scope: "t1"}).Exec(t.Context(), &row), ErrStatementAuthority)
+
+	t.Run("validation errors", func(t *testing.T) {
+		_, err := TryDefineInsert[simpleRow, int64, struct{}](nil, "k", InsertSpec{})
+		require.ErrorContains(t, err, "table is required")
+
+		_, err = TryDefineInsert(tbl, "", InsertSpec{})
+		require.ErrorContains(t, err, "statement key is required")
+
+		_, err = TryDefineInsert(tbl, "insert_pure", InsertSpec{})
+		require.ErrorContains(t, err, "already registered")
+
+		_, err = TryDefineInsert(tbl, "bad_ret", InsertSpec{Returning: []string{"missing"}})
+		require.ErrorContains(t, err, "not declared")
+
+		_, err = TryDefineInsert(tbl, "dup_ret", InsertSpec{Returning: []string{"id", "id"}})
+		require.ErrorContains(t, err, "declared twice")
+
+		roReg := NewRegistry(RegistryConfig[struct{}]{})
+		roTbl := Define(roReg, TableSpec[simpleRow, int64]{Name: "public.ro", RelationScope: Global(), ReadOnly: true})
+		_, err = TryDefineInsert(roTbl, "ins", InsertSpec{})
+		require.ErrorIs(t, err, ErrReadOnly)
+
+		updTbl := Define(roReg, TableSpec[simpleRow, int64]{Name: "public.upd", RelationScope: Global(), WriteMode: WriteUpdateOnly})
+		_, err = TryDefineInsert(updTbl, "ins", InsertSpec{})
+		require.ErrorIs(t, err, ErrOperationDenied)
+
+		insOnlyTbl := Define(roReg, TableSpec[simpleRow, int64]{Name: "public.ins", RelationScope: Global(), WriteMode: WriteInsertOnly, OmitDefaultStatements: true})
+		okPlan, err := TryDefineInsert(insOnlyTbl, "ins_only", InsertSpec{})
+		require.NoError(t, err)
+		require.Len(t, okPlan.Definition().Privileges, 2)
+		_, err = TryDefineInsert(insOnlyTbl, "ins_only_ret", InsertSpec{Returning: []string{"id"}})
+		require.ErrorIs(t, err, ErrOperationDenied)
+
+		psTbl := DefinePlanSource(roReg, TableSpec[simpleRow, int64]{Name: "public.ps", RelationScope: Global()})
+		_, err = TryDefineInsert(psTbl, "ins", InsertSpec{})
+		require.ErrorIs(t, err, ErrOperationDenied)
+	})
+}
+
+func TestUpsertConflictNullabilityPredicates(t *testing.T) {
+	reg := NewRegistry(RegistryConfig[customTenant]{
+		ScopeID: func(s customTenant) any { return string(s) },
+		Deny:    DenyLegacySQL,
+	})
+	type extItem struct {
+		ID        int64        `db:"id,key,serial"`
+		Tenant    customTenant `db:"tenant_id,scope"`
+		ExtKey    *string      `db:"ext_key"`
+		State     string       `db:"state"`
+		Note      string       `db:"note,coalesce"`
+		DeletedAt *time.Time   `db:"deleted_at,deleted"`
+	}
+	tbl := Define(reg, TableSpec[extItem, int64]{
+		Name:                  "public.items",
+		OmitDefaultStatements: true,
+	})
+
+	dnPlan := tbl.DefineUpsert("put_ext_dn", UpsertSpec{
+		Conflict:          []string{"tenant_id", "ext_key"},
+		ConflictIsNull:    []string{"deleted_at"},
+		ConflictIsNotNull: []string{"ext_key"},
+	})
+	require.Contains(t, dnPlan.SQL(), "ON CONFLICT (tenant_id, ext_key) WHERE deleted_at IS NULL AND ext_key IS NOT NULL DO NOTHING")
+	dnDef := dnPlan.Definition()
+	require.Equal(t, DefinedPrivilege{
+		Table:     "public.items",
+		Privilege: "SELECT",
+		Columns:   []string{"tenant_id", "ext_key", "deleted_at"},
+	}, dnDef.Privileges[2])
+
+	duPlan := tbl.DefineUpsert("put_ext_du", UpsertSpec{
+		Conflict:          []string{"tenant_id", "ext_key"},
+		ConflictIsNull:    []string{"deleted_at"},
+		ConflictIsNotNull: []string{"ext_key"},
+		Update:            []string{"state", "note"},
+		Returning:         []string{"id", "note"},
+	})
+	require.Contains(t, duPlan.SQL(), "ON CONFLICT (tenant_id, ext_key) WHERE deleted_at IS NULL AND ext_key IS NOT NULL DO UPDATE SET state = EXCLUDED.state, note = EXCLUDED.note RETURNING id, COALESCE(note, '') AS note")
+	duDef := duPlan.Definition()
+	require.Equal(t, DefinedPrivilege{
+		Table:     "public.items",
+		Privilege: "SELECT",
+		Columns:   []string{"tenant_id", "ext_key", "deleted_at", "state", "note", "id"},
+	}, duDef.Privileges[2])
+
+	t.Run("validation errors", func(t *testing.T) {
+		_, err := tbl.TryDefineUpsert("undecl_null", UpsertSpec{
+			Conflict:       []string{"ext_key"},
+			ConflictIsNull: []string{"missing"},
+		})
+		require.ErrorContains(t, err, "not declared")
+
+		_, err = tbl.TryDefineUpsert("dup_null", UpsertSpec{
+			Conflict:       []string{"ext_key"},
+			ConflictIsNull: []string{"deleted_at", "deleted_at"},
+		})
+		require.ErrorContains(t, err, "declared twice")
+
+		_, err = tbl.TryDefineUpsert("undecl_notnull", UpsertSpec{
+			Conflict:          []string{"ext_key"},
+			ConflictIsNotNull: []string{"missing"},
+		})
+		require.ErrorContains(t, err, "not declared")
+
+		_, err = tbl.TryDefineUpsert("dup_notnull", UpsertSpec{
+			Conflict:          []string{"ext_key"},
+			ConflictIsNotNull: []string{"ext_key", "ext_key"},
+		})
+		require.ErrorContains(t, err, "declared twice")
+
+		_, err = tbl.TryDefineUpsert("overlap", UpsertSpec{
+			Conflict:          []string{"ext_key"},
+			ConflictIsNull:    []string{"ext_key"},
+			ConflictIsNotNull: []string{"ext_key"},
+		})
+		require.ErrorContains(t, err, "both ConflictIsNull and ConflictIsNotNull")
+
+		_, err = tbl.TryDefineUpsert("scope_null", UpsertSpec{
+			Conflict:       []string{"ext_key"},
+			ConflictIsNull: []string{"tenant_id"},
+		})
+		require.ErrorContains(t, err, "scope column")
+
+		_, err = tbl.TryDefineUpsert("scope_notnull", UpsertSpec{
+			Conflict:          []string{"ext_key"},
+			ConflictIsNotNull: []string{"tenant_id"},
+		})
+		require.ErrorContains(t, err, "scope column")
+
+		insReg := NewRegistry(RegistryConfig[struct{}]{})
+		type insRow struct {
+			ID     int64   `db:"id,key,serial"`
+			ExtKey *string `db:"ext_key"`
+		}
+		insTbl := Define(insReg, TableSpec[insRow, int64]{Name: "public.entries", RelationScope: Global(), WriteMode: WriteInsertOnly})
+		_, err = insTbl.TryDefineUpsert("ins_only_pred", UpsertSpec{ConflictIsNotNull: []string{"ext_key"}})
+		require.ErrorIs(t, err, ErrOperationDenied)
+	})
+}

@@ -200,3 +200,104 @@ func TestCheckRestrictedSelectColumnsAdvancedSyntax(t *testing.T) {
 	unqualifiedRule := []RestrictedColumnRule{{Relation: "items", Column: "secret_hash"}}
 	require.Len(t, CheckRestrictedSelectColumns(defs, unqualifiedRule), 6)
 }
+
+func TestCheckRestrictedSelectColumnsDMLReturning(t *testing.T) {
+	defs := []tabula.Definition{
+		{
+			Name: "public.items",
+			Statements: map[string]string{
+				"ins_no_ret":          "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2)",
+				"ins_ret_safe":        "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING id, code",
+				"ins_ret_col":         "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING secret_hash",
+				"ins_ret_star":        "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING *",
+				"ins_ret_tbl_star":    "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING items.*",
+				"ins_ret_schema_star": "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING public.items.*",
+				"ins_ret_alias_col":   "INSERT INTO public.items AS i (code, secret_hash) VALUES ($1, $2) RETURNING i.secret_hash",
+				"ins_ret_alias_star":  "INSERT INTO public.items AS i (code, secret_hash) VALUES ($1, $2) RETURNING i.*",
+				"ins_ret_coalesce":    "INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING COALESCE(secret_hash, '') AS s",
+				"ins_conflict_ret":    "INSERT INTO public.items (code) VALUES ($1) ON CONFLICT (code) DO UPDATE SET state = EXCLUDED.state RETURNING secret_hash",
+				"upd_no_ret":          "UPDATE public.items SET secret_hash = $1 WHERE id = $2",
+				"upd_ret_safe":        "UPDATE public.items SET secret_hash = $1 WHERE id = $2 RETURNING id",
+				"upd_ret_col":         "UPDATE public.items SET state = $1 WHERE id = $2 RETURNING secret_hash",
+				"upd_ret_alias_col":   "UPDATE public.items i SET state = $1 WHERE id = $2 RETURNING i.secret_hash",
+				"upd_ret_star":        "UPDATE public.items SET state = $1 WHERE id = $2 RETURNING *",
+				"upd_from_safe":       "UPDATE public.notes n SET label = i.code FROM public.items i WHERE n.item_id = i.id RETURNING n.id",
+				"upd_from_safe_star":  "UPDATE public.notes n SET label = i.code FROM public.items i WHERE n.item_id = i.id RETURNING n.*",
+				"upd_from_leak_col":   "UPDATE public.notes n SET label = i.code FROM public.items i WHERE n.item_id = i.id RETURNING i.secret_hash",
+				"upd_from_leak_star":  "UPDATE public.notes n SET label = i.code FROM public.items i WHERE n.item_id = i.id RETURNING *",
+				"del_no_ret":          "DELETE FROM public.items WHERE secret_hash = $1",
+				"del_ret_safe":        "DELETE FROM public.items WHERE secret_hash = $1 RETURNING id",
+				"del_ret_col":         "DELETE FROM public.items WHERE id = $1 RETURNING secret_hash",
+				"del_ret_alias_star":  "DELETE FROM public.items i WHERE id = $1 RETURNING i.*",
+				"del_ret_star":        "DELETE FROM public.items WHERE id = $1 RETURNING *",
+				"del_using_safe":      "DELETE FROM public.notes n USING public.items i WHERE n.item_id = i.id RETURNING n.id",
+				"del_using_leak":      "DELETE FROM public.notes n USING public.items i WHERE n.item_id = i.id RETURNING i.secret_hash",
+				"cte_del_ret_leak":    "WITH moved AS (DELETE FROM public.items WHERE id = $1 RETURNING id, secret_hash) SELECT id FROM moved",
+				"cte_ins_ret_star":    "WITH ins AS (INSERT INTO public.items (code, secret_hash) VALUES ($1, $2) RETURNING *) SELECT id FROM ins",
+				"merge_ret_leak":      "MERGE INTO public.items i USING public.notes n ON i.id = n.item_id WHEN MATCHED THEN UPDATE SET state = n.label RETURNING i.secret_hash",
+				"select_for_update":   "SELECT id, code FROM public.items WHERE id = $1 FOR UPDATE",
+				"select_bare_alias":   "SELECT (id) delete FROM public.items",
+			},
+		},
+	}
+
+	rules := []RestrictedColumnRule{{Relation: "public.items", Column: "secret_hash"}}
+	violations := CheckRestrictedSelectColumns(defs, rules)
+	got := make([]string, len(violations))
+	for i, v := range violations {
+		got[i] = v.Statement
+		require.Contains(t, v.Reason, "RETURNING")
+	}
+	want := []string{
+		"cte_del_ret_leak",
+		"cte_ins_ret_star",
+		"del_ret_alias_star",
+		"del_ret_col",
+		"del_ret_star",
+		"del_using_leak",
+		"ins_conflict_ret",
+		"ins_ret_alias_col",
+		"ins_ret_alias_star",
+		"ins_ret_coalesce",
+		"ins_ret_col",
+		"ins_ret_schema_star",
+		"ins_ret_star",
+		"ins_ret_tbl_star",
+		"merge_ret_leak",
+		"upd_from_leak_col",
+		"upd_from_leak_star",
+		"upd_ret_alias_col",
+		"upd_ret_col",
+		"upd_ret_star",
+	}
+	require.Equal(t, want, got)
+
+	type item struct {
+		ID         int64  `db:"id,key,serial"`
+		Code       string `db:"code"`
+		SecretHash string `db:"secret_hash,coalesce"`
+	}
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	tbl := tabula.Define(reg, tabula.TableSpec[item, int64]{
+		Name:                  "public.items",
+		RelationScope:         tabula.Global(),
+		OmitDefaultStatements: true,
+	})
+	insSafe := tabula.DefineInsert(tbl, "ins_safe", tabula.InsertSpec{Returning: []string{"id"}})
+	insLeak := tabula.DefineInsert(tbl, "ins_leak", tabula.InsertSpec{Returning: []string{"id", "secret_hash"}})
+	upsSafe := tbl.DefineUpsert("ups_safe", tabula.UpsertSpec{Conflict: []string{"code"}, Returning: []string{"id"}})
+	upsLeak := tbl.DefineUpsert("ups_leak", tabula.UpsertSpec{Conflict: []string{"code"}, Returning: []string{"id", "secret_hash"}})
+	require.NotEmpty(t, insSafe.SQL())
+	require.NotEmpty(t, upsSafe.SQL())
+
+	vDesc := CheckRestrictedSelectColumns(reg.Defined(), rules)
+	require.Len(t, vDesc, 2)
+	require.Equal(t, []string{insLeak.Key(), upsLeak.Key()}, []string{vDesc[0].Statement, vDesc[1].Statement})
+
+	vAllowed := CheckRestrictedSelectColumns(reg.Defined(), []RestrictedColumnRule{{
+		Relation:          "public.items",
+		Column:            "secret_hash",
+		AllowedStatements: []string{"public.items.ins_leak", "public.items.ups_leak"},
+	}})
+	require.Empty(t, vAllowed)
+}

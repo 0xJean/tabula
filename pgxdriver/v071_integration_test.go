@@ -57,13 +57,17 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 	readerRole := ns + "_reader"
 	patchRole := ns + "_patcher"
 	upsertRole := ns + "_upserter"
+	partialUpsertRole := ns + "_partial_upserter"
+	pureInsertRole := ns + "_pure_inserter"
+	insertRole := ns + "_inserter"
 	deleteRole := ns + "_deleter"
 	exec := func(query string) {
 		t.Helper()
 		_, err := pool.Exec(ctx, query)
 		require.NoError(t, err, query)
 	}
-	for _, role := range []string{readerRole, patchRole, upsertRole, deleteRole} {
+	allRoles := []string{readerRole, patchRole, upsertRole, partialUpsertRole, pureInsertRole, insertRole, deleteRole}
+	for _, role := range allRoles {
 		exec("CREATE ROLE " + role + " NOLOGIN")
 		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP ROLE "+role) })
 	}
@@ -73,6 +77,7 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		id bigserial PRIMARY KEY,
 		scope_id text NOT NULL,
 		code text NOT NULL,
+		ext_key text,
 		region text NOT NULL,
 		state text NOT NULL DEFAULT 'open',
 		note text,
@@ -86,17 +91,24 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		deleted_at timestamptz,
 		UNIQUE (scope_id, code)
 	)`)
+	exec(`CREATE UNIQUE INDEX items_scope_ext_key_live_uidx ON ` + table + ` (scope_id, ext_key) WHERE deleted_at IS NULL AND ext_key IS NOT NULL`)
 	exec("ALTER TABLE " + table + " ENABLE ROW LEVEL SECURITY")
 	exec("ALTER TABLE " + table + " FORCE ROW LEVEL SECURITY")
-	exec(`CREATE POLICY items_scope_policy ON ` + table + ` FOR ALL TO ` +
-		readerRole + `, ` + patchRole + `, ` + upsertRole + `, ` + deleteRole +
+	roleList := readerRole + ", " + patchRole + ", " + upsertRole + ", " + partialUpsertRole + ", " + pureInsertRole + ", " + insertRole + ", " + deleteRole
+	exec(`CREATE POLICY items_scope_policy ON ` + table + ` FOR ALL TO ` + roleList +
 		` USING (scope_id = current_setting('demo.scope', true)) WITH CHECK (scope_id = current_setting('demo.scope', true))`)
 
-	exec("GRANT USAGE ON SCHEMA " + ns + " TO " + readerRole + ", " + patchRole + ", " + upsertRole + ", " + deleteRole)
-	exec("GRANT SELECT (id, scope_id, code, region, state, note, rank, amount, active, tags, secret_hash, version, released_at, deleted_at) ON " + table + " TO " + readerRole)
+	exec("GRANT USAGE ON SCHEMA " + ns + " TO " + roleList)
+	exec("GRANT SELECT (id, scope_id, code, ext_key, region, state, note, rank, amount, active, tags, secret_hash, version, released_at, deleted_at) ON " + table + " TO " + readerRole)
 	exec("GRANT SELECT (code, state, version, released_at, deleted_at), UPDATE (state, note, version, released_at) ON " + table + " TO " + patchRole)
-	exec("GRANT INSERT (scope_id, code, region, state, note, rank, amount, active, tags, secret_hash, version, released_at), SELECT (scope_id, code, state, note, id), UPDATE (state, note) ON " + table + " TO " + upsertRole)
+	exec("GRANT INSERT (scope_id, code, ext_key, region, state, note, rank, amount, active, tags, secret_hash, version, released_at), SELECT (scope_id, code, state, note, id), UPDATE (state, note) ON " + table + " TO " + upsertRole)
 	exec("GRANT USAGE ON SEQUENCE " + table + "_id_seq TO " + upsertRole)
+	exec("GRANT INSERT (scope_id, code, ext_key, region, state, note, rank, amount, active, tags, secret_hash, version, released_at), SELECT (scope_id, ext_key, deleted_at, id, note) ON " + table + " TO " + partialUpsertRole)
+	exec("GRANT USAGE ON SEQUENCE " + table + "_id_seq TO " + partialUpsertRole)
+	exec("GRANT INSERT (scope_id, code, ext_key, region, state, note, rank, amount, active, tags, secret_hash, version, released_at) ON " + table + " TO " + pureInsertRole)
+	exec("GRANT USAGE ON SEQUENCE " + table + "_id_seq TO " + pureInsertRole)
+	exec("GRANT INSERT (scope_id, code, ext_key, region, state, note, rank, amount, active, tags, secret_hash, version, released_at), SELECT (id, note) ON " + table + " TO " + insertRole)
+	exec("GRANT USAGE ON SEQUENCE " + table + "_id_seq TO " + insertRole)
 	exec("GRANT DELETE, SELECT (region, deleted_at) ON " + table + " TO " + deleteRole)
 
 	type rlsScope string
@@ -104,6 +116,7 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		ID         int64      `db:"id,key,serial"`
 		ScopeID    string     `db:"scope_id"`
 		Code       string     `db:"code"`
+		ExtKey     *string    `db:"ext_key"`
 		Region     string     `db:"region"`
 		State      string     `db:"state"`
 		Note       string     `db:"note,coalesce"`
@@ -166,6 +179,16 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		Update:    []string{"state", "note"},
 		Returning: []string{"id", "note"},
 	})
+	upsertPartial := items.DefineUpsert("put_ext_key", tabula.UpsertSpec{
+		Conflict:          []string{"scope_id", "ext_key"},
+		ConflictIsNull:    []string{"deleted_at"},
+		ConflictIsNotNull: []string{"ext_key"},
+		Returning:         []string{"id", "note"},
+	})
+	insertPure := tabula.DefineInsert(items, "insert_pure", tabula.InsertSpec{})
+	insertRet := tabula.DefineInsert(items, "insert_ret", tabula.InsertSpec{
+		Returning: []string{"id", "note"},
+	})
 	purge := tabula.DefineDeleteBy[rlsItem, int64, regionArgs](items, "purge_deleted", tabula.DeleteSpec{
 		Where:     []string{"region"},
 		IsNotNull: []string{"deleted_at"},
@@ -175,6 +198,9 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 	work.AddDefinitions(readerRole, lookup.Definition())
 	work.AddDefinitions(patchRole, patch.Definition())
 	work.AddDefinitions(upsertRole, upsert.Definition())
+	work.AddDefinitions(partialUpsertRole, upsertPartial.Definition())
+	work.AddDefinitions(pureInsertRole, insertPure.Definition())
+	work.AddDefinitions(insertRole, insertRet.Definition())
 	work.AddDefinitions(deleteRole, purge.Definition())
 
 	verifier := pgxdriver.SQLVerifier(pool)
@@ -193,6 +219,9 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		{readerRole, lookup.Definition()},
 		{patchRole, patch.Definition()},
 		{upsertRole, upsert.Definition()},
+		{partialUpsertRole, upsertPartial.Definition()},
+		{pureInsertRole, insertPure.Definition()},
+		{insertRole, insertRet.Definition()},
 		{deleteRole, purge.Definition()},
 	} {
 		needs, empty := sqlcheck.CollectPrivilegeNeeds([]tabula.Definition{check.def})
@@ -242,6 +271,9 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 	}
 
 	upsertRunner := makeRunner(upsertRole)
+	partialUpsertRunner := makeRunner(partialUpsertRole)
+	pureInsertRunner := makeRunner(pureInsertRole)
+	insertRunner := makeRunner(insertRole)
 	readerRunner := makeRunner(readerRole)
 	patchRunner := makeRunner(patchRole)
 	deleteRunner := makeRunner(deleteRole)
@@ -321,6 +353,62 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 		n, err := purge.Bind(s).Exec(ctx, regionArgs{Region: "eu"})
 		require.NoError(t, err)
 		require.EqualValues(t, 1, n)
+		return nil
+	}))
+
+	require.NoError(t, pureInsertRunner.Within(ctx, "s1", func(ctx context.Context, s *pgxdriver.Session[rlsScope]) error {
+		row := rlsItem{ScopeID: "s1", Code: "PURE1", Region: "us", State: "open", Note: "p1", Amount: "1.0000", Version: 1}
+		require.NoError(t, insertPure.Bind(s).Exec(ctx, &row))
+		return nil
+	}))
+	err = pureInsertRunner.Within(ctx, "s1", func(ctx context.Context, s *pgxdriver.Session[rlsScope]) error {
+		dup := rlsItem{ScopeID: "s1", Code: "PURE1", Region: "us", State: "open", Note: "p2", Amount: "1.0000", Version: 1}
+		return insertPure.Bind(s).Exec(ctx, &dup)
+	})
+	require.ErrorIs(t, err, tabula.ErrUnique)
+	require.Equal(t, "23505", tabula.SQLState(err))
+
+	require.NoError(t, insertRunner.Within(ctx, "s1", func(ctx context.Context, s *pgxdriver.Session[rlsScope]) error {
+		row := rlsItem{ScopeID: "s1", Code: "RET1", Region: "us", State: "open", Amount: "2.0000", Version: 1}
+		require.NoError(t, insertRet.Bind(s).Exec(ctx, &row))
+		require.Positive(t, row.ID)
+		require.Equal(t, "", row.Note)
+
+		batch := []rlsItem{
+			{ScopeID: "s1", Code: "RET2", Region: "us", State: "open", Note: "b1", Amount: "3.0000", Version: 1},
+			{ScopeID: "s1", Code: "RET3", Region: "us", State: "open", Note: "b2", Amount: "4.0000", Version: 1},
+		}
+		n, err := insertRet.Bind(s).ExecMany(ctx, batch)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, n)
+		require.Positive(t, batch[0].ID)
+		require.Positive(t, batch[1].ID)
+		require.Equal(t, "b2", batch[1].Note)
+		return nil
+	}))
+
+	require.NoError(t, partialUpsertRunner.Within(ctx, "s1", func(ctx context.Context, s *pgxdriver.Session[rlsScope]) error {
+		ext := "ext-unique-1"
+		first := rlsItem{ScopeID: "s1", Code: "EXT1", ExtKey: &ext, Region: "us", State: "open", Note: "first", Amount: "5.0000", Version: 1}
+		changed, err := items.Bind(s).Upsert(ctx, upsertPartial, &first)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Positive(t, first.ID)
+
+		dup := rlsItem{ScopeID: "s1", Code: "EXT2", ExtKey: &ext, Region: "us", State: "open", Note: "dup", Amount: "5.0000", Version: 1}
+		changed, err = items.Bind(s).Upsert(ctx, upsertPartial, &dup)
+		require.NoError(t, err)
+		require.False(t, changed)
+
+		nullA := rlsItem{ScopeID: "s1", Code: "NULLEXT1", ExtKey: nil, Region: "us", State: "open", Amount: "5.0000", Version: 1}
+		changed, err = items.Bind(s).Upsert(ctx, upsertPartial, &nullA)
+		require.NoError(t, err)
+		require.True(t, changed)
+
+		nullB := rlsItem{ScopeID: "s1", Code: "NULLEXT2", ExtKey: nil, Region: "us", State: "open", Amount: "5.0000", Version: 1}
+		changed, err = items.Bind(s).Upsert(ctx, upsertPartial, &nullB)
+		require.NoError(t, err)
+		require.True(t, changed)
 		return nil
 	}))
 }

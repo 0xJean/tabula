@@ -47,6 +47,7 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 			id bigserial PRIMARY KEY,
 			tenant_id text NOT NULL,
 			code text NOT NULL,
+			ext_key text,
 			region text NOT NULL,
 			state text NOT NULL DEFAULT 'open',
 			note text,
@@ -60,6 +61,8 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 			deleted_at timestamptz,
 			UNIQUE (tenant_id, code, region)
 		)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE UNIQUE INDEX items_tenant_ext_key_uidx ON `+tableName+` (tenant_id, ext_key) WHERE ext_key IS NOT NULL`)
 	require.NoError(t, err)
 
 	_, err = db.ExecContext(ctx, `
@@ -80,6 +83,7 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 		ID         int64      `db:"id,key,serial"`
 		Tenant     scopeID    `db:"tenant_id,scope"`
 		Code       string     `db:"code"`
+		ExtKey     *string    `db:"ext_key"`
 		Region     string     `db:"region"`
 		State      string     `db:"state"`
 		Note       string     `db:"note,coalesce"`
@@ -159,6 +163,11 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 	purgeDeleted := tabula.DefineDeleteBy[itemRow, int64, regionArgs](items, "purge_deleted", tabula.DeleteSpec{
 		Where:     []string{"region"},
 		IsNotNull: []string{"deleted_at"},
+	})
+	insertPure := tabula.DefineInsert(items, "insert_pure", tabula.InsertSpec{})
+	upsertExt := items.DefineUpsert("put_ext", tabula.UpsertSpec{
+		Conflict:          []string{"tenant_id", "ext_key"},
+		ConflictIsNotNull: []string{"ext_key"},
 	})
 
 	families := sqlcheck.DefaultTypeFamilies()
@@ -259,9 +268,38 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, delCountAfter)
 
+		newRow := itemRow{Tenant: "t1", Code: "INS1", Region: "ap", State: "open", Amount: "1.5000", Version: 1}
+		require.NoError(t, insertPure.Bind(s).Exec(ctx, &newRow))
+
+		batch := []itemRow{
+			{Tenant: "t1", Code: "INS2", Region: "ap", State: "open", Amount: "2.5000", Version: 1},
+			{Tenant: "t1", Code: "INS3", Region: "ap", State: "open", Amount: "3.5000", Version: 1},
+		}
+		inserted, err := insertPure.Bind(s).ExecMany(ctx, batch)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, inserted)
+
+		ext := "ext-k1"
+		extRow := itemRow{Tenant: "t1", Code: "EXT1", ExtKey: &ext, Region: "ap", State: "open", Amount: "4.0000", Version: 1}
+		changed, err := items.Bind(s).Upsert(ctx, upsertExt, &extRow)
+		require.NoError(t, err)
+		require.True(t, changed)
+
+		dupExt := itemRow{Tenant: "t1", Code: "EXT2", ExtKey: &ext, Region: "ap", State: "open", Amount: "4.0000", Version: 1}
+		changed, err = items.Bind(s).Upsert(ctx, upsertExt, &dupExt)
+		require.NoError(t, err)
+		require.False(t, changed)
+
 		return nil
 	})
 	require.NoError(t, err)
+
+	err = runner.Within(ctx, "t1", func(ctx context.Context, s *stdsql.Session[scopeID]) error {
+		dup := itemRow{Tenant: "t1", Code: "INS1", Region: "ap", State: "open", Amount: "1.5000", Version: 1}
+		return insertPure.Bind(s).Exec(ctx, &dup)
+	})
+	require.ErrorIs(t, err, tabula.ErrUnique)
+	require.Equal(t, "23505", tabula.SQLState(err))
 
 	err = runner.WithinReadOnly(ctx, "t1", func(ctx context.Context, s *stdsql.Session[scopeID]) error {
 		_, err := byCodeRegion.Bind(s).One(ctx, codeRegionArgs{Code: "C1", Region: "us"})
@@ -271,6 +309,8 @@ func TestStaticTableCRUDAndCoalesceAgainstPostgres(t *testing.T) {
 		_, err = transition.Bind(s).Exec(ctx, casArgs{})
 		require.ErrorIs(t, err, tabula.ErrReadOnly)
 		_, err = purgeDeleted.Bind(s).Exec(ctx, regionArgs{Region: "eu"})
+		require.ErrorIs(t, err, tabula.ErrReadOnly)
+		err = insertPure.Bind(s).Exec(ctx, &itemRow{Tenant: "t1", Code: "RO1", Region: "us", State: "open", Version: 1})
 		require.ErrorIs(t, err, tabula.ErrReadOnly)
 		return nil
 	})

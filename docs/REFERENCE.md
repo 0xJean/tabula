@@ -99,6 +99,7 @@ func SQLState(err error) string
 func TagSQL(query, key string) string
 func TryDefine[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
 func TryDefineDeleteBy[T, K, Args, S any](t *Table[T, K, S], key string, spec DeleteSpec, opts ...StatementOption) (*DeletePlan[T, K, Args, S], error)
+func TryDefineInsert[T, K, S any](t *Table[T, K, S], key string, spec InsertSpec, opts ...StatementOption) (*InsertPlan[T, K, S], error)
 func TryDefineLookup[T, K, Args, S any](t *Table[T, K, S], key string, spec LookupSpec, opts ...StatementOption) (*LookupPlan[T, K, Args, S], error)
 func TryDefinePatch[T, K, Args, S any](t *Table[T, K, S], key string, spec PatchSpec, opts ...StatementOption) (*PatchPlan[T, K, Args, S], error)
 func TryDefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
@@ -143,6 +144,16 @@ type BoundDelete[T, K, Args, S any] struct {
 func (b *BoundDelete[T, K, Args, S]) Exec(ctx context.Context, args Args) (int64, error)
 
 func (b *BoundDelete[T, K, Args, S]) WithLogger(logger *slog.Logger) *BoundDelete[T, K, Args, S]
+
+type BoundInsert[T, K, S any] struct {
+	// Has unexported fields.
+}
+
+func (b *BoundInsert[T, K, S]) Exec(ctx context.Context, row *T) error
+
+func (b *BoundInsert[T, K, S]) ExecMany(ctx context.Context, rows []T) (int64, error)
+
+func (b *BoundInsert[T, K, S]) WithLogger(logger *slog.Logger) *BoundInsert[T, K, S]
 
 type BoundLookup[T, K, Args, S any] struct {
 	// Has unexported fields.
@@ -358,6 +369,24 @@ type ErrorPolicy struct {
 	OnceChanged error
 	NotDeleted  error
 	RowCount    error
+}
+
+type InsertPlan[T, K, S any] struct {
+	// Has unexported fields.
+}
+
+func DefineInsert[T, K, S any](t *Table[T, K, S], key string, spec InsertSpec, opts ...StatementOption) *InsertPlan[T, K, S]
+
+func (p *InsertPlan[T, K, S]) Bind(s Session[S]) *BoundInsert[T, K, S]
+
+func (p *InsertPlan[T, K, S]) Definition() Definition
+
+func (p *InsertPlan[T, K, S]) Key() string
+
+func (p *InsertPlan[T, K, S]) SQL() string
+
+type InsertSpec struct {
+	Returning []string
 }
 
 type JSONValue struct {
@@ -1019,10 +1048,12 @@ func (u *UpsertPlan[T, K, S]) Key() string
 func (u *UpsertPlan[T, K, S]) SQL() string
 
 type UpsertSpec struct {
-	Conflict  []string
-	Update    []string
-	Where     string
-	Returning []string
+	Conflict          []string
+	ConflictIsNull    []string
+	ConflictIsNotNull []string
+	Update            []string
+	Where             string
+	Returning         []string
 }
 
 type View[T, S any] struct {

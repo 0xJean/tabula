@@ -77,6 +77,7 @@ func TestStaticCRUDTelemetryDualDriver(t *testing.T) {
 				AllowDelete:           true,
 				OmitDefaultStatements: true,
 			})
+			ins := tabula.DefineInsert(tbl, "insert_item", tabula.InsertSpec{Returning: []string{"id", "note"}})
 			ups := tbl.DefineUpsert("put", tabula.UpsertSpec{Conflict: []string{"scope_id", "code"}, Update: []string{"state", "note"}})
 			lkp := tabula.DefineLookup[item, int64, codeArgs](tbl, "by_code", tabula.LookupSpec{Where: []string{"code"}})
 			pch := tabula.DefinePatch[item, int64, patchArgs](tbl, "set_state", tabula.PatchSpec{
@@ -104,6 +105,10 @@ func TestStaticCRUDTelemetryDualDriver(t *testing.T) {
 			}
 
 			require.NoError(t, run(func(ctx context.Context, s tabula.Session[itemScope]) error {
+				insRow := item{Scope: 1, Code: "I1", State: "open", Note: ""}
+				require.NoError(t, ins.Bind(s).Exec(ctx, &insRow))
+				require.Positive(t, insRow.ID)
+
 				row := item{Scope: 1, Code: "K1", State: "open", Note: ""}
 				changed, err := tbl.Bind(s).Upsert(ctx, ups, &row)
 				require.NoError(t, err)
@@ -130,6 +135,7 @@ func TestStaticCRUDTelemetryDualDriver(t *testing.T) {
 			for i, sp := range spans {
 				spanNames[i] = sp.Name()
 			}
+			require.Contains(t, spanNames, table+".insert_item")
 			require.Contains(t, spanNames, table+".put")
 			require.Contains(t, spanNames, table+".by_code")
 			require.Contains(t, spanNames, table+".set_state")

@@ -11,10 +11,12 @@ import (
 )
 
 type UpsertSpec struct {
-	Conflict  []string
-	Update    []string
-	Where     string
-	Returning []string
+	Conflict          []string
+	ConflictIsNull    []string
+	ConflictIsNotNull []string
+	Update            []string
+	Where             string
+	Returning         []string
 }
 
 type UpsertPlan[T, K, S any] struct {
@@ -97,7 +99,7 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 	if !t.mode.allows(insertOp) {
 		return nil, fail("%w: upsert requires inserts", ErrOperationDenied)
 	}
-	if t.mode == WriteInsertOnly && (len(spec.Conflict) != 0 || len(spec.Update) != 0 || len(spec.Returning) != 0 || strings.TrimSpace(spec.Where) != "") {
+	if t.mode == WriteInsertOnly && (len(spec.Conflict) != 0 || len(spec.ConflictIsNull) != 0 || len(spec.ConflictIsNotNull) != 0 || len(spec.Update) != 0 || len(spec.Returning) != 0 || strings.TrimSpace(spec.Where) != "") {
 		return nil, fail("%w: WriteInsertOnly permits only targetless ON CONFLICT DO NOTHING without RETURNING", ErrOperationDenied)
 	}
 	if t.reg.deny&DenyUpsert != 0 {
@@ -109,6 +111,9 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 	if len(spec.Conflict) == 0 && t.mode != WriteInsertOnly {
 		return nil, fail("conflict columns are required")
 	}
+	if (len(spec.ConflictIsNull) > 0 || len(spec.ConflictIsNotNull) > 0) && len(spec.Conflict) == 0 {
+		return nil, fail("ConflictIsNull and ConflictIsNotNull require Conflict columns")
+	}
 	seenConflict := make(map[string]bool, len(spec.Conflict))
 	for _, col := range spec.Conflict {
 		if _, ok := t.byName[col]; !ok {
@@ -119,6 +124,40 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 		}
 		seenConflict[col] = true
 	}
+	seenConflictNull := make(map[string]bool, len(spec.ConflictIsNull))
+	conflictPreds := make([]string, 0, len(spec.ConflictIsNull)+len(spec.ConflictIsNotNull))
+	for _, col := range spec.ConflictIsNull {
+		idx, ok := t.byName[col]
+		if !ok {
+			return nil, fail("ConflictIsNull column %s is not declared", col)
+		}
+		if seenConflictNull[col] {
+			return nil, fail("ConflictIsNull column %s declared twice", col)
+		}
+		if t.usesScopePredicate() && idx == t.scope {
+			return nil, fail("ConflictIsNull cannot reference scope column %s", col)
+		}
+		seenConflictNull[col] = true
+		conflictPreds = append(conflictPreds, col+" IS NULL")
+	}
+	seenConflictNotNull := make(map[string]bool, len(spec.ConflictIsNotNull))
+	for _, col := range spec.ConflictIsNotNull {
+		idx, ok := t.byName[col]
+		if !ok {
+			return nil, fail("ConflictIsNotNull column %s is not declared", col)
+		}
+		if seenConflictNotNull[col] {
+			return nil, fail("ConflictIsNotNull column %s declared twice", col)
+		}
+		if seenConflictNull[col] {
+			return nil, fail("column %s cannot appear in both ConflictIsNull and ConflictIsNotNull", col)
+		}
+		if t.usesScopePredicate() && idx == t.scope {
+			return nil, fail("ConflictIsNotNull cannot reference scope column %s", col)
+		}
+		seenConflictNotNull[col] = true
+		conflictPreds = append(conflictPreds, col+" IS NOT NULL")
+	}
 
 	var b strings.Builder
 
@@ -127,6 +166,10 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 		b.WriteString(" (")
 		b.WriteString(strings.Join(spec.Conflict, ", "))
 		b.WriteByte(')')
+		if len(conflictPreds) > 0 {
+			b.WriteString(" WHERE ")
+			b.WriteString(strings.Join(conflictPreds, " AND "))
+		}
 	}
 	b.WriteByte(' ')
 
@@ -200,6 +243,12 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 	selectSeen := make(map[string]bool)
 	var selectCols []string
 	for _, col := range spec.Conflict {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	for _, col := range spec.ConflictIsNull {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	for _, col := range spec.ConflictIsNotNull {
 		selectCols = appendUniqueCol(selectCols, selectSeen, col)
 	}
 	for _, col := range spec.Update {

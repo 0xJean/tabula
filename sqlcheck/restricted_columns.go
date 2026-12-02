@@ -171,6 +171,23 @@ func (f fromRelation) matchesSchemaTable(schema, table string) bool {
 	return f.schema == "" || f.schema == schema
 }
 
+type matchedRelation struct {
+	rel  fromRelation
+	rule compiledRestrictedRule
+}
+
+func matchRestrictedRelations(rels []fromRelation, rules []compiledRestrictedRule) []matchedRelation {
+	var matched []matchedRelation
+	for _, rel := range rels {
+		for _, r := range rules {
+			if r.matchesRelation(rel.schema, rel.table) {
+				matched = append(matched, matchedRelation{rel: rel, rule: r})
+			}
+		}
+	}
+	return matched
+}
+
 type violationKey struct {
 	relation string
 	column   string
@@ -181,7 +198,7 @@ func checkStatementRestrictedColumns(defName, stmtKey, query string, rules []com
 	if len(tokens) == 0 {
 		return nil
 	}
-	cteScopes := collectCTEScopes(tokens)
+	cteScopes, afterWith := collectCTEScopes(tokens)
 	seen := make(map[violationKey]bool)
 	var out []Violation
 	record := func(r compiledRestrictedRule, reason string) {
@@ -210,6 +227,10 @@ func checkStatementRestrictedColumns(defName, stmtKey, query string, rules []com
 		switch tok.Text {
 		case "select":
 			checkSelectBlock(tokens, i, cteScopes[i], rules, record)
+		case "insert", "update", "delete", "merge":
+			if isDMLStartPos(tokens, i, afterWith) {
+				checkDMLBlock(tokens, i, cteScopes[i], rules, record)
+			}
 		case "table":
 			if isTableCommandPos(tokens, i) {
 				checkTableCommand(tokens, i, cteScopes[i], rules, record)
@@ -217,6 +238,229 @@ func checkStatementRestrictedColumns(defName, stmtKey, query string, rules []com
 		}
 	}
 	return out
+}
+
+func isDMLStartPos(tokens []pgstmt.Token, i int, afterWith map[int]bool) bool {
+	if i == 0 || afterWith[i] {
+		return true
+	}
+	prev := tokens[i-1]
+	return prev == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) ||
+		prev == (pgstmt.Token{Kind: pgstmt.Symbol, Text: ";"})
+}
+
+func checkDMLBlock(
+	tokens []pgstmt.Token,
+	dmlIdx int,
+	ctes map[string]bool,
+	rules []compiledRestrictedRule,
+	record func(compiledRestrictedRule, string),
+) {
+	stmtEnd := len(tokens)
+	retIdx := -1
+	depth := 0
+	for i := dmlIdx + 1; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.Kind == pgstmt.Symbol {
+			switch tok.Text {
+			case "(":
+				depth++
+			case ")":
+				if depth == 0 {
+					stmtEnd = i
+					i = len(tokens)
+					continue
+				}
+				depth--
+			case ";":
+				if depth == 0 {
+					stmtEnd = i
+					i = len(tokens)
+					continue
+				}
+			}
+			continue
+		}
+		if depth == 0 && retIdx < 0 && tok == (pgstmt.Token{Kind: pgstmt.Word, Text: "returning"}) &&
+			tokens[i-1] != (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) &&
+			tokens[i-1] != (pgstmt.Token{Kind: pgstmt.Word, Text: "as"}) {
+			retIdx = i
+		}
+	}
+	if retIdx < 0 || retIdx+1 >= stmtEnd {
+		return
+	}
+
+	rels := parseDMLRelations(tokens[dmlIdx:retIdx], ctes)
+	if len(rels) == 0 {
+		return
+	}
+	matchedRels := matchRestrictedRelations(rels, rules)
+	if len(matchedRels) == 0 {
+		return
+	}
+	checkProjectionItems(tokens[retIdx+1:stmtEnd], matchedRels, "RETURNING", record)
+}
+
+func parseDMLRelations(tokens []pgstmt.Token, ctes map[string]bool) []fromRelation {
+	if len(tokens) < 2 || tokens[0].Kind != pgstmt.Word {
+		return nil
+	}
+	head := tokens[0].Text
+	p := 1
+	switch head {
+	case "insert", "merge":
+		if tokens[p] != (pgstmt.Token{Kind: pgstmt.Word, Text: "into"}) {
+			return nil
+		}
+		p++
+	case "delete":
+		if tokens[p] != (pgstmt.Token{Kind: pgstmt.Word, Text: "from"}) {
+			return nil
+		}
+		p++
+	case "update":
+	default:
+		return nil
+	}
+	if p < len(tokens) && tokens[p] == (pgstmt.Token{Kind: pgstmt.Word, Text: "only"}) {
+		p++
+	}
+	schema, table, next, ok := parseRelationRef(tokens, p)
+	if !ok {
+		return nil
+	}
+	if next < len(tokens) && tokens[next] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "*"}) {
+		next++
+	}
+	var alias string
+	if head == "insert" {
+		if next < len(tokens) && tokens[next] == (pgstmt.Token{Kind: pgstmt.Word, Text: "as"}) {
+			alias, next = parseTableAlias(tokens, next)
+		}
+	} else {
+		alias, next = parseTableAlias(tokens, next)
+	}
+	var rels []fromRelation
+	if !(schema == "" && ctes[table]) {
+		rels = append(rels, fromRelation{schema: schema, table: table, alias: alias})
+	}
+
+	switch head {
+	case "update":
+		seenSet := false
+		depth := 0
+		for i := next; i < len(tokens); i++ {
+			tok := tokens[i]
+			if tok.Kind == pgstmt.Symbol {
+				switch tok.Text {
+				case "(":
+					depth++
+				case ")":
+					if depth > 0 {
+						depth--
+					}
+				}
+				continue
+			}
+			if depth != 0 || tok.Kind != pgstmt.Word {
+				continue
+			}
+			if !seenSet {
+				if tok.Text == "set" {
+					seenSet = true
+				}
+				continue
+			}
+			if tok.Text == "from" && !isDistinctFromTokens(tokens, i) {
+				end := findDMLClauseEnd(tokens, i+1, "where")
+				rels = append(rels, parseFromRelations(tokens[i+1:end], ctes)...)
+				break
+			}
+			if tok.Text == "where" {
+				break
+			}
+		}
+	case "delete":
+		depth := 0
+		for i := next; i < len(tokens); i++ {
+			tok := tokens[i]
+			if tok.Kind == pgstmt.Symbol {
+				switch tok.Text {
+				case "(":
+					depth++
+				case ")":
+					if depth > 0 {
+						depth--
+					}
+				}
+				continue
+			}
+			if depth != 0 || tok.Kind != pgstmt.Word {
+				continue
+			}
+			if tok.Text == "using" {
+				end := findDMLClauseEnd(tokens, i+1, "where")
+				rels = append(rels, parseFromRelations(tokens[i+1:end], ctes)...)
+				break
+			}
+			if tok.Text == "where" {
+				break
+			}
+		}
+	case "merge":
+		depth := 0
+		for i := next; i < len(tokens); i++ {
+			tok := tokens[i]
+			if tok.Kind == pgstmt.Symbol {
+				switch tok.Text {
+				case "(":
+					depth++
+				case ")":
+					if depth > 0 {
+						depth--
+					}
+				}
+				continue
+			}
+			if depth != 0 || tok.Kind != pgstmt.Word {
+				continue
+			}
+			if tok.Text == "using" {
+				end := findDMLClauseEnd(tokens, i+1, "on")
+				rels = append(rels, parseFromRelations(tokens[i+1:end], ctes)...)
+				break
+			}
+		}
+	}
+	return rels
+}
+
+func findDMLClauseEnd(tokens []pgstmt.Token, start int, stopWord string) int {
+	depth := 0
+	for i := start; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.Kind == pgstmt.Symbol {
+			switch tok.Text {
+			case "(":
+				depth++
+			case ")":
+				if depth == 0 {
+					return i
+				}
+				depth--
+			case ";":
+				if depth == 0 {
+					return i
+				}
+			}
+			continue
+		}
+		if depth == 0 && tok.Kind == pgstmt.Word && (tok.Text == stopWord || tok.Text == "returning") {
+			return i
+		}
+	}
+	return len(tokens)
 }
 
 func isTableCommandPos(tokens []pgstmt.Token, i int) bool {
@@ -255,8 +499,9 @@ func checkTableCommand(tokens []pgstmt.Token, start int, ctes map[string]bool, r
 	}
 }
 
-func collectCTEScopes(tokens []pgstmt.Token) []map[string]bool {
+func collectCTEScopes(tokens []pgstmt.Token) ([]map[string]bool, map[int]bool) {
 	scopes := make([]map[string]bool, len(tokens))
+	afterWith := make(map[int]bool)
 	var walk func(start, end int, inherited map[string]bool)
 	walk = func(start, end int, inherited map[string]bool) {
 		cur := maps.Clone(inherited)
@@ -266,6 +511,7 @@ func collectCTEScopes(tokens []pgstmt.Token) []map[string]bool {
 				(i == start || !isPrevDotOrTimeZone(tokens, i)) {
 				next, added := parseWithCTEs(tokens, i, end, cur, walk)
 				if len(added) > 0 {
+					afterWith[next] = true
 					if cur == nil {
 						cur = make(map[string]bool, len(added))
 					} else {
@@ -291,7 +537,7 @@ func collectCTEScopes(tokens []pgstmt.Token) []map[string]bool {
 		}
 	}
 	walk(0, len(tokens), nil)
-	return scopes
+	return scopes, afterWith
 }
 
 func isPrevDotOrTimeZone(tokens []pgstmt.Token, i int) bool {
@@ -470,7 +716,8 @@ func checkSelectBlock(
 			}
 			continue
 		}
-		if depth == 0 && tok.Kind == pgstmt.Word && isSelectClauseEnd(tok.Text) {
+		if depth == 0 && tok.Kind == pgstmt.Word &&
+			(isSelectClauseEnd(tok.Text) || (tok.Text == "on" && i+1 < len(tokens) && tokens[i+1] == (pgstmt.Token{Kind: pgstmt.Word, Text: "conflict"}))) {
 			fromEnd = i
 			break
 		}
@@ -480,26 +727,20 @@ func checkSelectBlock(
 	if len(rels) == 0 {
 		return
 	}
-
-	var matchedRels []struct {
-		rel  fromRelation
-		rule compiledRestrictedRule
-	}
-	for _, rel := range rels {
-		for _, r := range rules {
-			if r.matchesRelation(rel.schema, rel.table) {
-				matchedRels = append(matchedRels, struct {
-					rel  fromRelation
-					rule compiledRestrictedRule
-				}{rel: rel, rule: r})
-			}
-		}
-	}
+	matchedRels := matchRestrictedRelations(rels, rules)
 	if len(matchedRels) == 0 {
 		return
 	}
+	checkProjectionItems(tokens[projStart:projEnd], matchedRels, "SELECT", record)
+}
 
-	items := splitTopLevelComma(tokens[projStart:projEnd])
+func checkProjectionItems(
+	projTokens []pgstmt.Token,
+	matchedRels []matchedRelation,
+	clause string,
+	record func(compiledRestrictedRule, string),
+) {
+	items := splitTopLevelComma(projTokens)
 	for _, rawItem := range items {
 		item := stripProjectionAlias(rawItem)
 		if len(item) == 0 {
@@ -507,7 +748,7 @@ func checkSelectBlock(
 		}
 		if len(item) == 1 && item[0] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "*"}) {
 			for _, m := range matchedRels {
-				record(m.rule, "SELECT wildcard * exposes restricted column")
+				record(m.rule, clause+" wildcard * exposes restricted column")
 			}
 			continue
 		}
@@ -517,7 +758,7 @@ func checkSelectBlock(
 			q := item[0].Text
 			for _, m := range matchedRels {
 				if m.rel.matchesQualifier(q) {
-					record(m.rule, "SELECT wildcard "+q+".* exposes restricted column")
+					record(m.rule, clause+" wildcard "+q+".* exposes restricted column")
 				}
 			}
 			continue
@@ -530,21 +771,19 @@ func checkSelectBlock(
 			s, t := item[0].Text, item[2].Text
 			for _, m := range matchedRels {
 				if m.rel.matchesSchemaTable(s, t) {
-					record(m.rule, "SELECT wildcard "+s+"."+t+".* exposes restricted column")
+					record(m.rule, clause+" wildcard "+s+"."+t+".* exposes restricted column")
 				}
 			}
 			continue
 		}
-		scanProjectionExpr(item, matchedRels, record)
+		scanProjectionExpr(item, matchedRels, clause, record)
 	}
 }
 
 func scanProjectionExpr(
 	item []pgstmt.Token,
-	matchedRels []struct {
-		rel  fromRelation
-		rule compiledRestrictedRule
-	},
+	matchedRels []matchedRelation,
+	clause string,
 	record func(compiledRestrictedRule, string),
 ) {
 	for i := 0; i < len(item); i++ {
@@ -572,7 +811,7 @@ func scanProjectionExpr(
 			item[i-1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) &&
 			item[i-2] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: ")"}) {
 			for _, m := range matchedRels {
-				record(m.rule, "SELECT wildcard .* exposes restricted column")
+				record(m.rule, clause+" wildcard .* exposes restricted column")
 			}
 			continue
 		}
@@ -591,14 +830,14 @@ func scanProjectionExpr(
 				q := parts[0].Text
 				for _, m := range matchedRels {
 					if m.rel.matchesQualifier(q) {
-						record(m.rule, "SELECT wildcard "+q+".* exposes restricted column")
+						record(m.rule, clause+" wildcard "+q+".* exposes restricted column")
 					}
 				}
 			} else if len(parts) == 2 {
 				s, t := parts[0].Text, parts[1].Text
 				for _, m := range matchedRels {
 					if m.rel.matchesSchemaTable(s, t) {
-						record(m.rule, "SELECT wildcard "+s+"."+t+".* exposes restricted column")
+						record(m.rule, clause+" wildcard "+s+"."+t+".* exposes restricted column")
 					}
 				}
 			}
@@ -621,21 +860,21 @@ func scanProjectionExpr(
 			}
 			for _, m := range matchedRels {
 				if m.rule.column == parts[0].Text {
-					record(m.rule, "SELECT projection references restricted column")
+					record(m.rule, clause+" projection references restricted column")
 				}
 			}
 		case 2:
 			q, col := parts[0].Text, parts[1].Text
 			for _, m := range matchedRels {
 				if m.rule.column == col && m.rel.matchesQualifier(q) {
-					record(m.rule, "SELECT projection references restricted column")
+					record(m.rule, clause+" projection references restricted column")
 				}
 			}
 		case 3:
 			s, t, col := parts[0].Text, parts[1].Text, parts[2].Text
 			for _, m := range matchedRels {
 				if m.rule.column == col && m.rel.matchesSchemaTable(s, t) {
-					record(m.rule, "SELECT projection references restricted column")
+					record(m.rule, clause+" projection references restricted column")
 				}
 			}
 		}
@@ -857,7 +1096,7 @@ func isNonColumnKeyword(w string) bool {
 func isSelectClauseEnd(w string) bool {
 	switch w {
 	case "where", "group", "having", "window", "order", "limit", "offset",
-		"fetch", "for", "union", "intersect", "except":
+		"fetch", "for", "union", "intersect", "except", "returning":
 		return true
 	}
 	return false

@@ -140,7 +140,7 @@ failures, err := sqlcheck.VerifyStatementsUsing(ctx, pgxdriver.SQLVerifier(pool)
 
 ## Static non-PK table plans, COALESCE projections and restricted-column checks
 
-Use `TableSpec.OmitDefaultStatements`, `db:"...,coalesce"` (or `Column[T].CoalesceZero()`), `DefineLookup`, `DefinePatch`, `DefineDeleteBy`, and `UpsertPlan.Definition()` when a table needs init-compiled non-PK queries and writes with exact per-statement column privileges under `DenyLegacySQL`:
+Use `TableSpec.OmitDefaultStatements`, `db:"...,coalesce"` (or `Column[T].CoalesceZero()`), `DefineLookup`, `DefineInsert`, `DefinePatch`, `DefineDeleteBy`, and `UpsertPlan.Definition()` (with optional `ConflictIsNull`/`ConflictIsNotNull` partial-index predicates) when a table needs init-compiled queries and writes with exact per-statement column privileges under `DenyLegacySQL`:
 
 ```go
 type ScopeKey string
@@ -149,6 +149,7 @@ type Item struct {
 	ID         int64      `db:"id,key,serial"`
 	ScopeID    ScopeKey   `db:"scope_id"`
 	Code       string     `db:"code"`
+	ExtKey     *string    `db:"ext_key"`
 	Region     string     `db:"region"`
 	State      string     `db:"state"`
 	Note       string     `db:"note,coalesce"`
@@ -194,6 +195,10 @@ var (
 		Limit: 10,
 	})
 
+	insertItemPlan = tabula.DefineInsert(items, "insert_item", tabula.InsertSpec{
+		Returning: []string{"id", "note"},
+	})
+
 	advanceItemState = tabula.DefinePatch[Item, int64, AdvanceStateArgs](items, "advance_state", tabula.PatchSpec{
 		Set:   []string{"state", "note", "version", "released_at"},
 		Where: []string{"code"},
@@ -205,9 +210,11 @@ var (
 	})
 
 	upsertItem = items.DefineUpsert("put_item", tabula.UpsertSpec{
-		Conflict:  []string{"scope_id", "code"},
-		Update:    []string{"state", "note"},
-		Returning: []string{"id", "note"},
+		Conflict:          []string{"scope_id", "ext_key"},
+		ConflictIsNull:    []string{"deleted_at"},
+		ConflictIsNotNull: []string{"ext_key"},
+		Update:            []string{"state", "note"},
+		Returning:         []string{"id", "note"},
 	})
 
 	purgeDeletedByRegion = tabula.DefineDeleteBy[Item, int64, RegionArgs](items, "purge_deleted", tabula.DeleteSpec{
@@ -220,6 +227,9 @@ var (
 Execute bound handles with the same `stdsql` or `pgxdriver` session:
 
 ```go
+err := insertItemPlan.Bind(sess).Exec(ctx, &newItem)        // populates newItem.ID and coalesced newItem.Note; fails on 23505
+inserted, err := insertItemPlan.Bind(sess).ExecMany(ctx, batch)
+
 row, err := lookupByCodeRegion.Bind(sess).One(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
 rows, err := lookupByCodeRegion.Bind(sess).All(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
 ok, err := lookupByCodeRegion.Bind(sess).Exists(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
@@ -233,11 +243,12 @@ err = advanceItemState.Bind(sess).ExecOne(ctx, AdvanceStateArgs{
 removed, err := purgeDeletedByRegion.Bind(sess).Exec(ctx, RegionArgs{Region: "eu"})
 ```
 
-Bind each standalone `.Definition()` to its least-privilege database role and audit sensitive columns against accidental `SELECT` projections:
+Bind each standalone `.Definition()` to its least-privilege database role and audit sensitive columns against accidental `SELECT` or DML `RETURNING` projections:
 
 ```go
 work := sqlcheck.RoleStatements{}
 work.AddDefinitions("scope_reader", lookupByCodeRegion.Definition())
+work.AddDefinitions("scope_inserter", insertItemPlan.Definition())
 work.AddDefinitions("scope_writer", advanceItemState.Definition(), upsertItem.Definition())
 work.AddDefinitions("scope_cleaner", purgeDeletedByRegion.Definition())
 
