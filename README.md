@@ -19,15 +19,15 @@ Start with the lightest tier that fits the query. All three share one `*tabula.R
 
 | Tier | Package | Use when | Guide |
 | --- | --- | --- | --- |
-| **1. `Table` CRUD** | `tabula` | Single-table primary-key reads, locks, inserts, optimistic updates, soft deletes, controlled upserts and binary `COPY`. | [Quick start](#read-a-row-by-primary-key) · [Cookbook](docs/COOKBOOK.md#2-single-table-crud-with-optimistic-locking-and-once-protection) |
+| **1. `Table` CRUD** | `tabula` | Single-table primary-key reads, locks, inserts, optimistic updates, soft deletes, controlled upserts, static non-PK lookups/patches/deletes (`DefineLookup`, `DefinePatch`, `DefineDeleteBy`), `coalesce` read projections, `OmitDefaultStatements`, and binary `COPY`. | [Quick start](#read-a-row-by-primary-key) · [Cookbook](docs/COOKBOOK.md#2-single-table-crud-with-optimistic-locking-and-once-protection) |
 | **2. Named-parameter SQL (`DefineSQL*`)** | `tabula` | Most application queries and writes: joins, CTEs, aggregates, dynamic lists, `RETURNING` writes and advisory locks written as explicit `@name` PostgreSQL SQL with `[Row, Args]` structs. | [Choosing an API](docs/CHOOSING-AN-API.md) · [Named-parameter SQL](docs/COOKBOOK.md#named-parameter-sql-with-struct-scanning) |
 | **3. Typed Plan AST (`package plan`)** | `tabula/plan` | Programmatic query/write composition, finite filter/order/pagination families, catalog-proven keyset cursors, or column-level privilege proofs derived directly from an AST. | [Choosing an API](docs/CHOOSING-AN-API.md) · [Expressions](docs/EXPRESSIONS.md) · [Composition](docs/QUERY-COMPOSITION.md) · [Typed writes](docs/TYPED-WRITES.md) |
 
 See [Choosing an API](docs/CHOOSING-AN-API.md) for a one-page task matrix and copy-pasteable starter binding, [Integration guide](docs/INTEGRATION.md) for every task and CLI command, [Authorization & sqlcheck](docs/AUTHORIZATION.md) for role-bound verification and table- or column-level grant auditing, [Migration guide](docs/MIGRATION.md) for upgrades, [Changelog](CHANGELOG.md) for release history, and [Go API & CLI reference](docs/REFERENCE.md) for the exact revision reference.
 
-## Install v0.7.0
+## Install v0.7.1
 
-Run `go get github.com/0xJean/tabula@v0.7.0` in your application module with Go 1.26 or later. For the native driver and telemetry modules, use the matching version with `go get github.com/0xJean/tabula/pgxdriver@v0.7.0` and/or `go get github.com/0xJean/tabula/oteltabula@v0.7.0`.
+Run `go get github.com/0xJean/tabula@v0.7.1` in your application module with Go 1.26 or later. For the native driver and telemetry modules, use the matching version with `go get github.com/0xJean/tabula/pgxdriver@v0.7.1` and/or `go get github.com/0xJean/tabula/oteltabula@v0.7.1`.
 
 ## Read a row by primary key
 
@@ -108,7 +108,7 @@ Run `scripts/workspace.sh` from the Tabula repository root to use all local modu
 | `tabula/pgtype` | PostgreSQL catalog types and input encoders for typed fields and parameters | standard library only |
 | `tabula/txcore` | Shared driver core: session lock/lifecycle state machine, `ScopePolicy` compilation, timeout/role setup, savepoint operation leases and direct read-only helpers | standard library only |
 | `tabula/stdsql` | Role-bound `*sql.DB` / `*sql.Tx` `Runner`, `Shared`, `RawSession`, `ScopePolicy`, `Savepoint`, read-only `Direct` pool | standard library only |
-| `tabula/sqlcheck` | Descriptor and catalog snapshots, source SQL & security call-site inventory, role workloads, column- or table-level grant minimization, login-role hygiene and RLS checks | standard library only |
+| `tabula/sqlcheck` | Descriptor and catalog snapshots, source SQL & security call-site inventory, role workloads, column- or table-level grant minimization, restricted-column read checks, login-role hygiene and RLS checks | standard library only |
 | `tabula/pqdriver` | `lib/pq` array converters | `github.com/lib/pq` |
 | `tabula/pgxdriver` | Separate module: role-bound `pgx/v5` pool `Runner`, `Shared`, `RawSession`, `Session`, `Direct`, non-executing `SQLVerifier`, binary COPY and array converters | `github.com/jackc/pgx/v5` |
 | `tabula/oteltabula` | Separate module: OpenTelemetry `Tracer` and `Metrics` adapters | `go.opentelemetry.io/otel` |

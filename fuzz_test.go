@@ -22,9 +22,14 @@ func FuzzParseColumnTag(f *testing.F) {
 		"api_key,once,secret",
 		"meta,json",
 		"note,zero",
+		"note,coalesce",
 		"tags,array",
+		"tags,array,coalesce",
 		"id,key,once",
+		"id,key,coalesce",
 		"bad,json,zero",
+		"bad,json,coalesce",
+		"bad,zero,coalesce",
 		"bad,array,json",
 		"bad,unknown",
 		",key",
@@ -47,8 +52,11 @@ func FuzzParseColumnTag(f *testing.F) {
 		if parsed.options["array"] && (parsed.options["json"] || parsed.options["zero"]) {
 			t.Fatalf("array conflict accepted for tag %q", tag)
 		}
+		if parsed.options["coalesce"] && (parsed.options["json"] || parsed.options["zero"]) {
+			t.Fatalf("coalesce conflict accepted for tag %q", tag)
+		}
 		if parsed.role != planrt.RolePlain {
-			for _, forbidden := range []string{"once", "json", "zero", "array", "secret"} {
+			for _, forbidden := range []string{"once", "json", "zero", "array", "secret", "coalesce"} {
 				if parsed.options[forbidden] {
 					t.Fatalf("role %s combined with %s for tag %q", parsed.role, forbidden, tag)
 				}

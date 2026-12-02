@@ -98,6 +98,9 @@ func SQLFingerprint(query string) string
 func SQLState(err error) string
 func TagSQL(query, key string) string
 func TryDefine[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
+func TryDefineDeleteBy[T, K, Args, S any](t *Table[T, K, S], key string, spec DeleteSpec, opts ...StatementOption) (*DeletePlan[T, K, Args, S], error)
+func TryDefineLookup[T, K, Args, S any](t *Table[T, K, S], key string, spec LookupSpec, opts ...StatementOption) (*LookupPlan[T, K, Args, S], error)
+func TryDefinePatch[T, K, Args, S any](t *Table[T, K, S], key string, spec PatchSpec, opts ...StatementOption) (*PatchPlan[T, K, Args, S], error)
 func TryDefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
 func TryDefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLQuery[Row, Args, S], error)
 func TryDefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) (*SQLExec[Args, S], error)
@@ -132,6 +135,40 @@ type AuthorizedStatement struct {
 }
 
 func (c AuthorizedStatement) Method() CallMethod
+
+type BoundDelete[T, K, Args, S any] struct {
+	// Has unexported fields.
+}
+
+func (b *BoundDelete[T, K, Args, S]) Exec(ctx context.Context, args Args) (int64, error)
+
+func (b *BoundDelete[T, K, Args, S]) WithLogger(logger *slog.Logger) *BoundDelete[T, K, Args, S]
+
+type BoundLookup[T, K, Args, S any] struct {
+	// Has unexported fields.
+}
+
+func (b *BoundLookup[T, K, Args, S]) All(ctx context.Context, args Args) ([]T, error)
+
+func (b *BoundLookup[T, K, Args, S]) Count(ctx context.Context, args Args) (int64, error)
+
+func (b *BoundLookup[T, K, Args, S]) Exists(ctx context.Context, args Args) (bool, error)
+
+func (b *BoundLookup[T, K, Args, S]) Get(ctx context.Context, args Args) (*T, error)
+
+func (b *BoundLookup[T, K, Args, S]) One(ctx context.Context, args Args) (T, error)
+
+func (b *BoundLookup[T, K, Args, S]) WithLogger(logger *slog.Logger) *BoundLookup[T, K, Args, S]
+
+type BoundPatch[T, K, Args, S any] struct {
+	// Has unexported fields.
+}
+
+func (b *BoundPatch[T, K, Args, S]) Exec(ctx context.Context, args Args) (int64, error)
+
+func (b *BoundPatch[T, K, Args, S]) ExecOne(ctx context.Context, args Args) error
+
+func (b *BoundPatch[T, K, Args, S]) WithLogger(logger *slog.Logger) *BoundPatch[T, K, Args, S]
 
 type BoundSQLExec[Args, S any] struct {
 	// Has unexported fields.
@@ -220,9 +257,16 @@ type Column[T any] struct {
 
 func Col[T any](name string, addr func(*T) any) Column[T]
 
+func (c Column[T]) CoalesceZero() Column[T]
+
 func (c Column[T]) Once() Column[T]
 
 func (c Column[T]) Secret() Column[T]
+
+type ColumnParam struct {
+	Column string
+	Param  string
+}
 
 type ComparisonRequirement struct {
 	Relation, Column         string
@@ -271,6 +315,26 @@ type Definition struct {
 	Privileges       []DefinedPrivilege
 	StatementQueries map[string]string         `json:",omitempty"`
 	StatementShapes  map[string]StatementShape `json:",omitempty"`
+}
+
+type DeletePlan[T, K, Args, S any] struct {
+	// Has unexported fields.
+}
+
+func DefineDeleteBy[T, K, Args, S any](t *Table[T, K, S], key string, spec DeleteSpec, opts ...StatementOption) *DeletePlan[T, K, Args, S]
+
+func (p *DeletePlan[T, K, Args, S]) Bind(s Session[S]) *BoundDelete[T, K, Args, S]
+
+func (p *DeletePlan[T, K, Args, S]) Definition() Definition
+
+func (p *DeletePlan[T, K, Args, S]) Key() string
+
+func (p *DeletePlan[T, K, Args, S]) SQL() string
+
+type DeleteSpec struct {
+	Where     []string
+	IsNull    []string
+	IsNotNull []string
 }
 
 type ErrorClass string
@@ -351,6 +415,30 @@ const (
 	ValuesRedacted
 	ValuesAllowed
 )
+type LookupPlan[T, K, Args, S any] struct {
+	// Has unexported fields.
+}
+
+func DefineLookup[T, K, Args, S any](t *Table[T, K, S], key string, spec LookupSpec, opts ...StatementOption) *LookupPlan[T, K, Args, S]
+
+func (p *LookupPlan[T, K, Args, S]) Bind(s Session[S]) *BoundLookup[T, K, Args, S]
+
+func (p *LookupPlan[T, K, Args, S]) Definition() Definition
+
+func (p *LookupPlan[T, K, Args, S]) Key() string
+
+func (p *LookupPlan[T, K, Args, S]) SQL() string
+
+type LookupSpec struct {
+	Where          []string
+	IsNull         []string
+	IsNotNull      []string
+	Order          string
+	Limit          int
+	ForUpdate      bool
+	IncludeDeleted bool
+}
+
 type Metrics interface {
 	Observe(ctx context.Context, info TraceInfo, duration time.Duration, rows int64, errClass ErrorClass)
 }
@@ -406,6 +494,29 @@ func Varchar(n int) PGType[string]
 func (t PGType[V]) PlanType(seal planrt.Seal) planrt.PGTypeInfo
 
 func (t PGType[V]) WithEncoder(encode func(V) (any, error)) PGType[V]
+
+type PatchPlan[T, K, Args, S any] struct {
+	// Has unexported fields.
+}
+
+func DefinePatch[T, K, Args, S any](t *Table[T, K, S], key string, spec PatchSpec, opts ...StatementOption) *PatchPlan[T, K, Args, S]
+
+func (p *PatchPlan[T, K, Args, S]) Bind(s Session[S]) *BoundPatch[T, K, Args, S]
+
+func (p *PatchPlan[T, K, Args, S]) Definition() Definition
+
+func (p *PatchPlan[T, K, Args, S]) Key() string
+
+func (p *PatchPlan[T, K, Args, S]) SQL() string
+
+type PatchSpec struct {
+	Set            []string
+	Where          []string
+	WhereParams    []ColumnParam
+	IsNull         []string
+	IsNotNull      []string
+	IncludeDeleted bool
+}
 
 type QueryKeyset struct {
 	Sort      string
@@ -854,14 +965,15 @@ func (t *Table[T, K, S]) RequiresFunction(signature string) *Table[T, K, S]
 func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) (*UpsertPlan[T, K, S], error)
 
 type TableSpec[T, K any] struct {
-	RelationScope RelationScope
-	Name, Order   string
-	Columns       []Column[T]
-	SoftDelete    *SoftDelete
-	ReadOnly      bool
-	AllowDelete   bool
-	WriteMode     WriteMode
-	UpdateColumns []string
+	RelationScope         RelationScope
+	Name, Order           string
+	Columns               []Column[T]
+	SoftDelete            *SoftDelete
+	ReadOnly              bool
+	AllowDelete           bool
+	WriteMode             WriteMode
+	UpdateColumns         []string
+	OmitDefaultStatements bool
 }
 
 type TraceInfo struct {
@@ -899,6 +1011,8 @@ type UniqueMatchRequirement struct {
 type UpsertPlan[T, K, S any] struct {
 	// Has unexported fields.
 }
+
+func (u *UpsertPlan[T, K, S]) Definition() Definition
 
 func (u *UpsertPlan[T, K, S]) Key() string
 
@@ -2542,6 +2656,12 @@ type ReadinessNeeds struct {
 
 type Relation struct{ Schema, Table string }
 
+type RestrictedColumnRule struct {
+	Relation          string
+	Column            string
+	AllowedStatements []string
+}
+
 type RoleStatements map[string][]Statement
 
 func (r RoleStatements) AddDefinitions(role string, defs ...tabula.Definition)
@@ -2629,6 +2749,18 @@ type VerificationTx interface {
 type Verifier interface {
 	BeginVerification(context.Context) (VerificationTx, error)
 }
+
+type Violation struct {
+	Definition string
+	Statement  string
+	Relation   string
+	Column     string
+	Reason     string
+}
+
+func CheckRestrictedSelectColumns(defs []tabula.Definition, rules []RestrictedColumnRule) []Violation
+
+func (v Violation) String() string
 
 ```
 

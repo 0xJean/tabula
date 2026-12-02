@@ -252,7 +252,7 @@ func (t *Table[T, K, S]) resolveReturningColumns(columns []string) []int {
 func (t *Table[T, K, S]) columnList(idx []int) string {
 	names := make([]string, len(idx))
 	for n, i := range idx {
-		names[n] = t.cols[i].name
+		names[n] = t.cols[i].selectSQL()
 	}
 	return strings.Join(names, ", ")
 }

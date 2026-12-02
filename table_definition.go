@@ -3,6 +3,16 @@ package tabula
 func (d *Table[T, K, S]) record() {
 	cols := d.definedColumns()
 	stmts := make(map[string]string)
+	if d.omitDefaultStatements {
+		d.registerFixedStatements(stmts)
+		d.entry = d.reg.record(Definition{
+			Name:       d.name,
+			Columns:    cols,
+			Statements: stmts,
+			Privileges: []DefinedPrivilege{},
+		}, false)
+		return
+	}
 	if d.mode.allows(selectOp) {
 		stmts["get"] = d.stmt.get
 		stmts["count"] = d.stmt.count
