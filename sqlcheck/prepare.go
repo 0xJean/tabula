@@ -16,12 +16,6 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// PrepareStatement has the server PREPARE query inside tx, optionally as role,
-// then EXPLAIN EXECUTE it with NULL arguments. PREPARE checks names, types,
-// functions and parameter inference. EXPLAIN checks plan-time access without
-// executing the statement. Runtime function and sequence use needs execution probes.
-// Row-level security policies are not evaluated. Everything is undone through
-// a savepoint, so tx stays usable for the next statement.
 func PrepareStatement(ctx context.Context, tx *sql.Tx, query, role string) error {
 	return prepareShape(ctx, tx, query, role, nil)
 }
@@ -30,16 +24,10 @@ func prepareShape(ctx context.Context, tx *sql.Tx, query, role string, shape *ta
 	return prepareUsingShape(ctx, sqlVerificationTx{tx}, query, role, shape)
 }
 
-// VerifyStatements prepares and explains every statement of defs as role
-// (empty means the connection's own role) inside one rolled-back transaction
-// and returns one line per failing statement, sorted. A result-bearing write
-// returns ErrDescribeRequired; use VerifyStatementsUsing with a protocol backend.
 func VerifyStatements(ctx context.Context, db *sql.DB, defs []tabula.Definition, role string) ([]string, error) {
 	return VerifyStatementsUsing(ctx, sqlVerifier{db}, defs, role)
 }
 
-// VerifyViewStatements prepares and explains every registered statement across
-// views as role inside one rolled-back transaction.
 func VerifyViewStatements(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, role string) ([]string, error) {
 	return VerifyStatements(ctx, db, ViewsToDefinitions(views), role)
 }
@@ -48,26 +36,16 @@ func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// Statement is application-owned SQL. Access supplies the complete relation and
-// command list for complex statements when checking structural policy coverage.
-// NoAccess marks a reviewed complex statement (such as a SECURITY DEFINER
-// routine call) that touches no caller-context RLS relations. Coverage rejects
-// an assertion that conflicts with inferred table access. The reviewer checks
-// dependencies inside routines and other SQL outside the inference rules.
 type Statement struct {
 	Name     string
 	SQL      string
-	Access   []PolicyAccess `json:",omitempty"`
-	NoAccess bool           `json:",omitempty"`
-	// Shape carries per-statement types and readiness requirements exported by a typed plan.
-	Shape *tabula.StatementShape `json:",omitempty"`
+	Access   []PolicyAccess         `json:",omitempty"`
+	NoAccess bool                   `json:",omitempty"`
+	Shape    *tabula.StatementShape `json:",omitempty"`
 }
 
-// RoleStatements maps each execution role to its own named probes.
 type RoleStatements map[string][]Statement
 
-// AddDefinitions appends every statement from defs (in deterministic sorted
-// order, including C1 count_by_<col> statements) to role's workload.
 func (r RoleStatements) AddDefinitions(role string, defs ...tabula.Definition) {
 	sorted := slices.Clone(defs)
 	slices.SortFunc(sorted, func(a, b tabula.Definition) int { return strings.Compare(a.Name, b.Name) })
@@ -78,8 +56,6 @@ func (r RoleStatements) AddDefinitions(role string, defs ...tabula.Definition) {
 	}
 }
 
-// AddViews appends every registered statement from views (including all C3
-// composed-query variants) to role's workload without manual listing.
 func (r RoleStatements) AddViews(role string, views ...tabula.ViewDefinition) {
 	r.AddDefinitions(role, ViewsToDefinitions(views)...)
 }
@@ -113,8 +89,6 @@ func (r RoleStatements) validate() error {
 	return nil
 }
 
-// VerifyRoleStatements prepares and explains each role's SQL in a rolled-back
-// transaction. Findings identify the role and statement and are sorted.
 func VerifyRoleStatements(ctx context.Context, db *sql.DB, work RoleStatements) ([]string, error) {
 	return VerifyRoleStatementsUsing(ctx, sqlVerifier{db}, work)
 }
@@ -141,9 +115,6 @@ func verifyNamedStatements(ctx context.Context, verifier Verifier, targets []ver
 	})
 }
 
-// VerifyRoleStatementsUsing prepares, describes and explains each role's SQL
-// through a non-executing verification backend. Result-bearing writes require
-// Describe; they are never wrapped in a SELECT probe. Findings are sorted.
 func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work RoleStatements) ([]string, error) {
 	if err := work.validate(); err != nil {
 		return nil, err
@@ -157,9 +128,6 @@ func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work Role
 	return verifyNamedStatements(ctx, verifier, targets)
 }
 
-// VerifyStatementsUsing verifies every registered statement through verifier.
-// An empty role retains the connection's own role. A database/sql verifier can
-// check legacy reads, but typed write results require a Describe backend.
 func VerifyStatementsUsing(ctx context.Context, verifier Verifier, defs []tabula.Definition, role string) ([]string, error) {
 	var targets []verificationTarget
 	for _, d := range defs {
@@ -276,7 +244,6 @@ func auditVerificationRole(ctx context.Context, tx VerificationTx, role string) 
 	return nil
 }
 
-// Metadata cannot make visible DML safe to execute as a read probe.
 func descriptionNeedsProtocol(query string, s *tabula.StatementShape) bool {
 	if s.Effects&tabula.EffectWrite != 0 {
 		return true
@@ -290,17 +257,10 @@ func descriptionNeedsProtocol(query string, s *tabula.StatementShape) bool {
 	return err != nil || guard.Check("Scan", query) != nil
 }
 
-// lockProjectionQuery removes complete trailing row-lock clauses with quoted
-// OF targets for legacy zero-row read probes. PREPARE and EXPLAIN always
-// receive the original statement.
 func lockProjectionQuery(query string) (string, error) {
 	return stripTrailingRowLocks(query, true)
 }
 
-// stripSQLRowLock removes trailing PostgreSQL row-lock clauses
-// (FOR UPDATE / FOR NO KEY UPDATE / FOR SHARE / FOR KEY SHARE, optional OF
-// target list, optional NOWAIT / SKIP LOCKED) for database/sql read-result
-// probes on DefineSQL shapes. Nested row locks require protocol Describe.
 func stripSQLRowLock(query string) (string, error) {
 	return stripTrailingRowLocks(query, false)
 }

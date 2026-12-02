@@ -4,9 +4,6 @@ package plan
 
 import "github.com/0xJean/tabula"
 
-// RLSReadFixture compiles a one-column read for integration tests of the
-// renderer, verification metadata and driver receipt. Test exports are absent
-// from the library and from the generated public reference.
 func RLSReadFixture(table string) (tabula.Definition, tabula.SQLAuthority, func(tabula.Session[struct{}], int64) (tabula.AuthorizedStatement, error), error) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{Deny: tabula.DenyLegacySQL})
 	tab := tabula.Define(reg, tabula.TableSpec[typedItem, int64]{Name: table, RelationScope: tabula.ByRLS(), ReadOnly: true})
@@ -46,8 +43,6 @@ func RLSReadFixture(table string) (tabula.Definition, tabula.SQLAuthority, func(
 	return out.Definition(), reg.SQLAuthority(), bind, nil
 }
 
-// ReturningRowsFixture builds the registered result stream used to exercise
-// the transaction adapter before additional write builders are installed.
 func ReturningRowsFixture(table string) (tabula.SQLAuthority, func(tabula.Session[struct{}]) (tabula.AuthorizedStatement, error), error) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{Deny: tabula.DenyLegacySQL})
 	tab := tabula.Define(reg, tabula.TableSpec[typedItem, int64]{Name: table, RelationScope: tabula.Global()})

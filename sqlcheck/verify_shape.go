@@ -49,7 +49,6 @@ func checkAllowedTypeOID(ctx context.Context, tx VerificationTx, actualOID uint3
 	return matches, actualName, nil
 }
 
-// checkTypeOID verifies actualOID against allowed (when non-empty) or exactType.
 func checkTypeOID(ctx context.Context, tx VerificationTx, label string, actualOID uint32, exactType string, allowed []string) error {
 	if len(allowed) > 0 {
 		matches, actualName, err := checkAllowedTypeOID(ctx, tx, actualOID, allowed)
@@ -279,9 +278,6 @@ func verifyResultCast(ctx context.Context, tx VerificationTx, query string, inde
 	return matches, err
 }
 
-// A LIMIT 0 source supplies the real PostgreSQL tuple descriptor without
-// evaluating target rows or expressions. The outer join yields one NULL row
-// whose field types we can inspect, including domains and extension types.
 func checkReadResult(ctx context.Context, tx *sql.Tx, query string, params int, fields []tabula.ShapeField) error {
 	for _, field := range fields {
 		if len(field.AllowedTypes) > 0 {
@@ -386,8 +382,6 @@ func checkReadResultAllowed(ctx context.Context, tx *sql.Tx, query string, param
 	return nil
 }
 
-// Only a proven read reaches this legacy logical-type probe. Native names and
-// base OIDs have already been checked by Describe on the unchanged statement.
 func logicalReadProbe(ctx context.Context, tx VerificationTx, query string, params int, fields []tabula.ShapeField) error {
 	args := make([]any, params, params+len(fields))
 	checks := make([]string, len(fields))

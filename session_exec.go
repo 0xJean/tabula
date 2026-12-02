@@ -20,9 +20,6 @@ type sqlCallbackError struct{ err error }
 func (e sqlCallbackError) Error() string { return e.err.Error() }
 func (e sqlCallbackError) Unwrap() error { return e.err }
 
-// validateAuth enforces registry provenance, method compatibility, scope,
-// read-only, and unscoped-write rules for every authorized statement path
-// (Table fixed operations, DefineSQL*, DefineSQLList, and tabula/plan).
 func (r *Registry[S]) validateAuth(sess Session[S], shape *planrt.CompiledShape, method CallMethod, requiresScope bool) error {
 	if r == nil {
 		return ErrStatementAuthority
@@ -323,8 +320,6 @@ func execSQLIter[Row, S any](ctx context.Context, b *sessionBinding[S], d *descr
 		}
 	}
 }
-
-// --- Table fixed-statement execution & authority helpers ---
 
 type statementExecutor interface {
 	Exec(context.Context, string, ...any) (int64, error)

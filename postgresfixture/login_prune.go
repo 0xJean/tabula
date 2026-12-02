@@ -12,9 +12,6 @@ import (
 const loginMark = "tabula fixture login v1 "
 const idleMark = " idle "
 
-// PostgreSQL roles are cluster-wide, advisory locks are local to one database.
-// Check both identities so another maintenance database or a replacement role
-// cannot be mistaken for an orphan. The name format alone never establishes ownership.
 const managedLogin = `r.rolname COLLATE "C" ~ '` + loginNamePattern + `'
 	AND pg_catalog.split_part(pg_catalog.shobj_description(r.oid, 'pg_authid'), '` + idleMark + `', 1) = '` + loginMark + `' ||
 		(SELECT d.oid::text FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) ||
@@ -25,11 +22,6 @@ type loginCandidate struct {
 	oid  int64
 }
 
-// PruneLoginRoles removes abandoned fixture logins from this maintenance
-// database's namespace, including logins with no surviving clone. A positive
-// maxIdle starts at the first prune that observes both the lease and all client
-// sessions gone. Zero reclaims them immediately. It returns the names removed
-// by this call and any cleanup errors. Fixture.Prune applies its own maxIdle.
 func (f Fixture) PruneLoginRoles(ctx context.Context, maxIdle time.Duration) ([]string, error) {
 	return f.pruneWithConn(ctx, maxIdle, "login", func(conn *sql.Conn) ([]string, error) {
 		return pruneLogins(ctx, conn, maxIdle)
@@ -55,9 +47,6 @@ func pruneLogins(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) ([]
 	})
 }
 
-// Pruners take the transaction lock without waiting. Release may wait for
-// an earlier cleanup attempt. A pinned owner can acquire its own lock.
-// A nil maxIdle means an explicit release.
 func removeLogin(ctx context.Context, conn *sql.Conn, c loginCandidate, maxIdle *time.Duration) (bool, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -124,8 +113,6 @@ func removeLogin(ctx context.Context, conn *sql.Conn, c loginCandidate, maxIdle 
 	return true, nil
 }
 
-// The identity portion of comment has already been verified under the lock.
-// A nonempty mark is written instead of dropping the object on this pass.
 func fixtureIdle(comment string, active bool, now time.Time, maxIdle time.Duration) (eligible bool, mark string, err error) {
 	base, stamp, marked := strings.Cut(comment, idleMark)
 	var since time.Time

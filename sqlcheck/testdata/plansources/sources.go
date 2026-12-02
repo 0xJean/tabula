@@ -33,5 +33,4 @@ func use(ctx context.Context, s tabula.Session[struct{}]) {
 	_, _ = remove.Bind(s).Exec(ctx, plan.BindValue(id, 1))
 }
 
-// Definitions supplies the physical sources for the inventory round trip.
 func Definitions() []tabula.Definition { return reg.Defined() }

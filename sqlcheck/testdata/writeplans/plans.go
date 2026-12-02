@@ -1,4 +1,3 @@
-// Package writeplans exercises final write registrations and bound execution.
 package writeplans
 
 import (
@@ -51,10 +50,8 @@ var noteRank = plan.MappedColumn[int32](noteLayout, "rank").On(noteSource.Rel())
 var modified = plan.EffectCTE("modified", plan.InsertInto(noteSource).Values(plan.Assign(noteID, key.Expr()), plan.Assign(noteRank, value.Expr())))
 var graph = plan.DefineReturning(out, "graph", plan.Select(projection).From(source).With(modified))
 
-// Published is intentionally mutable outside this package; uses require a binding.
 var Published = count
 
-// Definitions exports the owners with all registered forms.
 func Definitions() ([]q.Definition, []q.ViewDefinition) {
 	return registry.Defined(), registry.DefinedViews()
 }

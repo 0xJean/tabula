@@ -64,7 +64,6 @@ func TestWriteDefaultReadiness(t *testing.T) {
 	require.Equal(t, []MissingRequirement{{"COLUMN", items, "absent", "EXISTS"}}, check("absent"))
 	exec("GRANT USAGE ON SEQUENCE " + ns + ".entries TO " + role)
 	require.Empty(t, check("note"))
-	// Ownership survives this change, but the default no longer uses a sequence.
 	exec("ALTER TABLE " + items + " ALTER COLUMN serial_id SET DEFAULT 8")
 	require.Empty(t, check("serial_id"))
 	exec("REVOKE USAGE ON SEQUENCE " + ns + ".entries FROM " + role)
@@ -118,7 +117,6 @@ func TestWriteConflictReadiness(t *testing.T) {
 	require.Len(t, check(tabula.ConflictRequirement{Relation: items, Constraint: "missing"}), 1)
 	require.Empty(t, check(tabula.ConflictRequirement{Relation: notes, Constraint: "notes_disjoint"}))
 	require.Len(t, check(tabula.ConflictRequirement{Relation: notes, Constraint: "notes_disjoint", DoUpdate: true}), 1)
-	// A targetless DO NOTHING may not silently ignore deferrable arbiters.
 	require.Len(t, check(tabula.ConflictRequirement{Relation: items}), 1)
 	exec("ALTER TABLE " + items + " DROP CONSTRAINT items_delayed_key")
 	require.Empty(t, check(tabula.ConflictRequirement{Relation: items}))
@@ -136,7 +134,6 @@ func TestWriteDescriptionRequiresProtocol(t *testing.T) {
 		defs := []tabula.Definition{{Name: "items", Statements: map[string]string{"probe": query}, StatementShapes: map[string]tabula.StatementShape{"probe": shape}}}
 		_, err := VerifyStatements(t.Context(), db, defs, role)
 		require.ErrorIs(t, err, ErrDescribeRequired)
-		// A visible mutation is still unsafe if its snapshot claims to read.
 		wrong := shape
 		wrong.Effects = tabula.EffectRead
 		defs[0].StatementShapes["probe"] = wrong

@@ -57,9 +57,6 @@ func TestRowInventoryRoleBinding(t *testing.T) {
 	require.Equal(t, snap, RenderSnapshot(defs))
 	work, err := inv.BindRolesWithDefinitions(bind, defs, nil)
 	require.NoError(t, err)
-	// DefineRead (5 shapes: data, list.data.sort.{forward,reverse}, list.count, list.exists)
-	// + List (3 shapes: list.data.sort.{forward,reverse}, list.count)
-	// + Page (1 shape: list.data.sort.forward) = 9
 	require.Len(t, work["reader"], 9)
 	require.Len(t, work["checker"], 1)
 	exists := work["checker"][0]

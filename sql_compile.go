@@ -12,31 +12,14 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// NoArgs is an empty parameter struct for DefineSQL, DefineSQLExec,
-// DefineSQLReturning and DefineSQLList declarations that take no named parameters.
 type NoArgs struct{}
 
-// SQLSpec declares a named-parameter SQL statement compiled against a Registry.
-// Parameters use @name placeholders bound from fields of Args with matching
-// `db:"name[,json|zero|array|secret]"` tags. Result Row structs (directly or
-// via anonymous struct embedding) also accept table lifecycle options
-// (`key`, `scope`, `deleted`, `version`, `once`, `serial`) as read-scan no-ops
-// so table structs declared for Define can be shared directly with DefineSQL*.
 type SQLSpec struct {
-	// Name uniquely identifies this statement in the Registry and snapshots.
-	Name string
-	// SQL is one PostgreSQL statement using @name placeholders (no positional $1).
-	SQL string
-	// Scope declares how row scope applies on a scoped Registry. On a scoped
-	// Registry (S != struct{}), leaving Scope unset fails closed at Define time.
-	// Use ScopeByRLS(), ScopeGlobal(), or ScopeParam("param_name").
-	Scope QueryScope
-	// AdvisoryLock opts a transaction-level advisory lock SELECT
-	// (pg_advisory_xact_lock*, pg_try_advisory_xact_lock*) into DefineSQLExec
-	// or marks a DefineSQL lock check with EffectAdvisoryLock (rejected on Direct).
+	Name         string
+	SQL          string
+	Scope        QueryScope
 	AdvisoryLock bool
-	// Observe configures per-statement logging redaction options (Quiet, Secret).
-	Observe []StatementOption
+	Observe      []StatementOption
 }
 
 type sqlStmtKind uint8
@@ -66,7 +49,7 @@ type compiledSQLArgs[Args any] struct {
 }
 
 type whenField[Args any] struct {
-	tagName string // empty for db:"-" fields
+	tagName string
 	goName  string
 	goType  reflect.Type
 	active  func(*Args) bool
@@ -180,7 +163,6 @@ func compileSQLArgs[Args, S any](r *Registry[S], fail func(string, ...any) error
 		return !hasType && !hasZero && !hasDef && !hasFam
 	}
 
-	// Collect top-level db:"-" fields as optional When switches (for SQLList).
 	for i := range rt.NumField() {
 		f := rt.Field(i)
 		if !f.IsExported() {

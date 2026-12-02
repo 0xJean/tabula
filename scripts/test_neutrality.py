@@ -1,5 +1,3 @@
-"""Exercise the publication checks with temporary repositories and synthetic policy."""
-
 import json
 import os
 from pathlib import Path
@@ -67,7 +65,6 @@ class NeutralityTest(unittest.TestCase):
         self.commit("Old text")
         self.write("notes.md", TOKEN + "\n" + SAFE + "+" * 3 + TOKEN.upper() + "\nend\n")
         self.git("add", "notes.md")
-        # An unstaged clean rewrite must not mask the staged finding.
         self.write("notes.md", SAFE)
         self.assertEqual(self.run_scan("staged", rc=1), ["notes.md:3"])
         self.git("reset", "--hard", "-q")

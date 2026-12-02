@@ -41,20 +41,16 @@ func TestGranularityTableIntegration(t *testing.T) {
 		"CREATE FUNCTION " + ns + ".ping(int4) RETURNS int4 LANGUAGE sql AS $$ SELECT $1 $$",
 		"REVOKE ALL ON FUNCTION " + ns + ".ping(int4) FROM PUBLIC",
 		"GRANT USAGE ON SCHEMA " + ns + " TO " + reader + ", " + colOnly,
-		// reader has table-level SELECT, UPDATE, DELETE on items, sequence USAGE, function EXECUTE,
-		// PLUS an explicit column-level SELECT(id) on notes.
 		"GRANT SELECT, UPDATE, DELETE ON " + ns + ".items TO " + reader,
 		"GRANT SELECT(id) ON " + ns + ".notes TO " + reader,
 		"GRANT USAGE ON SEQUENCE " + ns + ".item_seq TO " + reader,
 		"GRANT EXECUTE ON FUNCTION " + ns + ".ping(int4) TO " + reader,
-		// colOnly has ONLY column-level grants (no table-level grants).
 		"GRANT SELECT(id, name), INSERT(id, name), UPDATE(name) ON " + ns + ".items TO " + colOnly,
 	} {
 		_, err := db.ExecContext(ctx, q)
 		require.NoError(t, err, q)
 	}
 
-	// 1. ReadCatalog: GranularityAll includes COLUMN grants; GranularityTable omits COLUMN grants while keeping TABLE, SEQUENCE, FUNCTION.
 	allScope := CatalogScope{Schemas: []string{ns}, Roles: []string{reader}}
 	allCat, err := ReadCatalog(ctx, db, allScope)
 	require.NoError(t, err)
@@ -78,7 +74,6 @@ func TestGranularityTableIntegration(t *testing.T) {
 	require.True(t, kinds["SEQUENCE"])
 	require.True(t, kinds["FUNCTION"])
 
-	// 2. CheckGrantManifest under GranularityTable succeeds against table/sequence/function manifest even though column grants exist.
 	diff, err := CheckGrantManifest(ctx, db, GrantManifest{
 		CatalogScope: tblScope,
 		Grants:       tblCat.Grants,
@@ -87,7 +82,6 @@ func TestGranularityTableIntegration(t *testing.T) {
 	require.Empty(t, diff.Missing)
 	require.Empty(t, diff.Extra)
 
-	// Rejects COLUMN grant inside a GranularityTable manifest.
 	_, err = CheckGrantManifest(ctx, db, GrantManifest{
 		CatalogScope: tblScope,
 		Grants: append(append([]Grant{}, tblCat.Grants...), Grant{
@@ -96,7 +90,6 @@ func TestGranularityTableIntegration(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "GranularityTable")
 
-	// 3. MinimizeGrants under GranularityTable trials only table/sequence/function grants (keeps TABLE SELECT, removes unused UPDATE/DELETE, ignores COLUMN ACLs).
 	minRes, err := MinimizeGrants(ctx, db, MinimizeConfig{
 		Role:        reader,
 		Schemas:     []string{ns},
@@ -116,7 +109,6 @@ func TestGranularityTableIntegration(t *testing.T) {
 	require.Contains(t, minRes.Removed, Grant{Role: reader, Schema: ns, Kind: "TABLE", Object: "items", Privilege: "UPDATE"})
 	require.Contains(t, minRes.Removed, Grant{Role: reader, Schema: ns, Kind: "TABLE", Object: "items", Privilege: "DELETE"})
 
-	// 4. CheckReadiness TableSelect / TableInsert / TableUpdate / TableDelete use has_table_privilege.
 	items := ns + ".items"
 	missing, err := CheckReadiness(ctx, db, reader, ReadinessNeeds{
 		SchemaUsage: []string{ns},
@@ -127,7 +119,6 @@ func TestGranularityTableIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, missing)
 
-	// Missing TableInsert on reader is reported.
 	missing, err = CheckReadiness(ctx, db, reader, ReadinessNeeds{
 		TableSelect: []string{items},
 		TableInsert: []string{items},
@@ -135,7 +126,6 @@ func TestGranularityTableIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []MissingRequirement{{Kind: "TABLE", Object: items, Privilege: "INSERT"}}, missing)
 
-	// Column-only grants do NOT satisfy TableSelect / TableInsert / TableUpdate (proving has_table_privilege is checked).
 	missing, err = CheckReadiness(ctx, db, colOnly, ReadinessNeeds{
 		TableSelect: []string{items},
 		TableInsert: []string{items},

@@ -9,10 +9,6 @@ import (
 
 const authCacheWriteRoutineMethod uint8 = 0xfe
 
-// CheckAuthorized verifies the registry, receiving session and method before
-// applying the policy to a registered call. Opt-in exceptions inspect the
-// immutable compiled effects, never an application-editable AuthorizedSQL.
-// Drivers also Open the call and enforce transaction, context and session guards.
 func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, method CallMethod, call AuthorizedStatement) error {
 	if err := authority.checkCall(owner, method, call); err != nil {
 		return err
@@ -27,8 +23,6 @@ func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, metho
 		}
 		return g.authCache.Store(uint8(method), shape.SQL, g.Check(callPolicyMethod(method), shape.SQL))
 	}
-	// A signed graph can reveal additional native commands, notably the UPDATE
-	// half of an upsert, that are not separate leading tokens in its SQL.
 	if g.write != nil {
 		for _, write := range shape.WriteEffects.Writes {
 			if !g.write[strings.ToLower(write.Command)] {

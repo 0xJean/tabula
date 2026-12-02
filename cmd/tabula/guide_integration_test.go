@@ -19,8 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Read the published sample inputs so a stale field, command or expected result
-// in the guide fails through the same entry point an application would use.
 func TestAuthorizationGuide(t *testing.T) {
 	repo, err := filepath.Abs("../..")
 	require.NoError(t, err)
@@ -33,8 +31,6 @@ func TestAuthorizationGuide(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	// Only substitute fixture identifiers so the guide runs unchanged in
-	// effect while concurrent test runs can use the same disposable server.
 	schema := fmt.Sprintf("tabula_guide_%d", time.Now().UnixNano())
 	isolate := regexp.MustCompile(`\bdocs(_reader|_writer)?\b`)
 	fixture := func(s string) string {
@@ -113,7 +109,6 @@ func Add(ctx context.Context, tx *sql.Tx, id int) (sql.Result, error) {
 	require.Equal(t, []string{fixture(`docs_writer/add-note: "docs"."notes" SELECT: no applicable permissive policy`)}, findings)
 	call("test-rls", "behavior.json", 0)
 
-	// Run the exported-handle example with its own source and real registered SQL.
 	template, err := os.ReadFile("bindings.json")
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir("items", 0o700))

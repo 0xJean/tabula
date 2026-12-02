@@ -174,7 +174,6 @@ func checkSourceKeyLock(t *testing.T, db *sql.DB, schema, role string, exec func
 		rows, err := hold.Bind(s).Find(ctx)
 		if err == nil {
 			require.Equal(t, []itemID{{5}}, rows)
-			// A separate transaction encounters the lock before the callback commits.
 			_, conflict := db.ExecContext(ctx, "SELECT item_id FROM "+name+" FOR UPDATE NOWAIT")
 			require.Equal(t, "55P03", q.SQLState(conflict))
 		}

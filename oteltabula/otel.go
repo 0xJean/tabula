@@ -1,7 +1,3 @@
-// Package oteltabula bridges tabula.Tracer and tabula.Metrics to the
-// OpenTelemetry Go API (go.opentelemetry.io/otel). It lives in its own Go
-// module so core tabula packages keep their zero-third-party-dependency
-// boundary.
 package oteltabula
 
 import (
@@ -18,10 +14,8 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// InstrumentationName is the default OpenTelemetry instrumentation scope name.
 const InstrumentationName = "github.com/0xJean/tabula/oteltabula"
 
-// Option customizes a Tracer or Metrics adapter created by this package.
 type Option func(*config)
 
 type config struct {
@@ -40,7 +34,6 @@ func resolveConfig(opts []Option) config {
 	return cfg
 }
 
-// WithInstrumentationName overrides the OpenTelemetry scope name.
 func WithInstrumentationName(name string) Option {
 	return func(c *config) {
 		if name != "" {
@@ -49,13 +42,10 @@ func WithInstrumentationName(name string) Option {
 	}
 }
 
-// WithInstrumentationVersion attaches an instrumentation scope version.
 func WithInstrumentationVersion(version string) Option {
 	return func(c *config) { c.version = version }
 }
 
-// WithAttributes appends static attributes (for example db.namespace or
-// server.address) to every emitted span and metric observation.
 func WithAttributes(attrs ...attribute.KeyValue) Option {
 	return func(c *config) {
 		c.attrs = append(c.attrs, attrs...)
@@ -84,8 +74,6 @@ func spanAttrs(info tabula.TraceInfo, extra []attribute.KeyValue) []attribute.Ke
 	return attrs
 }
 
-// metricAttrs keeps metric cardinality bounded by omitting per-tenant scope
-// labels and statement/inline-fingerprint keys (those remain on trace spans).
 func metricAttrs(info tabula.TraceInfo, errClass tabula.ErrorClass, extra []attribute.KeyValue) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 0, 5+len(extra))
 	attrs = append(attrs, attribute.String("db.system", "postgresql"))
@@ -110,11 +98,6 @@ type otelTracer struct {
 	extra  []attribute.KeyValue
 }
 
-// NewTracer returns a tabula.Tracer backed by tp (defaulting to
-// otel.GetTracerProvider when tp is nil). Attach it to RunnerOptions.Tracer or
-// RegistryConfig.Tracer. Failures record the error class and SQLSTATE.
-// With RawErrorDiagnostics enabled, exception messages and status descriptions
-// also contain the original error text, which may include bound values.
 func NewTracer(tp trace.TracerProvider, opts ...Option) tabula.Tracer {
 	if tp == nil {
 		tp = otel.GetTracerProvider()
@@ -171,12 +154,6 @@ type otelMetrics struct {
 	extra    []attribute.KeyValue
 }
 
-// NewMetrics returns a tabula.Metrics backed by mp (defaulting to
-// otel.GetMeterProvider when mp is nil). It records tabula.statement.duration
-// (seconds) and tabula.statement.count ({statement}) with bounded-cardinality
-// attributes (db.system, tabula.table, tabula.action, tabula.role,
-// tabula.error_class, plus any static WithAttributes). Per-tenant scope and
-// inline statement keys are emitted on trace spans only.
 func NewMetrics(mp metric.MeterProvider, opts ...Option) (tabula.Metrics, error) {
 	if mp == nil {
 		mp = otel.GetMeterProvider()

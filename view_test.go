@@ -27,7 +27,6 @@ func TestViewDefineColsAndValidation(t *testing.T) {
 	require.Len(t, reg.DefinedViews(), 1)
 	require.Empty(t, reg.Defined(), "views stay separate from table Defined()")
 
-	// Invalid declarations fail cleanly.
 	_, err := TryDefineView(reg, ViewSpec[projectionRow]{})
 	require.EqualError(t, err, "tabula.DefineView: name is required")
 	type badRole struct {
@@ -65,7 +64,6 @@ func TestLockGetManyAndLockMany(t *testing.T) {
 	}
 	rows := tbl.Bind(sess)
 
-	// Empty GetMany / LockMany issue no SQL.
 	got, err := rows.GetMany(t.Context(), nil)
 	require.NoError(t, err)
 	require.Nil(t, got)
@@ -75,7 +73,6 @@ func TestLockGetManyAndLockMany(t *testing.T) {
 	require.Nil(t, got)
 	require.Empty(t, sess.lastQuery)
 
-	// Lock applies scope + FOR UPDATE and remembers once columns.
 	locked, err := rows.Lock(t.Context(), 10)
 	require.NoError(t, err)
 	require.Equal(t, int64(10), locked.ID)
@@ -83,14 +80,12 @@ func TestLockGetManyAndLockMany(t *testing.T) {
 	locked.CreatedBy = "tampered"
 	require.ErrorIs(t, rows.Save(t.Context(), *locked), ErrOnce)
 
-	// GetMany uses table order + ANY($1) through ArrayArg.
 	got, err = rows.GetMany(t.Context(), []int64{20, 10})
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	require.Contains(t, sess.lastQuery, "WHERE id = ANY($1) AND tenant_id = $2 AND deleted_at IS NULL ORDER BY id DESC")
 	require.Equal(t, []int64{20, 10}, wrappedSlices[0])
 
-	// LockMany forces deterministic ORDER BY key ASC FOR UPDATE and remembers once columns.
 	lockedBatch, err := rows.LockMany(t.Context(), []int64{20, 10})
 	require.NoError(t, err)
 	require.Len(t, lockedBatch, 2)

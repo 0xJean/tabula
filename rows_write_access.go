@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Args returns bound values matching Table.Insert().
 func (r *Rows[T, K, S]) Args(row T) []any {
 	return r.targets(&row, r.t.stmt.insertColumns)
 }
@@ -33,9 +32,6 @@ func (r *Rows[T, K, S]) checkWriteAccess(op tableOperation) error {
 	return nil
 }
 
-// CheckCopy validates session provenance, write mode, DenyCopy and
-// DenyUnscopedWrites before bulk COPY protocols (such as pgxdriver.CopyFrom)
-// take any empty-input shortcut or touch the driver.
 func (r *Rows[T, K, S]) CheckCopy() error {
 	if err := r.checkWriteAccess(insertOp); err != nil {
 		return err
@@ -49,9 +45,6 @@ func (r *Rows[T, K, S]) CheckCopy() error {
 	return nil
 }
 
-// CheckWrite validates session provenance, permission to insert, unscoped-write
-// policy and row scope for the supplied row. Driver adapters use it when
-// sending rows through a bulk protocol such as COPY.
 func (r *Rows[T, K, S]) CheckWrite(row *T) error {
 	return r.checkRowWrite(insertOp, row)
 }

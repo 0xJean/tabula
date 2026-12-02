@@ -10,7 +10,6 @@ import (
 	"github.com/0xJean/tabula/txcore"
 )
 
-// DirectOption customizes a read-only DirectPool created by Direct.
 type DirectOption func(*directConfig)
 
 type directConfig struct {
@@ -19,50 +18,37 @@ type directConfig struct {
 	obs       *tabula.Observer
 }
 
-// DirectSQLAuthority binds the pool to registered calls issued by a registry.
 func DirectSQLAuthority(a tabula.SQLAuthority) DirectOption {
 	return func(c *directConfig) { c.authority = a }
 }
 
-// DirectSessionKey binds a SessionKey to a DirectPool for A4 sealed registries.
 func DirectSessionKey(key tabula.SessionKey) DirectOption {
 	return func(c *directConfig) { c.key = key }
 }
 
-// DirectObserver attaches a session-level Observer to a DirectPool.
 func DirectObserver(obs *tabula.Observer) DirectOption {
 	return func(c *directConfig) { c.obs = obs }
 }
 
-// DirectPool owns a database/sql pool of read-only PostgreSQL connections.
 type DirectPool[S any] struct {
 	db   *sql.DB
 	pool *txcore.DirectPool[S]
 }
 
-// Session binds scope without opening a transaction or checking out a connection.
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S] { return p.pool.Session(scope) }
 
-// SetMaxOpenConns sets the maximum number of open connections to the database.
 func (p *DirectPool[S]) SetMaxOpenConns(n int) { p.db.SetMaxOpenConns(n) }
 
-// SetMaxIdleConns sets the maximum number of idle connections in the pool.
 func (p *DirectPool[S]) SetMaxIdleConns(n int) { p.db.SetMaxIdleConns(n) }
 
-// SetConnMaxLifetime sets the maximum amount of time a connection may be reused.
 func (p *DirectPool[S]) SetConnMaxLifetime(d time.Duration) { p.db.SetConnMaxLifetime(d) }
 
-// SetConnMaxIdleTime sets the maximum amount of time a connection may be idle.
 func (p *DirectPool[S]) SetConnMaxIdleTime(d time.Duration) { p.db.SetConnMaxIdleTime(d) }
 
-// Stats returns database/sql pool statistics.
 func (p *DirectPool[S]) Stats() sql.DBStats { return p.db.Stats() }
 
-// Close releases the underlying connection pool.
 func (p *DirectPool[S]) Close() error { return p.pool.Close() }
 
-// Direct opens a dedicated read-only pool from a PostgreSQL URL and a
-// registered database/sql driver (for example "postgres").
 func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts ...DirectOption) (*DirectPool[S], error) {
 	if len(policy.ManagedVars) > 0 || policy.ScopeVars != nil || policy.ContextVars != nil || len(policy.UnscopedVars) > 0 {
 		return nil, errors.New("stdsql.Direct: transaction-local scope variables require a Runner")

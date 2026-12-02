@@ -87,7 +87,6 @@ func TestRowsPlanBindingAndObservation(t *testing.T) {
 	q := Select(project...).From(src).AllowUnscoped().WithList(listSpec)
 	p := DefineRead(view, "search", q)
 	def := view.Definition()
-	// 2 scopes * (1 fixed data + 4 filter combinations * (4 page forms + 1 count)) = 2 * 21 = 42
 	require.Len(t, def.StatementShapes, 2*(1+4*(4+1)))
 	key := "search.scoped.list.data.sort.by_id.offset.where.match+label"
 	count := "search.scoped.list.count.where.match+label"

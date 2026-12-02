@@ -1,4 +1,3 @@
-// Package inventoryfixture supplies real descriptors for the inventory CLI test.
 package inventoryfixture
 
 import (

@@ -16,9 +16,6 @@ var (
 	_ tabula.AuthorizedSession = (*RawSession[struct{}])(nil)
 )
 
-// Session implements tabula.Session[S], tabula.AuthorizedSession, and
-// tabula.OperationSession[S] over one driver Tx without exposing the raw
-// transaction.
 type Session[S any] struct {
 	hooks         DriverHooks
 	authority     tabula.SQLAuthority
@@ -50,16 +47,12 @@ type sharedApplier[S any] interface {
 	applyFor(ctx context.Context, tx Tx, scope S, unscoped bool) error
 }
 
-// RawSession wraps a *Session[S] with instance-bound authority and proof for a
-// driver's raw-transaction escape handle.
 type RawSession[S any] struct {
 	sess  *Session[S]
 	owner any
 	proof tabula.SessionProof
 }
 
-// NewRawSession creates a RawSession backed by sess and binds its SessionProof
-// and SQLAuthority owner identity to outer.
 func NewRawSession[S any](sess *Session[S], outer any) *RawSession[S] {
 	r := &RawSession[S]{sess: sess, owner: outer}
 	if sess != nil {
@@ -68,8 +61,6 @@ func NewRawSession[S any](sess *Session[S], outer any) *RawSession[S] {
 	return r
 }
 
-// NewSession wraps an existing driver Tx with scope and policy as an unsealed
-// migration handle. Pass outer (the driver wrapper pointer) to bind owner identity.
 func NewSession[S any](tx Tx, scope S, policy ScopePolicy[S], hooks DriverHooks, wrapChild func(*Session[S]) tabula.Session[S]) *Session[S] {
 	unscoped := policy.IsUnscoped != nil && policy.IsUnscoped(scope)
 	s := &Session[S]{
@@ -86,13 +77,11 @@ func NewSession[S any](tx Tx, scope S, policy ScopePolicy[S], hooks DriverHooks,
 	return s
 }
 
-// SealOwner binds this session's owner identity and A4 SessionProof to outer.
 func (s *Session[S]) SealOwner(outer any) {
 	s.owner = outer
 	s.proof = s.key.Sign(outer)
 }
 
-// Tx returns the underlying driver Tx adapter for driver packages.
 func (s *Session[S]) Tx() Tx {
 	if s == nil {
 		return nil
@@ -111,7 +100,6 @@ func (s *Session[S]) close() {
 	s.mu.close()
 }
 
-// Scope returns the session's bound scope value.
 func (s *Session[S]) Scope() S {
 	if s == nil {
 		var zero S
@@ -120,13 +108,10 @@ func (s *Session[S]) Scope() S {
 	return s.scope
 }
 
-// Unscoped reports whether this session bypasses row-level scope predicates.
 func (s *Session[S]) Unscoped() bool { return s != nil && s.unscoped }
 
-// ReadOnly reports whether this handle permits only reads.
 func (s *Session[S]) ReadOnly() bool { return s != nil && s.readOnly }
 
-// SessionProof returns the instance-bound proof for A4 sealed registries.
 func (s *Session[S]) SessionProof() tabula.SessionProof {
 	if s == nil {
 		return tabula.SessionProof{}
@@ -134,7 +119,6 @@ func (s *Session[S]) SessionProof() tabula.SessionProof {
 	return s.proof
 }
 
-// SQLAuthority returns the registry credential configured on the runner.
 func (s *Session[S]) SQLAuthority() tabula.SQLAuthority {
 	if s == nil {
 		return tabula.SQLAuthority{}
@@ -142,7 +126,6 @@ func (s *Session[S]) SQLAuthority() tabula.SQLAuthority {
 	return s.authority
 }
 
-// TabulaObserved reports which observability signals this session owns.
 func (s *Session[S]) TabulaObserved() tabula.ObserveMask {
 	if s == nil {
 		return 0
@@ -178,7 +161,6 @@ func (s *Session[S]) tryLock() error {
 	return nil
 }
 
-// CheckContext validates handle liveness and callback-context ancestry.
 func (s *Session[S]) CheckContext(ctx context.Context) error { return s.checkContext(ctx) }
 
 func (s *Session[S]) checkContext(ctx context.Context) error {
@@ -213,18 +195,14 @@ func (s *Session[S]) checkState() error {
 	return s.mu.operationError()
 }
 
-// TryLock reserves the underlying transaction lock for a driver-specific
-// operation such as binary COPY. Call Unlock when done.
 func (s *Session[S]) TryLock() error { return s.tryLock() }
 
-// Unlock releases the lock acquired by TryLock.
 func (s *Session[S]) Unlock() {
 	if s != nil && s.mu != nil {
 		s.mu.Unlock()
 	}
 }
 
-// CheckGuard evaluates the session's configured query guard on query.
 func (s *Session[S]) CheckGuard(query string) error {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -235,7 +213,6 @@ func (s *Session[S]) CheckGuard(query string) error {
 	return nil
 }
 
-// ApplyScope reapplies shared-transaction GUCs/role when running under Shared.
 func (s *Session[S]) ApplyScope(ctx context.Context) error { return s.applyScope(ctx) }
 
 func (s *Session[S]) applyScope(ctx context.Context) error {
@@ -248,7 +225,6 @@ func (s *Session[S]) applyScope(ctx context.Context) error {
 	return s.shared.applyFor(ctx, s.tx, s.scope, s.unscoped)
 }
 
-// StartObserve starts a session-level observation span for a driver operation.
 func (s *Session[S]) StartObserve(ctx context.Context, query string, args []any) (context.Context, func(int64, error)) {
 	return s.obs.Start(ctx, s.scopeLabel(), query, args)
 }
@@ -294,7 +270,6 @@ func (s *Session[S]) allowText(ctx context.Context) error {
 	return tabula.ErrLegacySQL
 }
 
-// Exec executes SQL text on a runner that allows it.
 func (s *Session[S]) Exec(ctx context.Context, query string, args ...any) (int64, error) {
 	if err := s.allowText(ctx); err != nil {
 		return 0, err
@@ -314,7 +289,6 @@ func (s *Session[S]) Exec(ctx context.Context, query string, args ...any) (int64
 	return s.execChecked(ctx, query, args)
 }
 
-// Scan reads a single row on a runner that allows SQL text.
 func (s *Session[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error {
 	if err := s.allowText(ctx); err != nil {
 		return err
@@ -322,7 +296,6 @@ func (s *Session[S]) Scan(ctx context.Context, query string, args []any, dest ..
 	return s.scan(ctx, "Scan", query, args, dest...)
 }
 
-// Returning reads one row from a write on a runner that allows SQL text.
 func (s *Session[S]) Returning(ctx context.Context, query string, args []any, dest ...any) error {
 	if err := s.allowText(ctx); err != nil {
 		return err
@@ -339,7 +312,6 @@ func (s *Session[S]) Returning(ctx context.Context, query string, args []any, de
 	return s.scan(ctx, "Returning", query, args, dest...)
 }
 
-// Each streams rows on a runner that allows SQL text.
 func (s *Session[S]) Each(ctx context.Context, query string, args []any, visit func(func(...any) error) error) error {
 	if err := s.allowText(ctx); err != nil {
 		return err
@@ -487,7 +459,6 @@ func (s *Session[S]) openAuthorized(ctx context.Context, owner any, method tabul
 	return q, nil
 }
 
-// ExecAuthorized executes a registered mutation and returns its affected-row count.
 func (s *Session[S]) ExecAuthorized(ctx context.Context, call tabula.AuthorizedStatement) (int64, error) {
 	if s == nil {
 		return 0, tabula.ErrSessionClosed
@@ -503,7 +474,6 @@ func (s *Session[S]) execAuthorized(ctx context.Context, owner any, call tabula.
 	return s.execChecked(q.ObservationContext(ctx), q.Query, q.Args)
 }
 
-// ScanAuthorized decodes one result of a registered read or write.
 func (s *Session[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -523,7 +493,6 @@ func (s *Session[S]) scanAuthorized(ctx context.Context, owner any, call tabula.
 	return s.scanChecked(q.ObservationContext(ctx), q.Query, q.Args, dest...)
 }
 
-// EachAuthorized streams a registered read or multirow write.
 func (s *Session[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -543,7 +512,6 @@ func (s *Session[S]) eachAuthorized(ctx context.Context, owner any, call tabula.
 	return s.eachChecked(q.ObservationContext(ctx), q.Query, q.Args, visit)
 }
 
-// SavepointSQL runs fn inside a named PostgreSQL SAVEPOINT on the same Tx.
 func (s *Session[S]) SavepointSQL(ctx context.Context, name string, fn func(context.Context) error) (err error) {
 	if err := s.checkContext(ctx); err != nil {
 		return err
@@ -600,9 +568,6 @@ func (s *Session[S]) SavepointSQL(ctx context.Context, name string, fn func(cont
 	return nil
 }
 
-// SavepointNested runs fn inside a driver-managed nested transaction (e.g.
-// pgx.Tx.Begin). The child *Session[S] preserves all guards and caches and is
-// closed on return.
 func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Context) (Tx, error), fn func(context.Context, *Session[S]) error) (err error) {
 	if err := s.checkContext(ctx); err != nil {
 		return err
@@ -673,7 +638,6 @@ func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Con
 	return nil
 }
 
-// SQLAuthority returns the credential of the underlying session.
 func (s *RawSession[S]) SQLAuthority() tabula.SQLAuthority {
 	if s == nil || s.sess == nil {
 		return tabula.SQLAuthority{}
@@ -681,7 +645,6 @@ func (s *RawSession[S]) SQLAuthority() tabula.SQLAuthority {
 	return s.sess.authority
 }
 
-// SessionProof returns the instance-bound proof for this RawSession.
 func (s *RawSession[S]) SessionProof() tabula.SessionProof {
 	if s == nil {
 		return tabula.SessionProof{}
@@ -689,7 +652,6 @@ func (s *RawSession[S]) SessionProof() tabula.SessionProof {
 	return s.proof
 }
 
-// TabulaObserved reports which observability signals this session owns.
 func (s *RawSession[S]) TabulaObserved() tabula.ObserveMask {
 	if s == nil {
 		return 0
@@ -697,7 +659,6 @@ func (s *RawSession[S]) TabulaObserved() tabula.ObserveMask {
 	return s.sess.TabulaObserved()
 }
 
-// Scope returns the session's bound scope value.
 func (s *RawSession[S]) Scope() S {
 	if s == nil {
 		var zero S
@@ -706,13 +667,10 @@ func (s *RawSession[S]) Scope() S {
 	return s.sess.Scope()
 }
 
-// Unscoped reports whether this session bypasses row-level scope predicates.
 func (s *RawSession[S]) Unscoped() bool { return s != nil && s.sess.Unscoped() }
 
-// ReadOnly reports whether this handle permits only reads.
 func (s *RawSession[S]) ReadOnly() bool { return s != nil && s.sess.ReadOnly() }
 
-// Exec executes a statement and returns its affected row count.
 func (s *RawSession[S]) Exec(ctx context.Context, query string, args ...any) (int64, error) {
 	if s == nil {
 		return 0, tabula.ErrSessionClosed
@@ -720,7 +678,6 @@ func (s *RawSession[S]) Exec(ctx context.Context, query string, args ...any) (in
 	return s.sess.Exec(ctx, query, args...)
 }
 
-// Scan executes a single-row query and scans into dest.
 func (s *RawSession[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -728,7 +685,6 @@ func (s *RawSession[S]) Scan(ctx context.Context, query string, args []any, dest
 	return s.sess.Scan(ctx, query, args, dest...)
 }
 
-// Returning executes a write with RETURNING and scans the returned row into dest.
 func (s *RawSession[S]) Returning(ctx context.Context, query string, args []any, dest ...any) error {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -736,7 +692,6 @@ func (s *RawSession[S]) Returning(ctx context.Context, query string, args []any,
 	return s.sess.Returning(ctx, query, args, dest...)
 }
 
-// Each streams all rows of query through decode.
 func (s *RawSession[S]) Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -744,7 +699,6 @@ func (s *RawSession[S]) Each(ctx context.Context, query string, args []any, deco
 	return s.sess.Each(ctx, query, args, decode)
 }
 
-// ExecAuthorized verifies a registered mutation for this raw-session instance.
 func (s *RawSession[S]) ExecAuthorized(ctx context.Context, call tabula.AuthorizedStatement) (int64, error) {
 	if s == nil || s.sess == nil {
 		return 0, tabula.ErrSessionClosed
@@ -752,7 +706,6 @@ func (s *RawSession[S]) ExecAuthorized(ctx context.Context, call tabula.Authoriz
 	return s.sess.execAuthorized(ctx, s.owner, call)
 }
 
-// ScanAuthorized verifies a registered single-row call for this instance.
 func (s *RawSession[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error {
 	if s == nil || s.sess == nil {
 		return tabula.ErrSessionClosed
@@ -760,7 +713,6 @@ func (s *RawSession[S]) ScanAuthorized(ctx context.Context, call tabula.Authoriz
 	return s.sess.scanAuthorized(ctx, s.owner, call, dest...)
 }
 
-// EachAuthorized verifies a registered streaming call for this instance.
 func (s *RawSession[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error {
 	if s == nil || s.sess == nil {
 		return tabula.ErrSessionClosed

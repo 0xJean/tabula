@@ -6,8 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// Token retains the boundaries of identifiers, literals and punctuation.
-// Words are folded as PostgreSQL folds unquoted ASCII identifiers.
 type Token struct {
 	Kind byte
 	Text string
@@ -52,9 +50,6 @@ var upperSQLKeywords = map[string]string{
 	"DEFAULT": "default", "ONLY": "only", "NULLS": "nulls", "FIRST": "first", "LAST": "last",
 }
 
-// foldASCIIWord folds ASCII A-Z to a-z without allocating when s contains no
-// uppercase ASCII bytes or matches a common uppercase SQL keyword. Non-ASCII
-// UTF-8 bytes are left untouched, matching PostgreSQL's ASCII identifier folding.
 func foldASCIIWord(s string) string {
 	for i := range len(s) {
 		if s[i] >= 'A' && s[i] <= 'Z' {
@@ -73,9 +68,6 @@ func foldASCIIWord(s string) string {
 	return s
 }
 
-// scanBlockComment advances past a nested PostgreSQL /* ... */ comment whose
-// opening "/*" starts at start. It returns the end offset and whether the
-// comment closed cleanly.
 func scanBlockComment(q string, start int) (int, bool) {
 	i := start + 2
 	depth := 1
@@ -95,10 +87,6 @@ func scanBlockComment(q string, start int) (int, bool) {
 	return i, depth == 0
 }
 
-// scanDollarEnd scans a PostgreSQL $tag$...$tag$ string starting at start
-// (where q[start] == '$'). If start does not begin a valid dollar-quote tag,
-// matched is false. Otherwise closed reports whether the closing delimiter was
-// found and bodyStart/bodyEnd/end give the payload and overall offsets.
 func scanDollarQuote(q string, start int) (bodyStart, bodyEnd, end int, matched, closed bool) {
 	n := len(q)
 	p := start + 1
@@ -127,10 +115,6 @@ var (
 	errUnterminatedString = errors.New("unterminated string literal")
 )
 
-// scanQuoted advances past a quoted identifier ("..."), string literal ('...'),
-// or escape string (E'...' / e'...') starting at start. When decode is true it
-// returns the unescaped content (doubled quotes collapsed); otherwise it skips
-// building a decoded copy.
 func scanQuoted(q string, start int, portable, decode bool) (kind byte, text string, end int, closed bool, err error) {
 	n := len(q)
 	c := q[start]
@@ -220,15 +204,11 @@ func scanQuoted(q string, start int, portable, decode bool) (kind byte, text str
 	return kind, text, i, false, errUnterminatedString
 }
 
-// Lex scans application SQL with standard_conforming_strings enabled.
 func Lex(q string) []Token {
 	tokens, _ := LexInto(make([]Token, 0, len(q)/4+4), q, false)
 	return tokens
 }
 
-// LexInto appends tokens of q into dst, allowing callers to reuse a
-// stack-allocated backing buffer without heap allocations. When portable is
-// true, backslash-quote ambiguity in ordinary single-quoted strings fails.
 func LexInto(dst []Token, q string, portable bool) ([]Token, bool) {
 	out := dst
 	complete := true
@@ -278,7 +258,6 @@ func LexInto(dst []Token, q string, portable bool) ([]Token, bool) {
 			continue
 		}
 		if (c == 'u' || c == 'U') && i+2 < n && q[i+1] == '&' && q[i+2] == '"' {
-			// A Unicode identifier requires the prefix to touch the opening quote.
 			out = append(out, Token{Symbol, "u&"})
 			i += 2
 			continue
@@ -297,19 +276,14 @@ func LexInto(dst []Token, q string, portable bool) ([]Token, bool) {
 	return out, complete
 }
 
-// DML returns the tokens of a single preparable data statement.
 func DML(q string) ([]Token, bool) {
 	return dataStatement(make([]Token, 0, len(q)/4+4), q, false)
 }
 
-// SingleDML checks complete, encoding-independent quote boundaries in UTF-8
-// application SQL before a driver can use PostgreSQL's simple query protocol.
 func SingleDML(q string) ([]Token, bool) {
 	return dataStatement(make([]Token, 0, len(q)/4+4), q, true)
 }
 
-// SingleDMLInto is SingleDML appending into dst to avoid heap allocation on
-// callers with a stack-allocated scratch buffer.
 func SingleDMLInto(dst []Token, q string) ([]Token, bool) {
 	return dataStatement(dst, q, true)
 }

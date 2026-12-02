@@ -96,7 +96,7 @@ GRANT INSERT(id,rank,label), UPDATE(rank), SELECT(id,rank,label) ON ` + schema +
 			var current int32
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT rank FROM "+schema+".items WHERE id=1").Scan(&current))
 			require.EqualValues(t, 8, current)
-			require.False(t, strings.Contains(statement, "note'\\entry")) // schema text is escaped
+			require.False(t, strings.Contains(statement, "note'\\entry"))
 		})
 	}
 }

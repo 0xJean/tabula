@@ -152,32 +152,27 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 		sess := &pgTxSession[tenantScope]{tx: tx, scope: "t1"}
 		r := items.Bind(sess)
 
-		// InsertReturning populates serial id and DB-generated created_at.
 		row := itemRow{Tenant: "t1", Code: "alpha", Amount: 100, Tags: []string{"core", "featured"}, CreatedBy: "alice", Version: 1, CreatedAt: time.Now().UTC()}
 		require.NoError(t, r.InsertReturning(ctx, &row, "id", "created_at"))
 		require.NotZero(t, row.ID)
 		require.False(t, row.CreatedAt.IsZero())
 
-		// SaveReturning updates and reads back values.
 		row.Amount = 200
 		row.Version = 2
 		require.NoError(t, r.SaveReturning(ctx, &row, "amount", "version"))
 		require.Equal(t, 200, row.Amount)
 
-		// Save updates with version CAS and maps stale version to ErrConflict.
 		row.Amount = 250
 		row.Note = "verified"
 		row.Version = 3
 		require.NoError(t, r.Save(ctx, row))
 		require.ErrorIs(t, r.Save(ctx, row), tabula.ErrConflict)
 
-		// Upsert DO NOTHING returns false on duplicate.
 		dup := itemRow{Tenant: "t1", Code: "alpha", Amount: 1, CreatedBy: "bob", Version: 1, CreatedAt: time.Now().UTC()}
 		ok, err := r.Upsert(ctx, ignoreItem, &dup)
 		require.NoError(t, err)
 		require.False(t, ok)
 
-		// Upsert DO UPDATE updates amount/note/version and returns id.
 		up := itemRow{Tenant: "t1", Code: "alpha", Amount: 500, Note: "upserted", CreatedBy: "ignored_once", Version: 4, CreatedAt: time.Now().UTC()}
 		ok, err = r.Upsert(ctx, upsertItem, &up)
 		require.NoError(t, err)
@@ -190,7 +185,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 		require.Equal(t, 500, got.Amount)
 		require.Equal(t, []string{"core", "featured"}, got.Tags)
 
-		// InsertMany writes multiple rows in one statement.
 		require.NoError(t, r.InsertMany(ctx, []itemRow{
 			{Tenant: "t1", Code: "beta", Amount: 10, CreatedBy: "alice", Version: 1, CreatedAt: time.Now().UTC()},
 			{Tenant: "t1", Code: "gamma", Amount: 20, CreatedBy: "alice", Version: 1, CreatedAt: time.Now().UTC()},
@@ -199,7 +193,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, all, 3)
 
-		// Real PostgreSQL constraint errors map to distinct sentinels.
 		_, err = tx.ExecContext(ctx, "SAVEPOINT sp_err")
 		require.NoError(t, err)
 		err = r.Insert(ctx, &itemRow{Tenant: "t1", Code: "beta", Amount: 1, CreatedBy: "a", Version: 1, CreatedAt: time.Now().UTC()})
@@ -276,7 +269,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 18, gotPair.Priority)
 
-		// Boolean soft delete.
 		fr := flags.Bind(sess)
 		fRow := flagRow{Name: "beta"}
 		require.NoError(t, fr.Insert(ctx, &fRow))
@@ -286,7 +278,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, missingFlag)
 
-		// Status-value soft delete.
 		boundJobs := jobs.Bind(sess)
 		job := jobRow{Code: "job-1", Status: "pending"}
 		require.NoError(t, boundJobs.Insert(ctx, &job))
@@ -353,7 +344,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 				{Tenant: "tk", ParentID: &parentID, Code: "a4", Amount: 30, CreatedBy: "u", Version: 1, CreatedAt: now},
 			}))
 
-			// Keyset DESC on (amount, id): page 1 gets a4 (30) and a3 (20), HasMore=true.
 			p1, err := itemsList.Bind(s).ListKeyset(txCtx, listFilterArgs{}, tabula.QueryKeyset{Sort: "amount", Direction: tabula.SortDesc, Limit: 2})
 			require.NoError(t, err)
 			require.True(t, p1.HasMore)
@@ -361,7 +351,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			require.Equal(t, "a4", p1.Items[0].Code)
 			require.Equal(t, "a3", p1.Items[1].Code)
 
-			// Page 2 resumes from Next cursor without duplicates.
 			p2, err := itemsList.Bind(s).ListKeyset(txCtx, listFilterArgs{}, tabula.QueryKeyset{
 				Sort:      "amount",
 				Direction: tabula.SortDesc,
@@ -374,7 +363,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			require.Equal(t, "a2", p2.Items[0].Code)
 			require.Equal(t, "a1", p2.Items[1].Code)
 
-			// CountNone and CountEstimate.
 			listNone, totalNone, err := itemsList.Bind(s).List(txCtx, listFilterArgs{Codes: []string{"a1", "a4"}}, tabula.QueryPage{Size: 10, Count: tabula.CountNone})
 			require.NoError(t, err)
 			require.Equal(t, int64(-1), totalNone)
@@ -384,7 +372,6 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, totalEst, int64(0))
 
-			// Nested struct prefix Row over real SQL JOIN via DefineSQL.
 			joined, err := joinQuery.Bind(s).All(txCtx, tabula.NoArgs{})
 			require.NoError(t, err)
 			require.Len(t, joined, 4)
@@ -431,13 +418,11 @@ func TestV03AgainstRealPostgres(t *testing.T) {
 			require.NoError(t, er.Insert(txCtx, &e2))
 			require.NoError(t, er.Insert(txCtx, &e3))
 
-			// ReadOnly table can read but refuses writes.
 			got, err := roTbl.Bind(s).Get(txCtx, e1.ID)
 			require.NoError(t, err)
 			require.Equal(t, "k1", got.Code)
 			require.ErrorIs(t, roTbl.Bind(s).Delete(txCtx, e1.ID), tabula.ErrReadOnly)
 
-			// Physical Delete by key and filtered delete via DefineSQLExec.
 			require.NoError(t, er.Delete(txCtx, e1.ID))
 			require.ErrorIs(t, er.Delete(txCtx, e1.ID), tabula.ErrConflict)
 

@@ -68,7 +68,6 @@ func TestReadOnlyAndPhysicalDelete(t *testing.T) {
 		ScopeID: func(s customTenant) any { return string(s) },
 	})
 
-	// ReadOnly + AllowDelete cannot combine.
 	_, err := TryDefine(reg, TableSpec[customRow, int64]{
 		Name:        "public.bad",
 		ReadOnly:    true,
@@ -76,7 +75,6 @@ func TestReadOnlyAndPhysicalDelete(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "ReadOnly cannot combine with AllowDelete")
 
-	// ReadOnly table derives only read statements & SELECT privilege, refuses writes.
 	ro := Define(reg, TableSpec[customRow, int64]{
 		Name:     "public.readonly_items",
 		ReadOnly: true,
@@ -103,7 +101,6 @@ func TestReadOnlyAndPhysicalDelete(t *testing.T) {
 	require.ErrorIs(t, roRows.SaveReturning(t.Context(), &row), ErrReadOnly)
 	require.ErrorIs(t, roRows.Delete(t.Context(), 1), ErrReadOnly)
 
-	// AllowDelete derives delete statements & DELETE privilege.
 	del := Define(reg, TableSpec[customRow, int64]{
 		Name:        "public.ephemeral_items",
 		AllowDelete: true,
@@ -125,7 +122,6 @@ func TestReadOnlyAndPhysicalDelete(t *testing.T) {
 	sess.execRows = 0
 	require.ErrorIs(t, delRows.Delete(t.Context(), 42), ErrConflict)
 
-	// Guard against table without AllowDelete.
 	noDel := Define(reg, TableSpec[customRow, int64]{Name: "public.no_delete_items"})
 	require.Panics(t, func() { _ = noDel.Bind(sess).Delete(t.Context(), 1) })
 }

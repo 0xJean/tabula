@@ -72,8 +72,6 @@ func TestWindowFrameGrammar(t *testing.T) {
 		_, err = Over(CountAll(), WindowSpec{Frame: frame}).part.render(c)
 		require.Error(t, err, "%+v", frame)
 	}
-	// Reversed distances in the same category can validly describe an empty
-	// frame; no comparison of runtime bind values belongs to SQL generation.
 	require.NoError(t, (WindowFrame{Mode: FrameRows, Start: Preceding(offset), End: Preceding(offset)}).validate(nil))
 	for _, pair := range []struct{ order, offset catalogType }{
 		{typeID(Int4()), typeID(Int8())}, {typeID(tabula.CatalogType[int16]("pg_catalog", "int2", nil)), typeID(Int4())}, {typeID(Timestamptz()), typeID(tabula.CatalogType[string]("pg_catalog", "interval", nil))},

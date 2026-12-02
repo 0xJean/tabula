@@ -9,9 +9,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// --- Common Table Expressions (CTEs & Recursive CTEs) ---
-
-// Materialization selects PostgreSQL's explicit common-table strategy.
 type Materialization uint8
 
 const (
@@ -20,7 +17,6 @@ const (
 	NotMaterialized
 )
 
-// RecursiveUnion selects the supported recursive combination.
 type RecursiveUnion uint8
 
 const (
@@ -28,7 +24,6 @@ const (
 	RecursiveUnionAll
 )
 
-// CommonTable is an immutable named query declaration. Attach it using With.
 type CommonTable struct{ node *commonTableNode }
 
 type commonTableNode struct {
@@ -41,7 +36,6 @@ type commonTableNode struct {
 	err        error
 }
 
-// CTE declares a read common table without registering a separate statement.
 func CTE(name string, query ReadSelect, mode Materialization) CommonTable {
 	c := commonTableFromStatement(name, query)
 	c.node.mode = mode
@@ -56,7 +50,6 @@ func commonTableFromStatement(name string, node statementNode) CommonTable {
 	return CommonTable{c}
 }
 
-// As exposes the common table's exact exported fields under a new occurrence.
 func (c CommonTable) As(alias string) QuerySource {
 	if c.node == nil {
 		return QuerySource{}
@@ -70,7 +63,6 @@ func (c CommonTable) As(alias string) QuerySource {
 	return QuerySource{&queryOccurrence{alias: alias, node: commonTableReference{common: c.node}, fields: fields}}
 }
 
-// RecursiveCTE declares a bounded-by-query recursive relation.
 func RecursiveCTE(name string, seed ReadSelect, combine RecursiveUnion, step func(QuerySource) ReadSelect) CommonTable {
 	c := commonTableFromStatement(name, seed)
 	c.node.seed = &seed
@@ -257,8 +249,6 @@ func queryBarrier(parent *queryBlock) (*queryBlock, error) {
 	return barrier, nil
 }
 
-// --- Set Operations ---
-
 type querySet struct {
 	operation string
 	arms      []ReadSelect
@@ -268,28 +258,22 @@ func setQuery(operation string, a, b ReadSelect, rest []ReadSelect) ReadSelect {
 	return ReadSelect{set: &querySet{operation, slices.Concat([]ReadSelect{a, b}, rest)}}
 }
 
-// Union removes duplicates from the combined query results.
 func Union(a, b ReadSelect, rest ...ReadSelect) ReadSelect { return setQuery("UNION", a, b, rest) }
 
-// UnionAll preserves every input row and its multiplicity.
 func UnionAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect {
 	return setQuery("UNION ALL", a, b, rest)
 }
 
-// Intersect returns distinct rows present in every input.
 func Intersect(a, b ReadSelect, rest ...ReadSelect) ReadSelect {
 	return setQuery("INTERSECT", a, b, rest)
 }
 
-// IntersectAll preserves the minimum multiplicity of matching rows.
 func IntersectAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect {
 	return setQuery("INTERSECT ALL", a, b, rest)
 }
 
-// Except removes matching rows from the first input and eliminates duplicates.
 func Except(a, b ReadSelect, rest ...ReadSelect) ReadSelect { return setQuery("EXCEPT", a, b, rest) }
 
-// ExceptAll subtracts matching multiplicities, in declared arm order.
 func ExceptAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect {
 	return setQuery("EXCEPT ALL", a, b, rest)
 }
@@ -372,9 +356,6 @@ func sameQueryType(a, b catalogType) bool {
 	return a.Element == nil || sameQueryType(*a.Element, *b.Element)
 }
 
-// --- Subqueries ---
-
-// ComparisonOp is a closed native comparison used by ANY and ALL subqueries.
 type ComparisonOp uint8
 
 const (
@@ -394,32 +375,26 @@ func (o ComparisonOp) sql() string {
 	return ops[o]
 }
 
-// ScalarSubquery returns the sole value or SQL NULL for an empty result.
 func ScalarSubquery[V any](query ValueSelect[V]) Expr[V] {
 	return Expr[V]{queryExpression{query: query.query, mode: "scalar", result: typeID(query.value.kind)}, query.value.kind, true}
 }
 
-// ExistsQuery reports whether the declared query has any result row.
 func ExistsQuery(query ReadSelect) Pred {
 	return Pred{queryExpression{query: query, mode: "exists", result: typeID(Bool())}, Bool(), false}
 }
 
-// InQuery tests native equality against a one-column query, retaining SQL NULL.
 func InQuery[V any](value Expr[V], query ValueSelect[V]) Pred {
 	return AnyQuery(CompareEqual, value, query)
 }
 
-// AnyQuery compares against any row. Empty input yields false.
 func AnyQuery[V any](op ComparisonOp, value Expr[V], query ValueSelect[V]) Pred {
 	return Pred{queryExpression{query: query.query, mode: "ANY", result: typeID(Bool()), left: value.scalarOperand(), comparison: op}, Bool(), true}
 }
 
-// AllQuery compares against every row. Empty input yields true.
 func AllQuery[V any](op ComparisonOp, value Expr[V], query ValueSelect[V]) Pred {
 	return Pred{queryExpression{query: query.query, mode: "ALL", result: typeID(Bool()), left: value.scalarOperand(), comparison: op}, Bool(), true}
 }
 
-// ArraySubquery builds an ordered one-dimensional array.
 func ArraySubquery[V any](query ValueSelect[V]) Expr[[]V] {
 	var kind tabula.PGType[[]V]
 	if typeID(query.value.kind).GoType != nil && typeID(query.value.kind).Element == nil {
@@ -428,7 +403,6 @@ func ArraySubquery[V any](query ValueSelect[V]) Expr[[]V] {
 	return ArraySubqueryAs(kind, query)
 }
 
-// ArraySubqueryAs supplies an exact array mapping, including nullable elements.
 func ArraySubqueryAs[R, V any](result tabula.PGType[R], query ValueSelect[V]) Expr[R] {
 	return Expr[R]{queryExpression{query: query.query, mode: "array", result: typeID(result)}, result, false}
 }
@@ -524,9 +498,6 @@ func (queryOne) expressionTraits() expressionTraits {
 func (queryOne) nullableAfterJoin(map[*occurrence]bool) bool { return false }
 func (queryOne) render(*typedCompiler) (string, error)       { return "1", nil }
 
-// --- UNNEST ---
-
-// UnnestInput is a sealed array-column or ordinality declaration.
 type UnnestInput interface {
 	unnestInput() (*unnestColumn, queryResultField)
 }
@@ -540,21 +511,18 @@ func (f Exported[V]) unnestInput() (*unnestColumn, queryResultField) {
 	return f.unnest, queryResultField{id: f.id, name: f.name, value: f.value.scalarOperand()}
 }
 
-// UnnestColumn declares one array and its exact scalar element mapping.
 func UnnestColumn[A, V any](name string, array Expr[A], element tabula.PGType[V]) Exported[V] {
 	f := Export(name, Expr[V]{kind: element, nullable: true})
 	f.unnest = &unnestColumn{array: array.scalarOperand()}
 	return f
 }
 
-// UnnestOrdinality declares the non-null int8 position within one expansion.
 func UnnestOrdinality(name string) Exported[int64] {
 	f := Export(name, Expr[int64]{kind: Int8()})
 	f.unnest = &unnestColumn{ordinal: true}
 	return f
 }
 
-// Unnest expands parallel heterogeneous arrays using qualified native overloads.
 func Unnest(alias string, first UnnestInput, rest ...UnnestInput) QuerySource {
 	n := unnestQuery{}
 	for _, input := range slices.Concat([]UnnestInput{first}, rest) {

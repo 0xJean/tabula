@@ -27,7 +27,6 @@ func TestCheckLoginRole(t *testing.T) {
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	schema := "tabula_lr_" + suffix
-	// Fixture tests inventory their own login prefix on the same cluster.
 	loginRole := schema + "_login"
 	workerRole := "tabula_worker_" + suffix
 	extraRole := "tabula_extra_" + suffix
@@ -56,7 +55,6 @@ func TestCheckLoginRole(t *testing.T) {
 		_, _ = db.Exec(`DROP ROLE IF EXISTS ` + extraRole)
 	})
 
-	// 1. Clean login role passes.
 	failures, err := sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
 		Role:     loginRole,
 		MemberOf: []string{workerRole},
@@ -65,7 +63,6 @@ func TestCheckLoginRole(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, failures)
 
-	// 1b. PostgreSQL 16+: per-membership WITH INHERIT TRUE overrides NOINHERIT and must fail.
 	var serverVer int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&serverVer))
 	if serverVer >= 160000 {
@@ -79,7 +76,6 @@ func TestCheckLoginRole(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{fmt.Sprintf("role %s: membership in %s has INHERIT enabled", loginRole, workerRole)}, failures)
 
-		// Restoring WITH INHERIT FALSE passes cleanly again.
 		mustExec(`REVOKE ` + workerRole + ` FROM ` + loginRole)
 		mustExec(`GRANT ` + workerRole + ` TO ` + loginRole + ` WITH INHERIT FALSE`)
 		failures, err = sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
@@ -91,7 +87,6 @@ func TestCheckLoginRole(t *testing.T) {
 		require.Empty(t, failures)
 	}
 
-	// 2. Missing role reports not found.
 	failures, err = sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
 		Role:    "no_such_role_" + suffix,
 		Schemas: []string{schema},
@@ -99,7 +94,6 @@ func TestCheckLoginRole(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"role no_such_role_" + suffix + ": not found"}, failures)
 
-	// 3. Introduce multiple violations and verify all are reported.
 	mustExec(`ALTER ROLE ` + loginRole + ` INHERIT BYPASSRLS CREATEROLE CREATEDB REPLICATION`)
 	mustExec(`GRANT ` + extraRole + ` TO ` + loginRole)
 	mustExec(`GRANT SELECT ON ` + schema + `.items TO ` + loginRole)
@@ -128,10 +122,8 @@ func TestCheckLoginRole(t *testing.T) {
 	require.Contains(t, joined, "has CREATE privilege on schema "+schema)
 	require.Contains(t, joined, "schema missing_schema_"+suffix+": not found")
 
-	// Clean ownership before DROP ROLE in cleanup.
 	mustExec(`DROP TABLE ` + schema + `.owned_by_login`)
 
-	// Validation errors.
 	_, err = sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{})
 	require.Error(t, err)
 }

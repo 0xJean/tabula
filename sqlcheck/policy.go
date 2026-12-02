@@ -6,31 +6,21 @@ import (
 	"slices"
 )
 
-// PolicyRule matches the conjunction of its nonempty fields. Roles is an exact
-// set; Using and Check are Go regular expressions over server-deparsed SQL.
-// Expression and NotExpression match (or exclude) the combined USING and WITH
-// CHECK predicates (Using + "\n" + Check). Entries, when present, restricts the
-// rule to registered policy identities.
 type PolicyRule struct {
-	Name, Command, Using, Check string
-	Expression, NotExpression   string `json:",omitempty"`
-	Permissive                  *bool
-	Roles                       []string
-	Entries                     []PolicyID
-	// Patterns match individual identifiers. UnregisteredOnly excludes policy
-	// identities explicitly registered in any rule's Entries.
+	Name, Command, Using, Check              string
+	Expression, NotExpression                string `json:",omitempty"`
+	Permissive                               *bool
+	Roles                                    []string
+	Entries                                  []PolicyID
 	SchemaPattern, TablePattern, NamePattern string
 	UnregisteredOnly                         bool
 }
 
-// PolicyClass records the unique matching rule for a policy.
 type PolicyClass struct {
 	PolicyID
 	Rule string
 }
 
-// ClassifyPolicies requires exactly one rule per policy and reports every
-// registered identity that no longer satisfies its rule. It has no built-in roles.
 func ClassifyPolicies(policies []Policy, rules []PolicyRule) ([]PolicyClass, []string, error) {
 	type rule struct {
 		PolicyRule

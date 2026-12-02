@@ -14,21 +14,14 @@ import (
 	"github.com/0xJean/tabula/internal/sqlcache"
 )
 
-// UnscopedMode controls whether a Runner permits unscoped sessions.
 type UnscopedMode uint8
 
 const (
-	// UnscopedDenied rejects every unscoped transaction before BEGIN (default).
 	UnscopedDenied UnscopedMode = iota
-	// UnscopedReadOnly permits unscoped reads in READ ONLY transactions or via
-	// an explicitly configured UnscopedReadRole in WithinShared.
 	UnscopedReadOnly
-	// UnscopedReadWrite permits unscoped sessions in read-only and read-write transactions.
 	UnscopedReadWrite
 )
 
-// Timeouts configures per-runner PostgreSQL transaction-local timeouts and an
-// optional Go context deadline covering the entire attempt.
 type Timeouts struct {
 	Lock              time.Duration
 	Statement         time.Duration
@@ -36,8 +29,6 @@ type Timeouts struct {
 	Transaction       time.Duration
 }
 
-// ScopePolicy configures transaction-local scope variables, context-derived
-// variables, unscoped mode detection and SQL guards for a Runner.
 type ScopePolicy[S any] struct {
 	ManagedVars  []string
 	ScopeVars    func(S) map[string]string
@@ -49,11 +40,8 @@ type ScopePolicy[S any] struct {
 	ScopeLog     func(S) string
 }
 
-// NoScopePolicy returns an empty ScopePolicy for applications that do not use
-// row-level scoping.
 func NoScopePolicy() ScopePolicy[struct{}] { return ScopePolicy[struct{}]{} }
 
-// RunnerOptions configures a role-bound, guarded Runner.
 type RunnerOptions struct {
 	RequireCallbackContext bool
 	SingleStatement        bool
@@ -75,9 +63,6 @@ type RunnerOptions struct {
 	TagStatements          bool
 }
 
-// RunOptions customizes a single runner transaction invocation, including an
-// optional BeforeCommit step that receives a fresh session handle after the
-// body handle is closed.
 type RunOptions[O, Sess any] struct {
 	TxOptions    O
 	BeforeCommit func(context.Context, Sess) error
@@ -370,7 +355,6 @@ func execSetConfigBatch(ctx context.Context, tx Tx, pairs []gucPair) error {
 	return err
 }
 
-// SetLocalConfig sets a PostgreSQL transaction-local GUC via set_config(..., true).
 func SetLocalConfig(ctx context.Context, prefix string, tx Tx, key, value string) error {
 	if key == "" {
 		return errors.New(prefix + ".SetLocalConfig: key is required")
@@ -379,7 +363,6 @@ func SetLocalConfig(ctx context.Context, prefix string, tx Tx, key, value string
 	return err
 }
 
-// SetLocalRole switches the PostgreSQL role for the duration of tx.
 func SetLocalRole(ctx context.Context, prefix string, tx Tx, role string) error {
 	if role == "" {
 		return errors.New(prefix + ".SetLocalRole: role is required")

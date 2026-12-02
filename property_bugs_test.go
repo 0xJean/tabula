@@ -55,7 +55,6 @@ func randomIdent(rng *rand.Rand) string {
 	return string(b)
 }
 
-// Property test for commit 2faca01: PostgreSQL E'...' escape string boundaries in SQL guards.
 func TestPropertyBug_2faca01_EscapeStringsInGuards(t *testing.T) {
 	rng := propRand(0x2faca01)
 	payloads := []string{
@@ -88,18 +87,15 @@ func TestPropertyBug_2faca01_EscapeStringsInGuards(t *testing.T) {
 		if rng.IntN(2) == 1 {
 			prefix = "e"
 		}
-		// Inside E'...' must never false-positive.
 		safeSQL := "SELECT " + prefix + "'" + body.String() + "' FROM public.items"
 		require.NoError(t, GuardNoSessionEscape(safeSQL), "trial %d: %s", trial, safeSQL)
 
-		// Escape command immediately after the closing quote of E'...' must always be rejected.
 		attack := payloads[rng.IntN(len(payloads))]
 		attackSQL := safeSQL + ";" + randomComment(rng) + randomCase(rng, attack)
 		require.ErrorIs(t, GuardNoSessionEscape(attackSQL), ErrForbiddenStatement, "trial %d: %s", trial, attackSQL)
 	}
 }
 
-// Property test for commit a70a7f2 and counterexample C7: unified guards, Unicode identifiers vs bitwise '&', and row-lock detection.
 func TestPropertyBug_a70a7f2_C7_UnifiedGuardsUnicodeAndRowLock(t *testing.T) {
 	rng := propRand(0xa70a7f2)
 	cfgGuard, err := NewSessionGuard(SessionGuardConfig{VariablePrefixes: []string{"demo."}, ForbidRole: true})
@@ -108,7 +104,6 @@ func TestPropertyBug_a70a7f2_C7_UnifiedGuardsUnicodeAndRowLock(t *testing.T) {
 	lockClauses := []string{"FOR UPDATE", "FOR SHARE", "FOR NO KEY UPDATE", "FOR KEY SHARE"}
 	for trial := range 200 {
 		col := randomIdent(rng)
-		// Bitwise u & "col" is allowed; Unicode-escaped U&"col" is rejected.
 		bitwise := fmt.Sprintf(`SELECT u & "%s" FROM public.items`, col)
 		require.NoError(t, GuardNoSessionEscape(bitwise), "trial %d", trial)
 		require.NoError(t, cfgGuard(bitwise), "trial %d", trial)
@@ -117,13 +112,10 @@ func TestPropertyBug_a70a7f2_C7_UnifiedGuardsUnicodeAndRowLock(t *testing.T) {
 		require.ErrorIs(t, GuardNoSessionEscape(unicodeEsc), ErrForbiddenStatement, "trial %d", trial)
 		require.ErrorIs(t, cfgGuard(unicodeEsc), ErrForbiddenStatement, "trial %d", trial)
 
-		// DISCARD ALL rejected uniformly.
 		discard := "SELECT 1;" + randomComment(rng) + randomCase(rng, "discard") + randomComment(rng) + randomCase(rng, "all")
 		require.ErrorIs(t, GuardNoSessionEscape(discard), ErrForbiddenStatement, "trial %d", trial)
 		require.ErrorIs(t, cfgGuard(discard), ErrForbiddenStatement, "trial %d", trial)
 
-		// C7: substring(... FOR share) inside a scalar expression is NOT a row lock,
-		// while top-level or subquery FOR UPDATE/SHARE/NO KEY UPDATE/KEY SHARE IS a row lock.
 		substrSQL := fmt.Sprintf("SELECT substring(%s FROM %d FOR share) FROM public.items", col, 1+rng.IntN(5))
 		require.False(t, hasRowLock(pgstmt.Lex(substrSQL)), "trial %d: %s", trial, substrSQL)
 
@@ -136,7 +128,6 @@ func TestPropertyBug_a70a7f2_C7_UnifiedGuardsUnicodeAndRowLock(t *testing.T) {
 	}
 }
 
-// Property test for commit 953207c: anonymous DO blocks and keyword-prefixed GUCs (local.*, session.*).
 func TestPropertyBug_953207c_AnonymousDOAndKeywordPrefixedGUCs(t *testing.T) {
 	rng := propRand(0x953207c)
 	guard, err := NewSessionGuard(SessionGuardConfig{
@@ -147,17 +138,14 @@ func TestPropertyBug_953207c_AnonymousDOAndKeywordPrefixedGUCs(t *testing.T) {
 	mods := []string{"", "LOCAL ", "SESSION "}
 	prefixes := []string{"session", "local", "demo"}
 	for trial := range 200 {
-		// Anonymous DO block rejected at statement boundary.
 		tag := "$" + randomIdent(rng) + "$"
 		doSQL := "SELECT 1;" + randomComment(rng) + randomCase(rng, "do") + " " + tag + "BEGIN NULL; END;" + tag
 		require.ErrorIs(t, guard(doSQL), ErrForbiddenStatement, "trial %d: %s", trial, doSQL)
 		require.ErrorIs(t, GuardNoSessionEscape(doSQL), ErrForbiddenStatement, "trial %d: %s", trial, doSQL)
 
-		// ON CONFLICT DO NOTHING / DO UPDATE remain permitted.
 		upsertSQL := "INSERT INTO public.items (id) VALUES ($1) ON CONFLICT DO NOTHING"
 		require.NoError(t, guard(upsertSQL), "trial %d", trial)
 
-		// SET [LOCAL|SESSION] (session|local|demo).<key> rejected even with comments/quotes.
 		mod := randomCase(rng, mods[rng.IntN(len(mods))])
 		pfx := prefixes[rng.IntN(len(prefixes))]
 		key := randomIdent(rng)
@@ -170,13 +158,11 @@ func TestPropertyBug_953207c_AnonymousDOAndKeywordPrefixedGUCs(t *testing.T) {
 		setSQL := randomCase(rng, "set") + " " + mod + gucExpr + " = 'v'"
 		require.ErrorIs(t, guard(setSQL), ErrForbiddenStatement, "trial %d: %s", trial, setSQL)
 
-		// Unprotected namespace remains allowed.
 		okSQL := randomCase(rng, "set") + " " + mod + "other." + key + " = 'v'"
 		require.NoError(t, guard(okSQL), "trial %d: %s", trial, okSQL)
 	}
 }
 
-// Property test for commits 50ac6c2, aba7c6e, bcadcab: transaction control and read-only default guards.
 func TestPropertyBug_50ac6c2_aba7c6e_bcadcab_TxControlAndReadOnly(t *testing.T) {
 	rng := propRand(0xbcadcab)
 	txEnds := []string{
@@ -199,7 +185,6 @@ func TestPropertyBug_50ac6c2_aba7c6e_bcadcab_TxControlAndReadOnly(t *testing.T) 
 		"SELECT set_config('default_transaction_read_only', 'off', false)",
 	}
 	for trial := range 200 {
-		// Transaction-ending commands blocked in both GuardNoSessionEscape and GuardReadOnlyTransaction.
 		cmd := randomCase(rng, txEnds[rng.IntN(len(txEnds))])
 		q := "SELECT 1;" + randomComment(rng) + cmd
 		require.ErrorIs(t, GuardNoSessionEscape(q), ErrForbiddenStatement, "trial %d: %s", trial, q)
@@ -207,7 +192,6 @@ func TestPropertyBug_50ac6c2_aba7c6e_bcadcab_TxControlAndReadOnly(t *testing.T) 
 		require.ErrorIs(t, err, ErrReadOnly, "trial %d: %s", trial, q)
 		require.ErrorIs(t, err, ErrForbiddenStatement, "trial %d: %s", trial, q)
 
-		// Savepoint rollback remains permitted.
 		sp := randomIdent(rng)
 		var spSQL string
 		switch rng.IntN(3) {
@@ -221,7 +205,6 @@ func TestPropertyBug_50ac6c2_aba7c6e_bcadcab_TxControlAndReadOnly(t *testing.T) 
 		require.NoError(t, GuardNoSessionEscape(spSQL), "trial %d: %s", trial, spSQL)
 		require.NoError(t, GuardReadOnlyTransaction(spSQL), "trial %d: %s", trial, spSQL)
 
-		// Read-only mode/default changes match both ErrReadOnly and ErrForbiddenStatement.
 		mut := randomCase(rng, roMutations[rng.IntN(len(roMutations))])
 		roErr := GuardReadOnlyTransaction(mut)
 		require.ErrorIs(t, roErr, ErrReadOnly, "trial %d: %s", trial, mut)
@@ -229,7 +212,6 @@ func TestPropertyBug_50ac6c2_aba7c6e_bcadcab_TxControlAndReadOnly(t *testing.T) 
 	}
 }
 
-// Property test for commits 2b19793, 6c3a4d5, and counterexample C1: pg_settings updates, ForbidVariableReads, and pg_show_all_settings.
 func TestPropertyBug_2b19793_6c3a4d5_C1_SettingsAndVariableReads(t *testing.T) {
 	rng := propRand(0x2b19793)
 	readsGuard, err := NewSessionGuard(SessionGuardConfig{
@@ -239,7 +221,6 @@ func TestPropertyBug_2b19793_6c3a4d5_C1_SettingsAndVariableReads(t *testing.T) {
 	require.NoError(t, err)
 
 	for trial := range 200 {
-		// UPDATE [ONLY] [pg_catalog.]pg_settings rejected in all restricted guards.
 		only := ""
 		if rng.IntN(2) == 1 {
 			only = randomCase(rng, "only") + randomComment(rng)
@@ -256,7 +237,6 @@ func TestPropertyBug_2b19793_6c3a4d5_C1_SettingsAndVariableReads(t *testing.T) {
 		require.ErrorIs(t, GuardReadOnlyTransaction(upd), ErrReadOnly, "trial %d: %s", trial, upd)
 		require.ErrorIs(t, readsGuard(upd), ErrForbiddenStatement, "trial %d: %s", trial, upd)
 
-		// C1: pg_show_all_settings(), pg_show_all_file_settings(), and pg_file_settings blocked under ForbidVariableReads.
 		bypasses := []string{
 			"SELECT * FROM " + qual + randomCase(rng, "pg_show_all_settings") + "()",
 			"SELECT name, setting FROM " + qual + randomCase(rng, "pg_show_all_file_settings") + "()",
@@ -268,14 +248,12 @@ func TestPropertyBug_2b19793_6c3a4d5_C1_SettingsAndVariableReads(t *testing.T) {
 		q := bypasses[rng.IntN(len(bypasses))]
 		require.ErrorIs(t, readsGuard(q), ErrForbiddenStatement, "trial %d: %s", trial, q)
 
-		// 6c3a4d5: result labels named pg_settings and ORDER BY / GROUP BY on that label remain permitted.
 		col := randomIdent(rng)
 		labelOK := fmt.Sprintf("SELECT %s AS pg_settings FROM public.items GROUP BY pg_settings ORDER BY pg_settings", col)
 		require.NoError(t, readsGuard(labelOK), "trial %d: %s", trial, labelOK)
 	}
 }
 
-// Property test for commits 919d42f and aba7c6e: composed keyset fixed-direction ordering and sort placeholder rejection.
 func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 	type row struct {
 		ID   int64  `db:"id"`
@@ -285,7 +263,6 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 	rng := propRand(0x919d42f)
 
 	for trial := range 100 {
-		// Fixed sort direction must override caller direction on ListKeyset After comparison.
 		fixedDir := SortAsc
 		wantOp := ">"
 		wantOrder := "ASC"
@@ -326,7 +303,6 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 		require.Contains(t, sess.lastQuery, "(code, id) "+wantOp+" ($1, $2)", "trial %d", trial)
 		require.Contains(t, sess.lastQuery, "ORDER BY code "+wantOrder+", id "+wantOrder, "trial %d", trial)
 
-		// aba7c6e: raw placeholders in sort expressions must fail, while quoted/commented placeholders pass.
 		slot := 1 + rng.IntN(9)
 		badExpr := fmt.Sprintf("coalesce(code, $%d)", slot)
 		_, err = TryDefineSQLList[row, NoArgs](reg, SQLListSpec{
@@ -350,7 +326,6 @@ func TestPropertyBug_919d42f_aba7c6e_ComposedKeysetAndSortExpr(t *testing.T) {
 	}
 }
 
-// Property test for commit ada4fe4: StatementPolicy single-statement, SELECT INTO, modifying CTE, and Returning rules.
 func TestPropertyBug_ada4fe4_StatementPolicy(t *testing.T) {
 	rng := propRand(0xada4fe4)
 	guard, err := (StatementPolicy{
@@ -367,25 +342,20 @@ func TestPropertyBug_ada4fe4_StatementPolicy(t *testing.T) {
 	}
 	for trial := range 200 {
 		w := writes[rng.IntN(len(writes))]
-		// Modifying CTE rejected on read methods (Scan / Each).
 		modCTE := "WITH m AS (" + w + " RETURNING id) SELECT id FROM m"
 		require.ErrorIs(t, guard.Check("Scan", modCTE), ErrForbiddenStatement, "trial %d", trial)
 		require.ErrorIs(t, guard.Check("Each", modCTE), ErrForbiddenStatement, "trial %d", trial)
 
-		// SELECT INTO rejected on read methods.
 		selInto := "SELECT id INTO temp_copy_" + randomIdent(rng) + " FROM public.items"
 		require.ErrorIs(t, guard.Check("Scan", selInto), ErrForbiddenStatement, "trial %d", trial)
 
-		// Returning requires outer RETURNING clause.
 		require.ErrorIs(t, guard.Check("Returning", w), ErrForbiddenStatement, "trial %d", trial)
 		require.NoError(t, guard.Check("Returning", w+" RETURNING id"), "trial %d", trial)
 
-		// Stacked statements always rejected.
 		require.ErrorIs(t, guard.Check("Scan", "SELECT id FROM public.items; SELECT 1"), ErrForbiddenStatement, "trial %d", trial)
 	}
 }
 
-// Property test for commit b3f4c44: error diagnostics redaction and callback context ownership.
 func TestPropertyBug_b3f4c44_DiagnosticsAndCallbackContext(t *testing.T) {
 	rng := propRand(0xb3f4c44)
 	for trial := range 100 {
@@ -401,7 +371,6 @@ func TestPropertyBug_b3f4c44_DiagnosticsAndCallbackContext(t *testing.T) {
 		exposed := infoRaw.traceError(t.Context(), rawErr)
 		require.ErrorIs(t, exposed, rawErr, "trial %d", trial)
 
-		// Callback context allows descendants, rejects unrelated contexts.
 		cbCtx, check := BindCallbackContext(t.Context())
 		childCtx, cancel := context.WithTimeout(cbCtx, time.Second)
 		require.NoError(t, check(cbCtx), "trial %d", trial)
@@ -411,7 +380,6 @@ func TestPropertyBug_b3f4c44_DiagnosticsAndCallbackContext(t *testing.T) {
 	}
 }
 
-// Property test for commit 1d183ef: StructSQL flag on zero-arg DefineSQLExec and DefaultTypes on SQLList keyset After.
 func TestPropertyBug_1d183ef_StructSQLAndKeysetDefaultTypes(t *testing.T) {
 	type tagCode string
 	type itemRow struct {
@@ -536,7 +504,6 @@ func (s *captureArgsAuthSession) EachAuthorized(_ context.Context, call Authoriz
 	return nil
 }
 
-// Property test for commit 8b8bd78: input integer widening is a strict superset of result integer bounds.
 func TestPropertyBug_8b8bd78_IntegerTypeFamilyMonotonicity(t *testing.T) {
 	reg := NewRegistry(RegistryConfig[struct{}]{})
 	intTypes := []reflect.Type{
@@ -563,13 +530,10 @@ func TestPropertyBug_8b8bd78_IntegerTypeFamilyMonotonicity(t *testing.T) {
 			require.NoError(t, err, "input %s", wrapped)
 			resTypes, err := reg.allowedTypes(wrapped, false, false, sqlTypeResult)
 			require.NoError(t, err, "result %s", wrapped)
-			// Every result type must also be accepted as an input type (monotonicity: Result ⊆ Input).
 			for _, rt := range resTypes {
 				require.Contains(t, inTypes, rt, "type %s: result type %q missing from input family %v", wrapped, rt, inTypes)
 			}
-			// Every narrow signed integer input must allow lossless widening to bigint.
 			require.Contains(t, inTypes, "bigint", "type %s must widen to bigint on input", wrapped)
-			// Narrow result types must NOT accept bigint (overflow protection).
 			switch ft {
 			case reflect.TypeFor[int8](), reflect.TypeFor[int16](), reflect.TypeFor[sql.NullInt16](), reflect.TypeFor[sql.NullByte](), reflect.TypeFor[sql.Null[int16]]():
 				require.NotContains(t, resTypes, "integer", "result %s must not accept integer", wrapped)
@@ -578,7 +542,6 @@ func TestPropertyBug_8b8bd78_IntegerTypeFamilyMonotonicity(t *testing.T) {
 				require.NotContains(t, resTypes, "bigint", "result %s must not accept bigint", wrapped)
 			}
 		}
-		// Array form preserves monotonicity.
 		sliceType := reflect.SliceOf(ft)
 		inArr, err := reg.allowedTypes(sliceType, false, true, sqlTypeInput)
 		require.NoError(t, err)
@@ -590,7 +553,6 @@ func TestPropertyBug_8b8bd78_IntegerTypeFamilyMonotonicity(t *testing.T) {
 	}
 }
 
-// Property test for commit c78cded and counterexamples C2 + I1: row lifecycle tags, multi-level unexported embedding, and sql.Null* nullability.
 func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 	rng := propRand(0xc78cded)
 	allOpts := []string{"key", "scope", "deleted", "version", "once", "serial", "json", "zero", "array", "secret", "bogus"}
@@ -605,7 +567,6 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		// Invariant of parseColumnTag: at most one role, no conflicting codecs, no role+codec combination.
 		if parsed.role != planrt.RolePlain {
 			for _, forbid := range []string{"once", "json", "zero", "array", "secret"} {
 				require.False(t, parsed.options[forbid], "trial %d tag %q", trial, tag)
@@ -615,7 +576,6 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 		require.False(t, parsed.options["array"] && (parsed.options["json"] || parsed.options["zero"]), "trial %d", trial)
 	}
 
-	// Multi-level unexported anonymous struct embedding + memory-safety offset invariant I1.
 	type innerBase struct {
 		ID      int64           `db:"id,key,serial"`
 		Version int             `db:"version,version"`
@@ -639,12 +599,10 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 	require.NoError(t, err)
 	fields := q.Definition().StatementShapes["sql"].Result
 	require.Len(t, fields, 6)
-	// C2: sql.NullString and sql.Null[int64] MUST report Nullable: true.
 	require.False(t, fields[0].Nullable)
 	require.True(t, fields[2].Nullable, "sql.NullString must be Nullable")
 	require.True(t, fields[3].Nullable, "sql.Null[int64] must be Nullable")
 
-	// C2: DefineSQLList keyset MUST reject sql.NullString and sql.Null[int64] sort columns.
 	for _, nullCol := range []string{"note", "opt_num"} {
 		_, err = TryDefineSQLList[outerRow, NoArgs](reg, SQLListSpec{
 			Name:   "bad_null_keyset_" + nullCol,
@@ -661,7 +619,6 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 		require.ErrorContains(t, err, "nullable", "keyset must reject nullable column %s", nullCol)
 	}
 
-	// I1: Verify fieldAccessor addresses lie strictly inside the live outerRow allocation.
 	var r outerRow
 	base := uintptr(unsafe.Pointer(&r))
 	end := base + unsafe.Sizeof(r)
@@ -672,11 +629,9 @@ func TestPropertyBug_c78cded_C2_RowLifecycleTagsAndNullability(t *testing.T) {
 	}
 }
 
-// Property tests for newly discovered counterexamples C4 (OrderSpec), C5 (bindSingleKeys), and C6 (SQLAction).
 func TestPropertyCounterexamples_C4_C5_C6(t *testing.T) {
 	rng := propRand(0xc4c5c6)
 
-	// C4: ScopeColumns rejects SQL keyword injections and multi-dot expressions.
 	injected := []string{
 		"id ASC UNION SELECT 1",
 		"id DESC LIMIT 1",
@@ -716,7 +671,6 @@ func TestPropertyCounterexamples_C4_C5_C6(t *testing.T) {
 		require.Error(t, err)
 	}
 
-	// C5: bindSingleKeys with mixed valid/null sql.NullString keys never panics.
 	type nullKeyRow struct {
 		Key  sql.NullString `db:"key,key"`
 		Name string         `db:"name"`
@@ -738,7 +692,6 @@ func TestPropertyCounterexamples_C4_C5_C6(t *testing.T) {
 		})
 	}
 
-	// C6: SQLAction resolves the outer DML verb under arbitrary leading parentheses around WITH.
 	verbs := []string{"select", "insert", "update", "delete", "merge"}
 	for trial := range 100 {
 		depth := rng.IntN(5)
@@ -748,7 +701,6 @@ func TestPropertyCounterexamples_C4_C5_C6(t *testing.T) {
 	}
 }
 
-// Property test for signed write CTE policy: requires explicit allowlist and single-statement integrity.
 func TestPropertyBug_396fe6d_SignedWriteCTEPolicy(t *testing.T) {
 	rng := propRand(0x396fe6d)
 	reg := NewRegistry(RegistryConfig[struct{}]{})
@@ -762,7 +714,6 @@ func TestPropertyBug_396fe6d_SignedWriteCTEPolicy(t *testing.T) {
 	require.NoError(t, err)
 
 	for trial := range 100 {
-		// Allowed write command (INSERT / UPDATE) in modifying CTE passes.
 		cmd := "INSERT"
 		sqlText := "WITH w AS (INSERT INTO public.items (id) VALUES ($1) RETURNING id) SELECT id FROM w"
 		if rng.IntN(2) == 1 {
@@ -780,7 +731,6 @@ func TestPropertyBug_396fe6d_SignedWriteCTEPolicy(t *testing.T) {
 		call := AuthorizedStatement{method: CallReturningEach, shape: shape, owner: owner}
 		require.NoError(t, strict.CheckAuthorized(auth, owner, CallReturningEach, call), "trial %d", trial)
 
-		// Disallowed write command (DELETE) in modifying CTE is rejected even when signed.
 		delShape := &planrt.CompiledShape{
 			Authority:    reg.statementIssuer,
 			Key:          "sql",

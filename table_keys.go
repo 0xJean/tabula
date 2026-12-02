@@ -10,16 +10,9 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// SoftDelete configures status-value soft deletion on a ",deleted" column.
-// Leave TableSpec.SoftDelete nil for *time.Time (deleted_at IS NULL) or bool
-// (is_deleted = FALSE).
 type SoftDelete struct {
-	// DeletedValue is the sentinel value written to mark a row deleted
-	// (must be string/~string or an integer matching the ",deleted" field type).
 	DeletedValue any
-	// AliveValue, when non-nil, sets the live-row predicate to "<col> = <AliveValue>".
-	// When nil, the live-row predicate is "<col> <> <DeletedValue>".
-	AliveValue any
+	AliveValue   any
 }
 
 type deleteSpec struct {
@@ -38,7 +31,6 @@ func (t *Table[T, K, S]) bindKeys(fail func(string, ...any) error) error {
 	if !kt.Comparable() {
 		return fail("key type %s is not comparable", kt)
 	}
-	// Single-column key where K matches the key column's exact Go type.
 	if len(t.keys) == 1 {
 		col := t.cols[t.keys[0]]
 		if col.goType == kt {
@@ -57,7 +49,6 @@ func (t *Table[T, K, S]) bindKeys(fail func(string, ...any) error) error {
 		return fail("composite key type %s must be a struct", kt)
 	}
 
-	// Match exported struct fields on K to key columns on T by db tag or field name.
 	keyColByName := make(map[string]int, len(t.keys))
 	keyColByField := make(map[string]int, len(t.keys))
 	for pos, colIdx := range t.keys {
@@ -198,7 +189,6 @@ func coerceDeleteLiteral(v any, target reflect.Type) (reflect.Value, string, err
 	if !rv.Type().ConvertibleTo(target) {
 		return reflect.Value{}, "", fmt.Errorf("type %s is not convertible to %s", rv.Type(), target)
 	}
-	// Prevent converting an integer into a string (Go allows string(int)).
 	if target.Kind() == reflect.String && rv.Kind() != reflect.String {
 		return reflect.Value{}, "", fmt.Errorf("expected string for %s, got %s", target, rv.Type())
 	}

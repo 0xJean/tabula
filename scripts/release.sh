@@ -12,8 +12,6 @@ die() { echo "$*" >&2; exit 1; }
 if [[ ! $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
   die 'Usage: scripts/release.sh {plan|prepare|notes|verify-modules|verify|publish} vX.Y.Z [--notes-file FILE] [--pr-file FILE]'
 fi
-# The same section supplies the default release body and the changelog check.
-# Padding preserves the original CHANGELOG.md line numbers in findings.
 changelog_section() {
   git show HEAD:CHANGELOG.md | awk -v version="$version" -v pad="$1" '
     /^## / {
@@ -90,11 +88,9 @@ if [[ $mode == verify || $mode == publish ]]; then
   [[ -s "$notes_file" ]] || die 'The release notes are empty.'
   python3 -IB scripts/neutrality.py text Release "$notes_file"
   if [[ -n "$pr_file" ]]; then
-    # Offline verification before opening a PR accepts its proposed title and body.
     [[ -s "$pr_file" ]] || die 'The proposed pull request text is empty.'
     python3 -IB scripts/neutrality.py text pull-request "$pr_file"
   else
-    # At publication the PR must match this exact head or merge revision.
     gh api --paginate --slurp "repos/0xJean/tabula/commits/$revision/pulls" |
       jq -e --arg rev "$revision" '
         [ .[][] | select(.base.repo.full_name == "0xJean/tabula" and .base.ref == "main")
@@ -106,10 +102,6 @@ if [[ $mode == verify || $mode == publish ]]; then
   fi
 fi
 
-# Let Go construct the canonical module archive from Git as it would for a
-# public tag. Only the private clone has this tag. Isolate the unreleased
-# version from both the public checksum server and the user's module cache.
-# Keep using the selected toolchain when its downloaded copy lives in the shared cache.
 toolchain_bin="$(go env GOROOT)/bin"
 export PATH="$toolchain_bin:$PATH" GOTOOLCHAIN=local
 shared_cache=$(go env GOMODCACHE)
@@ -131,7 +123,6 @@ for dir in "${children[@]}"; do
   modfile="$tmp/$dir.mod"
   cp "$dir/go.mod" "$modfile"
   if [[ $mode == prepare ]]; then
-    # A new candidate at this version may follow edits to the core.
     awk -v m="$module" -v v="$version" '$1 != m || ($2 != v && $2 != v "/go.mod")' \
       "$dir/go.sum" > "$tmp/$dir.sum" 2>/dev/null || true
     edits=("-require=$module@$version" "-dropreplace=$module")
@@ -151,7 +142,6 @@ for dir in "${children[@]}"; do
 done
 
 if [[ $mode != prepare ]]; then
-  # Verify the same reference consumers will find at this tag, including child modules.
   repo_root=$PWD
   (cd "$tmp" && go work init "$repo_root" "$repo_root/pgxdriver" "$repo_root/oteltabula")
   GOWORK="$tmp/go.work" scripts/docs.sh --check
@@ -159,7 +149,6 @@ fi
 
 case "$mode" in
   prepare)
-    # Only update the checkout once all standalone dependency graphs resolve.
     for dir in "${children[@]}"; do
       cp "$tmp/$dir.mod" "$dir/go.mod"
       cp "$tmp/$dir.sum" "$dir/go.sum"

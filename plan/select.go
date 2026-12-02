@@ -12,7 +12,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// ReadSource identifies a physical or query-result occurrence in a SELECT.
 type ReadSource interface {
 	readSource() (rowSource, error)
 }
@@ -31,8 +30,6 @@ func (r RowSource[T, S]) readSource() (rowSource, error) {
 	return r.rowSource, nil
 }
 
-// GroupField is a sealed grouping expression. Pass field.Expr(), field.Column(),
-// or a computed expression.
 type GroupField interface{ groupOperand() scalarOperand }
 
 func (e Expr[V]) groupOperand() scalarOperand { return e.scalarOperand() }
@@ -49,7 +46,6 @@ type readJoin struct {
 	on     Pred
 }
 
-// FirstMode declares how a read plan may select its first result.
 type FirstMode uint8
 
 const (
@@ -58,7 +54,6 @@ const (
 	UnorderedFirst
 )
 
-// ReadForms registers a bounded read for exact or first-row selection.
 type ReadForms struct {
 	Exact bool
 	First FirstMode
@@ -110,8 +105,6 @@ func renderSingleLimit(c *typedCompiler, take *typedInput) (string, error) {
 	return " LIMIT " + slot, err
 }
 
-// ReadListSpec adds a finite list family to an explicit read. Budget covers
-// every fixed, bounded and list shape, across all filters and scopes.
 type ReadListSpec struct {
 	Optional   []RowPredicate
 	Orders     []RowOrder
@@ -122,8 +115,6 @@ type ReadListSpec struct {
 	Budget     int
 }
 
-// ReadSelect is an immutable declaration of one explicit SELECT. Each method
-// returns a new value. DefineRead freezes its SQL and verification metadata.
 type ReadSelect struct {
 	project       []Projection
 	from          ReadSource
@@ -145,83 +136,67 @@ type ReadSelect struct {
 	listRepeated  bool
 }
 
-// Select projects expressions into a final output view or intermediate exports.
 func Select(fields ...Projection) ReadSelect { return ReadSelect{project: slices.Clone(fields)} }
 
-// From names the first physical or query-result occurrence.
 func (q ReadSelect) From(source ReadSource) ReadSelect { q.from = source; return q }
 
-// InnerJoin adds matching rows from an explicitly named right occurrence.
 func (q ReadSelect) InnerJoin(right ReadSource, on Pred) ReadSelect {
 	q.joins = append(slices.Clip(q.joins), readJoin{"INNER JOIN", right, on})
 	return q
 }
 
-// LeftJoin preserves left rows when the right occurrence has no visible match.
 func (q ReadSelect) LeftJoin(right ReadSource, on Pred) ReadSelect {
 	q.joins = append(slices.Clip(q.joins), readJoin{"LEFT JOIN", right, on})
 	return q
 }
 
-// CrossJoin returns the product of the visible rows of both sides.
 func (q ReadSelect) CrossJoin(right ReadSource) ReadSelect {
 	q.joins = append(slices.Clip(q.joins), readJoin{kind: "CROSS JOIN", source: right})
 	return q
 }
 
-// InnerLateral joins a result whose Outer references see preceding inputs only.
 func (q ReadSelect) InnerLateral(source QuerySource, on Pred) ReadSelect {
 	q.joins = append(slices.Clip(q.joins), readJoin{"INNER JOIN LATERAL", source, on})
 	return q
 }
 
-// LeftLateral preserves left rows and makes an empty right result nullable.
 func (q ReadSelect) LeftLateral(source QuerySource, on Pred) ReadSelect {
 	q.joins = append(slices.Clip(q.joins), readJoin{"LEFT JOIN LATERAL", source, on})
 	return q
 }
 
-// CrossLateral declares an explicit lateral product.
 func (q ReadSelect) CrossLateral(source QuerySource) ReadSelect {
 	q.joins = append(slices.Clip(q.joins), readJoin{kind: "CROSS JOIN LATERAL", source: source})
 	return q
 }
 
-// Where restricts rows before grouping. Multiple terms combine with AND.
 func (q ReadSelect) Where(terms ...Pred) ReadSelect {
 	q.where = slices.Concat(q.where, terms)
 	return q
 }
 
-// GroupBy groups rows by declared typed expressions.
 func (q ReadSelect) GroupBy(fields ...GroupField) ReadSelect {
 	q.group = slices.Concat(q.group, fields)
 	return q
 }
 
-// Having filters aggregate groups after grouping.
 func (q ReadSelect) Having(terms ...Pred) ReadSelect {
 	q.having = slices.Concat(q.having, terms)
 	return q
 }
 
-// OrderBy declares the typed ordering expressions of this result.
 func (q ReadSelect) OrderBy(terms ...RowTerm) ReadSelect {
 	q.order = slices.Concat(q.order, terms)
 	return q
 }
 
-// With attaches common-table declarations in lexical dependency order.
 func (q ReadSelect) With(tables ...CommonTable) ReadSelect {
 	q.tables = slices.Concat(q.tables, tables)
 	return q
 }
 
-// WithForms selects the permitted bounded single-row reads.
 func (q ReadSelect) WithForms(forms ReadForms) ReadSelect { q.forms = forms; return q }
 
-// WithList adds separately selectable pages, optional filters, exact count and
-// existence checks.
 func (q ReadSelect) WithList(spec ReadListSpec) ReadSelect {
 	q.listRepeated = q.list != nil
 	spec.Optional = slices.Clone(spec.Optional)
@@ -233,17 +208,14 @@ func (q ReadSelect) WithList(spec ReadListSpec) ReadSelect {
 	return q
 }
 
-// Lock applies a row lock to one eligible occurrence of an ungrouped read.
 func (q ReadSelect) Lock(lock RowLock) ReadSelect {
 	q.lock = lock
 	q.locks = nil
 	return q
 }
 
-// AllowUnscoped also registers the form that omits column-scope predicates.
 func (q ReadSelect) AllowUnscoped() ReadSelect { q.unscoped = true; return q }
 
-// Distinct removes duplicates of the complete projection.
 func (q ReadSelect) Distinct() ReadSelect {
 	if q.distinct {
 		q.clauseErr = fmt.Errorf("tabula: duplicate DISTINCT declaration")
@@ -252,7 +224,6 @@ func (q ReadSelect) Distinct() ReadSelect {
 	return q
 }
 
-// DistinctOn selects one representative per expression tuple.
 func (q ReadSelect) DistinctOn(first Scalar, rest ...Scalar) ReadSelect {
 	if len(q.distinctOn) > 0 {
 		q.clauseErr = fmt.Errorf("tabula: duplicate DISTINCT ON declaration")
@@ -273,14 +244,12 @@ type queryLimit struct {
 	ceiling int64
 }
 
-// Take bounds rows with an internal parameter. Negative bounds fail definition.
 func (q ReadSelect) Take(n int64) ReadSelect {
 	input := &typedInput{name: "@take", kind: typeID(Int8()), fixed: new(n)}
 	q.limit = &queryLimit{input, n}
 	return q
 }
 
-// Limit bounds rows with an int8 input and a nonnegative declared maximum.
 func (q ReadSelect) Limit(input Slot[int64], ceiling int64) ReadSelect {
 	q.limit = &queryLimit{input.input, ceiling}
 	return q
@@ -310,13 +279,11 @@ func (q *queryLimit) render(c *typedCompiler) (string, error) {
 	return clause, nil
 }
 
-// ValueSelect is a one-column query with an implicit exported identity.
 type ValueSelect[V any] struct {
 	query ReadSelect
 	value Expr[V]
 }
 
-// SelectValue starts a scalar-result query.
 func SelectValue[V any](value Expr[V]) ValueSelect[V] {
 	return ValueSelect[V]{Select(Export("value", value).Project()), value}
 }
@@ -376,16 +343,12 @@ func (q ValueSelect[V]) Limit(input Slot[int64], ceiling int64) ValueSelect[V] {
 }
 func (q ValueSelect[V]) Distinct() ValueSelect[V] { q.query = q.query.Distinct(); return q }
 
-// --- QuerySource, Exported & Outer ---
-
-// QuerySource is an occurrence of a typed query result.
 type QuerySource struct{ occurrence *queryOccurrence }
 
 func (QuerySource) readSource() (rowSource, error) {
 	return rowSource{}, fmt.Errorf("tabula: a query result requires the unified query compiler")
 }
 
-// As creates a distinct occurrence of the same result schema.
 func (q QuerySource) As(alias string) QuerySource {
 	if q.occurrence == nil {
 		return QuerySource{}
@@ -393,12 +356,10 @@ func (q QuerySource) As(alias string) QuerySource {
 	return QuerySource{&queryOccurrence{alias: alias, node: q.occurrence.node, fields: cloneQueryFields(q.occurrence.fields)}}
 }
 
-// Derived exposes a SELECT as a typed result occurrence.
 func Derived(alias string, query ReadSelect) QuerySource {
 	return QuerySource{&queryOccurrence{alias: alias, node: query, fields: query.queryDeclaredFields()}}
 }
 
-// Exported identifies one intermediate output without a registered View.
 type Exported[V any] struct {
 	id     *queryFieldIdentity
 	name   string
@@ -406,12 +367,10 @@ type Exported[V any] struct {
 	unnest *unnestColumn
 }
 
-// Export names an intermediate output and retains its type, codec and origin.
 func Export[V any](name string, value Expr[V]) Exported[V] {
 	return Exported[V]{id: new(queryFieldIdentity), name: name, value: value}
 }
 
-// Project selects this exact exported identity into an intermediate result.
 func (f Exported[V]) Project() Projection {
 	return Projection{
 		field: tabula.ShapeField{Name: f.name, Type: typeID(f.value.kind).Qualified(), Nullable: f.value.nullable},
@@ -419,12 +378,10 @@ func (f Exported[V]) Project() Projection {
 	}
 }
 
-// From references this export on a result occurrence that actually supplies it.
 func (f Exported[V]) From(source QuerySource) Expr[V] {
 	return resultExpression(source, f.id, f.value.kind)
 }
 
-// ResultOf references a projected output handle on an intermediate source.
 func ResultOf[V any](source QuerySource, field OutputField[V]) Expr[V] {
 	return resultExpression(source, field.id, field.kind)
 }
@@ -480,7 +437,6 @@ func (r queryResultRef) render(c *typedCompiler) (string, error) {
 	return typedQuote(c.block.resultAliases[r.source]) + "." + typedQuote(f.name), nil
 }
 
-// Outer moves all references in value exactly one lexical query level outward.
 func Outer[V any](value Expr[V]) Expr[V] {
 	return Expr[V]{queryOuter{value.scalarOperand()}, value.kind, value.nullable}
 }
@@ -513,9 +469,6 @@ func (o queryOuter) render(c *typedCompiler) (string, error) {
 	return o.value.part.render(c)
 }
 
-// --- Ordering, Pagination & Cursors ---
-
-// RowTerm orders one declared typed expression.
 type RowTerm struct {
 	field *fieldRef
 	desc  bool
@@ -542,33 +495,25 @@ func (t RowTerm) nullsFirst() bool {
 	return t.nulls == firstNulls || t.nulls == defaultNulls && t.desc
 }
 
-// Asc orders a field from least to greatest.
 func Asc[V any](f Field[V]) RowTerm { return RowTerm{field: f.ref} }
 
-// Desc orders a field from greatest to least.
 func Desc[V any](f Field[V]) RowTerm { return RowTerm{field: f.ref, desc: true} }
 
-// AscExpr orders a typed expression from least to greatest.
 func AscExpr[V any](value Expr[V]) RowTerm { return RowTerm{expr: value.scalarOperand()} }
 
-// DescExpr orders a typed expression from greatest to least.
 func DescExpr[V any](value Expr[V]) RowTerm {
 	return RowTerm{expr: value.scalarOperand(), desc: true}
 }
 
-// NullsFirst places SQL NULL before non-NULL values, independently of direction.
 func (t RowTerm) NullsFirst() RowTerm { t.nulls = firstNulls; return t }
 
-// NullsLast places SQL NULL after non-NULL values, independently of direction.
 func (t RowTerm) NullsLast() RowTerm { t.nulls = lastNulls; return t }
 
-// RowOrder names one complete ordering, including its tie-breakers.
 type RowOrder struct {
 	Name  string
 	Terms []RowTerm
 }
 
-// RowPages declares the allowed page forms and their inclusive bounds.
 type RowPages struct {
 	Unpaged, Offset, Keyset bool
 	MaxLimit, MaxOffset     int64
@@ -576,7 +521,6 @@ type RowPages struct {
 
 func (p RowPages) includesUnpaged() bool { return p.Unpaged || !p.Offset && !p.Keyset }
 
-// RowPage selects a registered page form.
 type RowPage uint8
 
 const (
@@ -586,7 +530,6 @@ const (
 	AfterPage
 )
 
-// RowChoice selects precompiled list alternatives.
 type RowChoice struct {
 	Filters       []string
 	Order         string
@@ -595,7 +538,6 @@ type RowChoice struct {
 	After         RowCursor
 }
 
-// CursorValue is one typed field value at a keyset boundary.
 type CursorValue struct {
 	field *fieldRef
 	value any
@@ -603,22 +545,18 @@ type CursorValue struct {
 	expr  scalarOperand
 }
 
-// At supplies one cursor component using the field's input codec.
 func At[V any](field Field[V], value V) CursorValue {
 	b := bindCatalogValue(typeID(field.kind), nil, value)
 	return CursorValue{field: field.ref, value: b.value, err: b.err}
 }
 
-// NullAt supplies a SQL NULL boundary for a nullable order field.
 func NullAt[V any](field Field[V]) CursorValue { return CursorValue{field: field.ref} }
 
-// AtExpr supplies one cursor component using the expression's declared codec.
 func AtExpr[V any](expr Expr[V], value V) CursorValue {
 	b := bindCatalogValue(typeID(expr.kind), nil, value)
 	return CursorValue{expr: expr.scalarOperand(), value: b.value, err: b.err}
 }
 
-// NullAtExpr supplies a SQL NULL boundary for a nullable order expression.
 func NullAtExpr[V any](expr Expr[V]) CursorValue { return CursorValue{expr: expr.scalarOperand()} }
 
 func (v CursorValue) operand() scalarOperand {
@@ -628,7 +566,6 @@ func (v CursorValue) operand() scalarOperand {
 	return v.expr
 }
 
-// RowCursor is a boundary issued for one plan and order.
 type RowCursor struct {
 	order    *rowOrdering
 	bindings []Binding

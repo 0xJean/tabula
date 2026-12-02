@@ -15,14 +15,11 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// BehaviorStatement executes once per role and scope, with bound arguments.
 type BehaviorStatement struct {
 	SQL  string
 	Args []any
 }
 
-// BehaviorCase expects exactly one outcome. Rows are PostgreSQL values scanned
-// as text, with nil for SQL NULL. Unordered comparison preserves duplicates.
 type BehaviorCase struct {
 	Role, Scope, Statement string
 	Rows                   [][]*string
@@ -31,8 +28,6 @@ type BehaviorCase struct {
 	Denied                 tabula.ErrorClass `json:",omitempty"`
 }
 
-// RLSMatrix requires one expectation for every role × scope × statement cell.
-// Scopes contain application-owned custom GUC values.
 type RLSMatrix struct {
 	Roles      []string
 	Scopes     map[string]map[string]string
@@ -122,9 +117,6 @@ func rowStrings(rows [][]*string, ordered bool) []string {
 	return out
 }
 
-// RunRLSMatrix executes application SQL against a disposable fixture and rolls
-// back each cell independently. Findings are sorted. Transaction setup and
-// rollback errors are returned separately from assertion failures.
 func RunRLSMatrix(ctx context.Context, db *sql.DB, m RLSMatrix) ([]string, error) {
 	if err := m.validate(); err != nil {
 		return nil, err

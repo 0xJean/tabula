@@ -18,9 +18,6 @@ import (
 	"github.com/0xJean/tabula/sqlcheck"
 )
 
-// SQLVerifier supplies non-executing PostgreSQL statement descriptions to
-// sqlcheck. It may be used independently of the application's runtime driver.
-// Each verification uses one read-only transaction and always rolls it back.
 func SQLVerifier(pool *pgxpool.Pool) sqlcheck.Verifier { return protocolVerifier{pool} }
 
 type protocolVerifier struct{ pool *pgxpool.Pool }

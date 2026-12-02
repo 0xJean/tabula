@@ -167,7 +167,6 @@ func (p buildPackage) inventory(
 						return true
 					}
 					recvName, sigRecvName := methodReceiverNames(sel)
-					// 1. Registered SQL methods.
 					m, ok := methods[[2]string{recvName, node.Sel.Name}]
 					if !ok && sigRecvName != "" {
 						m, ok = methods[[2]string{sigRecvName, node.Sel.Name}]
@@ -189,7 +188,6 @@ func (p buildPackage) inventory(
 						addSite(owner, site, node)
 					}
 
-					// 2. Built-in Rows.Exists static aggregate recognition.
 					if (recvName == tabulaPkgPath+".Rows" || sigRecvName == tabulaPkgPath+".Rows") &&
 						node.Sel.Name == "Exists" {
 						site := SQLSite{
@@ -207,7 +205,6 @@ func (p buildPackage) inventory(
 						addSite(owner, site, node)
 					}
 
-					// 3. Method CallTargets.
 					t, found := targets.methods[[2]string{recvName, node.Sel.Name}]
 					matchRecv := recvName
 					if !found && sigRecvName != "" {
@@ -265,7 +262,6 @@ func (p buildPackage) inventory(
 						addSite(owner, site, expr)
 					}
 
-					// Built-in named SQL declarations: tabula.{Try,}DefineSQL{,Exec,Returning,List}.
 					if fnPkg == tabulaPkgPath && tabulaSQLDeclFuncs[fnName] {
 						site := SQLSite{
 							File:     rel,
@@ -287,7 +283,6 @@ func (p buildPackage) inventory(
 						addSite(owner, site, expr)
 					}
 
-					// Package-level function CallTargets (works with import aliases, dot imports, generics, escaped values).
 					if t, found := targets.funcs[[2]string{fnPkg, fnName}]; found {
 						callSites = append(callSites, CallSite{
 							Package:  pkgPath,

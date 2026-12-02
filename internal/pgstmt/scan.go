@@ -9,15 +9,11 @@ import (
 )
 
 const (
-	// Param marks a PostgreSQL positional parameter placeholder such as $1.
-	Param byte = '$'
-	// Comment marks a PostgreSQL line (--...) or block (/*...*/) comment.
-	Comment byte = 'c'
-	// NamedParam marks a named parameter placeholder such as @id.
+	Param      byte = '$'
+	Comment    byte = 'c'
 	NamedParam byte = '@'
 )
 
-// Span is a source-indexed lexical token or comment from ScanFragment or ScanNamed.
 type Span struct {
 	Kind     byte
 	Text     string
@@ -34,22 +30,10 @@ const (
 	modeNamedFragment
 )
 
-// ScanFragment tokenizes a SQL fragment while preserving exact source offsets,
-// comments and string/identifier/dollar-quote boundaries. It rejects
-// unterminated strings, identifiers, dollar-quotes or block comments,
-// statement separators, unbalanced parentheses, invalid $0/overflow parameter
-// slots, and trailing line comments without a terminating newline.
 func ScanFragment(q string) ([]Span, error) {
 	return scanSpans(q, modeFragment)
 }
 
-// ScanNamed tokenizes PostgreSQL SQL containing @ident named parameters while
-// preserving exact source offsets, comments, and string/identifier/dollar-quote
-// boundaries. It rejects raw $1 positional placeholders, NUL bytes, invalid
-// UTF-8, unterminated strings/identifiers/dollar-quotes/block-comments,
-// backslash-quote ambiguity in ordinary strings, unbalanced parentheses, and
-// multi-statement separators. When fragment is true, semicolons and trailing
-// line comments without a terminating newline are also rejected.
 func ScanNamed(q string, fragment bool) ([]Span, error) {
 	if fragment {
 		return scanSpans(q, modeNamedFragment)
@@ -205,10 +189,6 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 	return out, nil
 }
 
-// isNamedParamBefore reports whether the byte immediately preceding '@' is a
-// valid named-parameter boundary. It excludes '<' (preserving '<@'), '@'
-// (preserving '@@'), '.', '::', quotes, closing delimiters, and identifier or
-// digit characters (preserving non-boundary '@' such as email@domain).
 func isNamedParamBefore(q string, pos int) bool {
 	if pos == 0 {
 		return true
@@ -240,7 +220,6 @@ func asciiIdentPart(c byte) bool {
 	return asciiIdentStart(c) || digit(c)
 }
 
-// ValidNamedParam reports whether name is a valid ASCII named parameter identifier.
 func ValidNamedParam(name string) bool {
 	if name == "" || !asciiIdentStart(name[0]) {
 		return false
@@ -253,8 +232,6 @@ func ValidNamedParam(name string) bool {
 	return true
 }
 
-// RewriteParams replaces each Param span in q using remap while preserving all
-// other source bytes verbatim.
 func RewriteParams(q string, spans []Span, remap func(slot int) (int, error)) (string, error) {
 	var b strings.Builder
 	b.Grow(len(q) + 16)
@@ -276,9 +253,6 @@ func RewriteParams(q string, spans []Span, remap func(slot int) (int, error)) (s
 	return b.String(), nil
 }
 
-// RewriteNamed replaces each NamedParam span in q with $N returned by slotOf,
-// strips an optional trailing top-level semicolon, and preserves all other
-// source bytes verbatim.
 func RewriteNamed(q string, spans []Span, slotOf func(name string) (int, error)) (string, error) {
 	var b strings.Builder
 	b.Grow(len(q) + 16)
@@ -306,8 +280,6 @@ func RewriteNamed(q string, spans []Span, slotOf func(name string) (int, error))
 	return b.String(), nil
 }
 
-// RewriteNamedSQL scans q and rewrites @name placeholders into dense $1..$n
-// slots in first-occurrence order, reusing the same slot for repeated names.
 func RewriteNamedSQL(q string, fragment bool) (string, []string, error) {
 	spans, err := ScanNamed(q, fragment)
 	if err != nil {

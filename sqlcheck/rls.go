@@ -7,25 +7,14 @@ import (
 	"slices"
 )
 
-// RLSExpectation configures domain-agnostic PostgreSQL Row-Level Security
-// structural checks against pg_class and pg_policy.
 type RLSExpectation struct {
-	// Schema is the PostgreSQL schema to inspect (defaults to "public").
-	Schema string
-	// Tables lists unqualified table names in Schema that must have RLS enabled.
-	// When empty, every table in Schema that already has RLS enabled is audited.
-	Tables []string
-	// RequireForce fails any checked table without FORCE ROW LEVEL SECURITY.
-	RequireForce bool
-	// RequireRestrictive fails any checked table that has no RESTRICTIVE policy.
-	RequireRestrictive bool
-	// ForbiddenPolicyRoles fails any policy in Schema whose polroles directly
-	// names one of these roles (e.g. a login or grant-holder role).
+	Schema               string
+	Tables               []string
+	RequireForce         bool
+	RequireRestrictive   bool
 	ForbiddenPolicyRoles []string
 }
 
-// CheckRLS audits PostgreSQL RLS configuration in exp.Schema against exp and
-// returns sorted human-readable failure lines.
 func CheckRLS(ctx context.Context, db *sql.DB, exp RLSExpectation) ([]string, error) {
 	schema := exp.Schema
 	if schema == "" {

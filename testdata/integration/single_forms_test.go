@@ -198,7 +198,6 @@ func TestSingleReadDrivers(t *testing.T) {
 				require.EqualValues(t, 1, total.ID)
 				_, err = grouped.Bind(s).One(c, plan.BindValue(key, 6))
 				require.ErrorIs(t, err, q.ErrMultipleRows)
-				// The completed cursor releases the session for the next read.
 				found, err = probe.Bind(s).Exists(c, nil)
 				require.True(t, found)
 				return err
@@ -251,7 +250,6 @@ func TestSingleReadLateError(t *testing.T) {
 	db, pool := databases(t)
 	ns, role := prepareSingleTables(t, db)
 	notes := ns + ".notes"
-	// The server emits two rows before evaluating the failing expression.
 	_, err := db.ExecContext(t.Context(), "CREATE VIEW "+notes+" AS "+
 		"SELECT CASE WHEN n <= 2 THEN n ELSE 1 / (n - n) END AS id FROM generate_series(1::bigint,3) n")
 	require.NoError(t, err)
@@ -268,7 +266,6 @@ func TestSingleReadLateError(t *testing.T) {
 	project := plan.Project(plan.Output(out, "id", plan.Int8()), plan.FieldOf(rel, "id", plan.Int8()).Expr())
 	unbounded := plan.DefineRead(out, "all_notes", plan.Select(project).From(src))
 	bounded := plan.DefineRead(out, "some_notes", plan.Select(project).From(src).WithForms(plan.ReadForms{Exact: true}))
-	// A mismatched result type fails in each driver's result decoder.
 	entries := ns + ".entries"
 	_, err = db.ExecContext(t.Context(), "CREATE VIEW "+entries+" AS SELECT 'invalid'::text AS id")
 	require.NoError(t, err)
@@ -294,7 +291,6 @@ func TestSingleReadLateError(t *testing.T) {
 			direct := effectDirect(t, driver, reg.SQLAuthority())
 			err = read(t.Context(), direct)
 			require.Equal(t, "22012", q.SQLState(err), "%v", err)
-			// The bounded query completes after its second row on the server.
 			_, err = bounded.Bind(direct).One(t.Context())
 			require.ErrorIs(t, err, q.ErrMultipleRows)
 			require.NoError(t, run(t.Context(), func(c context.Context, s session) error {

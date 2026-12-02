@@ -8,8 +8,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Runner opens role-bound, guarded PostgreSQL transactions via Beginner[O] and
-// wraps each txcore.Session[S] into driver-specific Sess and Raw handles.
 type Runner[S, O any, Sess tabula.Session[S], Raw any] struct {
 	beginner Beginner[O]
 	hooks    DriverHooks
@@ -21,7 +19,6 @@ type Runner[S, O any, Sess tabula.Session[S], Raw any] struct {
 	wrapRaw  func(*RawSession[S], Sess) Raw
 }
 
-// NewRunner validates policy and opts and creates a guarded Runner.
 func NewRunner[S, O any, Sess tabula.Session[S], Raw any](
 	beginner Beginner[O],
 	hooks DriverHooks,
@@ -61,19 +58,14 @@ func NewRunner[S, O any, Sess tabula.Session[S], Raw any](
 	}, nil
 }
 
-// Within runs fn in a read-write transaction with default options.
 func (r *Runner[S, O, Sess, Raw]) Within(ctx context.Context, scope S, fn func(context.Context, Sess) error) error {
 	return r.WithinWith(ctx, scope, RunOptions[O, Sess]{}, fn)
 }
 
-// WithinReadOnly runs fn in a READ ONLY transaction with the first snapshot
-// established before calling fn.
 func (r *Runner[S, O, Sess, Raw]) WithinReadOnly(ctx context.Context, scope S, fn func(context.Context, Sess) error) error {
 	return r.WithinWith(ctx, scope, RunOptions[O, Sess]{TxOptions: r.beginner.ReadOnlyOptions()}, fn)
 }
 
-// WithinWith runs fn inside a transaction configured with runOpts, including an
-// optional BeforeCommit step executed on a fresh handle before COMMIT.
 func (r *Runner[S, O, Sess, Raw]) WithinWith(ctx context.Context, scope S, runOpts RunOptions[O, Sess], fn func(context.Context, Sess) error) error {
 	if fn == nil {
 		return errors.New(r.compiled.prefix + ": callback is required")
@@ -83,7 +75,6 @@ func (r *Runner[S, O, Sess, Raw]) WithinWith(ctx context.Context, scope S, runOp
 	})
 }
 
-// WithinRawWith runs fn with a raw escape handle under explicit TxOptions O.
 func (r *Runner[S, O, Sess, Raw]) WithinRawWith(ctx context.Context, scope S, opts O, fn func(context.Context, Raw) error) error {
 	if fn == nil {
 		return errors.New(r.compiled.prefix + ": callback is required")
@@ -99,12 +90,10 @@ func (r *Runner[S, O, Sess, Raw]) WithinRawWith(ctx context.Context, scope S, op
 	})
 }
 
-// WithinRetry runs the full transaction attempt up to cfg.MaxAttempts times via tabula.Retry.
 func (r *Runner[S, O, Sess, Raw]) WithinRetry(ctx context.Context, scope S, cfg tabula.RetryConfig, fn func(context.Context, Sess) error) error {
 	return r.WithinRetryWith(ctx, scope, cfg, RunOptions[O, Sess]{}, fn)
 }
 
-// WithinRetryWith is WithinRetry with explicit RunOptions.
 func (r *Runner[S, O, Sess, Raw]) WithinRetryWith(ctx context.Context, scope S, cfg tabula.RetryConfig, runOpts RunOptions[O, Sess], fn func(context.Context, Sess) error) error {
 	return tabula.Retry(ctx, cfg, func(attemptCtx context.Context) error {
 		return r.WithinWith(attemptCtx, scope, runOpts, fn)
@@ -258,7 +247,6 @@ func (r *Runner[S, O, Sess, Raw]) runTx(
 	return nil
 }
 
-// Shared exposes scoped and unscoped session handles sharing one transaction.
 type Shared[S any, Sess tabula.Session[S]] struct {
 	state sharedStateContract[S, Sess]
 }
@@ -331,19 +319,15 @@ func (st *sharedState[S, O, Sess, Raw]) mint(scope S, unscoped bool) Sess {
 	return st.runner.wrapSess(core)
 }
 
-// Unscoped returns an unscoped session handle sharing this transaction.
 func (s *Shared[S, Sess]) Unscoped() Sess {
 	var zero S
 	return s.state.mint(zero, true)
 }
 
-// Scoped returns a scoped session handle sharing this transaction.
 func (s *Shared[S, Sess]) Scoped(scope S) Sess {
 	return s.state.mint(scope, s.state.isUnscoped(scope))
 }
 
-// WithinShared opens one transaction that can switch between scoped and
-// unscoped handles via Shared.Scoped and Shared.Unscoped.
 func (r *Runner[S, O, Sess, Raw]) WithinShared(ctx context.Context, fn func(context.Context, *Shared[S, Sess]) error) error {
 	var opts O
 	if r.opts.ReadOnly {
@@ -352,7 +336,6 @@ func (r *Runner[S, O, Sess, Raw]) WithinShared(ctx context.Context, fn func(cont
 	return r.WithinSharedWith(ctx, opts, fn)
 }
 
-// WithinSharedWith is WithinShared with explicit driver TxOptions O.
 func (r *Runner[S, O, Sess, Raw]) WithinSharedWith(ctx context.Context, opts O, fn func(context.Context, *Shared[S, Sess]) error) error {
 	if fn == nil {
 		return errors.New(r.compiled.prefix + ": callback is required")

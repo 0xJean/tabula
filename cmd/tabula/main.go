@@ -1,6 +1,3 @@
-// Command tabula verifies SQL and PostgreSQL authorization. Run tabula --help
-// for the command list and tabula <command> -h for its flags. Database commands
-// accept TABULA_DSN. See docs/AUTHORIZATION.md for the configuration formats.
 package main
 
 import (

@@ -65,8 +65,6 @@ func TestWriteBatchCanonicalValues(t *testing.T) {
 			inputs = append(inputs, []tplan.Binding{tplan.BindValue(key, int64(4)), tplan.BindValue(values, []int32{}), tplan.BindValue(document, nil), tplan.BindValue(identifier, ""), tplan.BindValue(text, "note")})
 			run := authorizedEffectRunner(t, driver, db, pool, "", reg.SQLAuthority(), q.StatementPolicy{}, nil, false)
 			require.NoError(t, run(ctx, func(ctx context.Context, s session) error {
-				// Reuse the exact canonical bindings in a two-row form and a
-				// one-row remainder, then in a later operation.
 				rows, err := plan.Bind(s).AllBatch(ctx, inputs[:3])
 				require.NoError(t, err)
 				require.Len(t, rows, 3)

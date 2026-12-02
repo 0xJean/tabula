@@ -70,7 +70,6 @@ func TestAuditCLI(t *testing.T) {
 	call(2, "catalog", scope, "--section", "../bad")
 	call(2, "minimize", map[string]any{"invalid": true})
 
-	// Test --granularity=table and --granularity=all across catalog, grants and minimize.
 	_, err = db.Exec("GRANT SELECT(id) ON " + ns + ".items TO " + role)
 	require.NoError(t, err)
 	allGrantsOut := call(0, "catalog", scope, "--section", "grants.json", "--granularity=all")

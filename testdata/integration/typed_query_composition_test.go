@@ -108,8 +108,6 @@ func TestQueryCompositionDrivers(t *testing.T) {
 			require.Equal(t, "21000", q.SQLState(err))
 			work := sqlcheck.RoleStatements{}
 			work.AddDefinitions("", sqlcheck.ViewsToDefinitions(reg.DefinedViews())...)
-			// PREPARE below checks exact globally dense parameters independently of
-			// decoding; the stored statement is the same one used by both drivers.
 			tx, err := db.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, tx.Rollback()) }()

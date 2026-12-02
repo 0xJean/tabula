@@ -113,7 +113,7 @@ jobs:
       - name: Fuzz parsers and SQL guards
         if: matrix.module == '.'
         run: |
-          for target in FuzzParseColumnTag FuzzFilterAnd FuzzOrderSpecResolve FuzzGuardNoSessionEscape FuzzCompileQueryFragment FuzzDefineSQL; do
+          for target in FuzzParseColumnTag FuzzGuardNoSessionEscape FuzzCompileNamedFragment FuzzDefineSQL; do
             go test -run='^$' -fuzz="^${target}$" -fuzztime=1s .
           done
           go test -run='^$' -fuzz='^FuzzRewriteNamedSQL$' -fuzztime=1s ./internal/pgstmt

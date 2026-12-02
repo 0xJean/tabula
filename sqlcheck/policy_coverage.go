@@ -11,8 +11,6 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// PolicyAccess names a relation (PostgreSQL regclass spelling) and a command
-// requiring a permissive policy for the execution role.
 type PolicyAccess struct{ Table, Command string }
 
 func inferAccess(query string) ([]PolicyAccess, error) {
@@ -49,7 +47,7 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 			return nil, needsAccess
 		case "from":
 			if depth > 0 || isDistinctFrom(word, i) {
-				continue // e.g. substring(note FROM 1 FOR 3), extract(epoch FROM ts), a IS [NOT] DISTINCT FROM b
+				continue
 			}
 			if from >= 0 || op != "select" && op != "delete" {
 				return nil, needsAccess
@@ -134,8 +132,6 @@ func inferAccess(query string) ([]PolicyAccess, error) {
 	if op == "update" {
 		start := pos("set") + 1
 		for start < len(t) {
-			// Each simple assignment starts with one target column. More
-			// elaborate target forms need an application-supplied Access list.
 			if !id(start) || !symbols(start+1, "=") {
 				return nil, needsAccess
 			}
@@ -206,8 +202,6 @@ func isDistinctFrom(word func(int) string, i int) bool {
 	return word(i-1) == "distinct" && (word(i-2) == "is" || word(i-2) == "not" && word(i-3) == "is")
 }
 
-// readsColumn conservatively recognizes references in simple DML expressions.
-// Function names and casts name catalog objects rather than row inputs.
 func readsColumn(tokens []pgstmt.Token) bool {
 	isID := func(i int) bool {
 		return i < len(tokens) && (tokens[i].Kind == pgstmt.Word || tokens[i].Kind == pgstmt.Quoted)
@@ -235,7 +229,7 @@ func readsColumn(tokens []pgstmt.Token) bool {
 		if i == start && tokens[i].Kind == pgstmt.Word {
 			if sym(i-1, "(") && !sym(i-3, ".") {
 				if word(i-2, "extract") && word(i+1, "from") {
-					continue // The field in EXTRACT(field FROM value) is a unit.
+					continue
 				}
 				if word(i-2, "trim") && (word(i, "both") || word(i, "leading") || word(i, "trailing")) {
 					continue
@@ -253,8 +247,6 @@ func readsColumn(tokens []pgstmt.Token) bool {
 	return false
 }
 
-// skipMultiWordCastType advances past PostgreSQL multi-word type names in ::
-// casts (such as double precision, character varying, timestamp with time zone).
 func skipMultiWordCastType(tokens []pgstmt.Token, i int, word func(int, string) bool) int {
 	switch tokens[i].Text {
 	case "double":
@@ -273,10 +265,6 @@ func skipMultiWordCastType(tokens []pgstmt.Token, i int, word func(int, string) 
 	return i
 }
 
-// CheckPolicyCoverage reads pg_policy for each required command. It checks
-// permissive rules, ALL/PUBLIC and inherited memberships, and flags bypassing
-// roles on RLS tables. A top-level row-locking clause on a simple SELECT also
-// requires UPDATE coverage. Predicates are exercised separately by RunRLSMatrix.
 func CheckPolicyCoverage(ctx context.Context, db *sql.DB, work RoleStatements) ([]string, error) {
 	if err := work.validate(); err != nil {
 		return nil, err

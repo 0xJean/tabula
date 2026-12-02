@@ -90,13 +90,11 @@ func TestPruneSkipsTemplateDuringParallelCopies(t *testing.T) {
 		require.NoError(t, err)
 	})
 	probe := postgresfixture.Fixture{Admin: admin, Backend: inspectCopy{f.Backend, name, func(ctx context.Context, conn *sql.Conn) error {
-		// Make the template eligible by age while the first physical copy uses it.
 		_, err := conn.ExecContext(ctx, "COMMENT ON DATABASE "+pq.QuoteIdentifier(name)+" IS 'tabula fixture template; last used 2000-01-01T00:00:00Z'")
 		require.NoError(t, err)
 		dropped, err := f.Prune(ctx, time.Hour)
 		require.NoError(t, err)
 		require.NotContains(t, dropped, name)
-		// A second worker can copy the ready template before the first returns.
 		peer, err := f.Clone(ctx, plan)
 		if err != nil {
 			return err
@@ -114,7 +112,6 @@ type pruneBeforeDrop struct {
 }
 
 func (b pruneBeforeDrop) Drop(ctx context.Context, conn *sql.Conn, name string) error {
-	// Another pruner skips our locked stage and can remove the other one.
 	if _, err := b.other.Prune(ctx, time.Hour); err != nil {
 		return err
 	}

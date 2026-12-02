@@ -1,4 +1,3 @@
-// Package effectplans contains source declarations for the inventory tests.
 package effectplans
 
 import (
@@ -44,7 +43,6 @@ var set = plan.DeclareRoutine(plan.RoutineSpec[int64]{
 var count = plan.DefineRoutine(entries, "count_items", scalar)
 var update, _ = plan.TryDefineRoutine(entries, "change_items", set)
 
-// Definitions exposes the same plan snapshots used by source inventory.
 func Definitions() ([]tb.Definition, []tb.ViewDefinition) { return reg.Defined(), reg.DefinedViews() }
 
 func use(ctx context.Context, s tb.Session[struct{}], indirect *plan.BoundRoutinePlan[result, struct{}]) {

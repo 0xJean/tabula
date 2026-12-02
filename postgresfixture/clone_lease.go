@@ -14,10 +14,6 @@ const (
 	cloneMark   = "tabula fixture clone v1 "
 )
 
-// CloneWithLease creates a clone that PruneClones can reclaim after login's
-// lease ends. Use a live login from the same maintenance database, close test
-// clients and call Database.Drop during normal cleanup. If publication and
-// cleanup both fail, the error comes with the database handle for a retry.
 func (f Fixture) CloneWithLease(ctx context.Context, p Installation, login *LoginRole) (Database, error) {
 	if login == nil || login.lease == nil {
 		return Database{}, errors.New("leased clone requires a fixture login")
@@ -44,8 +40,6 @@ func (f Fixture) CloneWithLease(ctx context.Context, p Installation, login *Logi
 	return Database{}, err
 }
 
-// The role OID, its random name and its ownership mark must all resolve through
-// the cloning pool. Two pools can use the same maintenance database.
 func (r *LoginRole) checkCloneLease(ctx context.Context, conn *sql.Conn) error {
 	var owned bool
 	err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_catalog.pg_roles r
@@ -63,8 +57,6 @@ func cloneIdentity(maintenanceOID, cloneOID int64, name, login string) string {
 	return fmt.Sprintf("%s%d/%d/%s/%s", cloneMark, maintenanceOID, cloneOID, name, login)
 }
 
-// Publish through the original pinned session. A lost lease or concurrent
-// Release fails publication; the slow physical copy does not hold this mutex.
 func (r *LoginRole) markClone(ctx context.Context, name string) (string, error) {
 	r.lease.mu.Lock()
 	defer r.lease.mu.Unlock()
@@ -85,15 +77,11 @@ func (r *LoginRole) markClone(ctx context.Context, name string) (string, error) 
 	return mark, nil
 }
 
-// Marks contain only generated names, validated labels, numeric OIDs and
-// timestamps formatted by the fixture.
 func commentClone(ctx context.Context, conn *sql.Conn, name, mark string) error {
 	_, err := conn.ExecContext(ctx, "COMMENT ON DATABASE "+quoteLoginIdent(name)+" IS '"+mark+"'")
 	return err
 }
 
-// Serialize an explicit Drop with orphan collection, including a late cleanup
-// after the collector has removed the database or the name has been reused.
 func (d Database) dropLeased(ctx context.Context, conn *sql.Conn) (err error) {
 	if err := acquireLock(ctx, conn, lockExclusive, d.name); err != nil {
 		return err

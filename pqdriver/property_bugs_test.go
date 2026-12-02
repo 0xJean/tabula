@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Property test for commit d8bba34: nullable array round-trip preserves SQL NULL
-// elements, empty arrays, nil arrays, and special string characters identically.
 func TestPropertyBug_d8bba34_NullableArrayRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xd8bba34, 0x1234567))
 
@@ -59,7 +57,6 @@ func TestPropertyBug_d8bba34_NullableArrayRoundTrip(t *testing.T) {
 			}
 		}
 
-		// Int64 nullable array round-trip.
 		n := rng.IntN(6)
 		intIn := make([]*int64, n)
 		for i := range n {

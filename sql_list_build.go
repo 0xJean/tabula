@@ -57,7 +57,6 @@ func resolveFilterWhen[Args any](
 		return wf.active, wf.tagName, nil
 	}
 
-	// Auto-infer when omitted: require exactly one distinct non-scope Args parameter of pointer type.
 	var nonScope []string
 	for _, p := range fragParams {
 		if scope.mode == scopeParam && p == scope.param {

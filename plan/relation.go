@@ -29,16 +29,12 @@ type occurrence struct {
 	canUpdate   func(string) bool
 }
 
-// Rel identifies one occurrence of a physical table in a query. Two occurrences
-// are distinct even when they use the same descriptor and alias.
 type Rel[T any] struct {
 	source *occurrence
 	column func(string) (column[T], bool)
 	rows   func() (rowSource, error)
 }
 
-// FromTable declares an occurrence of a registered, schema-qualified Table.
-// The requested strategy must match the descriptor's declared enforcement.
 func FromTable[T, K, S any](t *tabula.Table[T, K, S], alias string, scope tabula.RelationScope) Rel[T] {
 	tb := planTable(t)
 	if tb == nil || tb.Entry == nil || !typedIdent(alias) {
@@ -109,25 +105,19 @@ type fieldRef struct {
 	secret   bool
 }
 
-// Field is a typed column on exactly one relation occurrence.
 type Field[V any] struct {
 	ref  *fieldRef
 	kind tabula.PGType[V]
 }
 
-// Column retains the field's occurrence and type in a heterogeneous column list.
 func (f Field[V]) Column() RowColumn { return RowColumn{ref: f.ref} }
 
-// RowColumn identifies a typed physical column in selections, conflict targets
-// or GROUP BY lists.
 type RowColumn struct{ ref *fieldRef }
 
 func matchesColumnType(field, value reflect.Type) bool {
 	return field != nil && value != nil && (field == value || field.Kind() == reflect.Pointer && field.Elem() == value)
 }
 
-// FieldOf resolves a descriptor column at definition time. The Go value type
-// must match. A pointer field may be read as its nullable element type.
 func FieldOf[R, V any](r Rel[R], name string, kind tabula.PGType[V]) Field[V] {
 	id := typeID(kind)
 	if r.source == nil || r.column == nil || id.GoType == nil {
@@ -143,8 +133,6 @@ func FieldOf[R, V any](r Rel[R], name string, kind tabula.PGType[V]) Field[V] {
 	return Field[V]{ref: columnTypedRef(c, r.source, id), kind: kind}
 }
 
-// Slot is the identity of a typed input. Reusing it in a statement reuses the
-// parameter position. Two Input calls always allocate distinct inputs.
 type Slot[V any] struct {
 	input *typedInput
 	kind  tabula.PGType[V]
@@ -157,7 +145,6 @@ type typedInput struct {
 	fixed  *int64
 }
 
-// Input declares one named input at definition time.
 func Input[V any](name string, kind tabula.PGType[V]) Slot[V] {
 	id := typeID(kind)
 	if !typedIdent(name) || id.GoType == nil {
@@ -166,9 +153,6 @@ func Input[V any](name string, kind tabula.PGType[V]) Slot[V] {
 	return Slot[V]{input: &typedInput{name: name, kind: id}, kind: kind}
 }
 
-// Binding supplies the canonical value of one Slot. It can be reused across
-// statements and sessions. Byte and array inputs snapshot their slice
-// containers. Custom encoders own the stability of other returned values.
 type Binding struct {
 	input *typedInput
 	value any
@@ -183,15 +167,10 @@ func bindCatalogValue(kind catalogType, input *typedInput, value any) Binding {
 	return Binding{input: input, value: encoded}
 }
 
-// BindValue pairs an input with a value of its declared Go type, running its
-// encoder once. An encoding error is reported before a statement uses it.
 func BindValue[V any](slot Slot[V], value V) Binding {
 	return bindCatalogValue(typeID(slot.kind), slot.input, value)
 }
 
-// parameterLayout is built in emitted SQL order and frozen with a shape.
-// A scope value, when needed, always occupies $1. The nil input is private
-// to the scope slot and can never be supplied by a caller binding.
 type parameterLayout struct {
 	scoped    bool
 	scopeType catalogType
@@ -224,8 +203,6 @@ func (l *parameterLayout) parameter(input *typedInput) (string, error) {
 }
 
 func (l *parameterLayout) snapshotName(input *typedInput) string {
-	// Every parameter label carries its 1-based position so independent
-	// declarations remain unambiguous and values stay private.
 	return "@" + strconv.Itoa(l.positions[input]+1) + ":" + input.name
 }
 
@@ -275,14 +252,11 @@ func (l *parameterLayout) bind(scope any, bindings []Binding) ([]any, error) {
 	return args, nil
 }
 
-// ColumnMapping overrides one table column's type. Construct it with ColumnType.
 type ColumnMapping struct {
 	name string
 	typ  planrt.DefaultType
 }
 
-// ColumnType declares the exact PostgreSQL type and input codec of a column.
-// Its Go type must match the field or the element of a pointer field.
 func ColumnType[V any](name string, kind tabula.PGType[V]) ColumnMapping {
 	return ColumnMapping{name: name, typ: defaultInfo(tabula.TypeMapping(kind))}
 }
@@ -329,16 +303,12 @@ func columnTypedRef[T any](col column[T], src *occurrence, kind catalogType) *fi
 	return &fieldRef{source: src, name: col.Name, kind: kind, nullable: col.Nullable, secret: col.Secret}
 }
 
-// TableLayout holds the column types and scan targets of one registered table.
-// Multiple aliases share the immutable layout and have distinct occurrences.
 type TableLayout[T, S any] struct {
 	owner *descriptor[T, S]
 	types []planrt.DefaultType
 	as    func(string) RowSource[T, S]
 }
 
-// MapTable declares a layout for a registered physical table. It panics on
-// invalid declarations. Mapping or aliasing a table registers no statements.
 func MapTable[T, K, S any](table *tabula.Table[T, K, S], overrides ...ColumnMapping) *TableLayout[T, S] {
 	layout, err := TryMapTable(table, overrides...)
 	if err != nil {
@@ -347,9 +317,6 @@ func MapTable[T, K, S any](table *tabula.Table[T, K, S], overrides ...ColumnMapp
 	return layout
 }
 
-// TryMapTable checks column overrides and resolves conventional types. Fields
-// without a mapping can be omitted from a projection. A scope or soft-delete
-// field used by the source must have a mapping.
 func TryMapTable[T, K, S any](table *tabula.Table[T, K, S], overrides ...ColumnMapping) (*TableLayout[T, S], error) {
 	tb := planTable(table)
 	if tb == nil || tb.Entry == nil || tb.RelationScopeKind == 0 {
@@ -404,8 +371,6 @@ func TryMapTable[T, K, S any](table *tabula.Table[T, K, S], overrides ...ColumnM
 	return &TableLayout[T, S]{owner: tb.Owner, types: types, as: as}, nil
 }
 
-// As creates a fresh occurrence using the table's declared scope and live-row
-// policy. Reuse the returned source for fields, projections and joins.
 func (layout *TableLayout[T, S]) As(alias string) RowSource[T, S] {
 	if layout == nil || layout.as == nil {
 		panic("plan.TableLayout.As: a declared layout is required")
@@ -413,7 +378,6 @@ func (layout *TableLayout[T, S]) As(alias string) RowSource[T, S] {
 	return layout.as(alias)
 }
 
-// TableField identifies a typed column of one registered table across aliases.
 type TableField[T, V any] struct {
 	issuer *statementIssuer
 	entry  *registration
@@ -421,9 +385,6 @@ type TableField[T, V any] struct {
 	kind   tabula.PGType[V]
 }
 
-// MappedColumn resolves a layout field once. V must match its declared value
-// type. A pointer field mapped through its element is referenced with that
-// element type and retains its SQL nullability.
 func MappedColumn[V, T, S any](layout *TableLayout[T, S], name string) TableField[T, V] {
 	if layout == nil || layout.owner == nil {
 		panic("plan.MappedColumn: a declared layout is required")
@@ -441,7 +402,6 @@ func MappedColumn[V, T, S any](layout *TableLayout[T, S], name string) TableFiel
 		col: layout.owner.Columns[i], kind: kind}
 }
 
-// On selects this column on an occurrence of the same registered table.
 func (f TableField[T, V]) On(rel Rel[T]) Field[V] {
 	if rel.source == nil || rel.source.entry != f.entry || rel.source.issuer != f.issuer {
 		panic("plan.TableField.On: the occurrence must belong to the mapped table")
@@ -449,15 +409,12 @@ func (f TableField[T, V]) On(rel Rel[T]) Field[V] {
 	return Field[V]{ref: columnTypedRef(f.col, rel.source, typeID(f.kind)), kind: f.kind}
 }
 
-// Input creates a distinct input with the field's declared type, codec and
-// secret flag, including when its expression is used on another relation.
 func (f TableField[T, V]) Input(name string) Slot[V] {
 	slot := Input(name, f.kind)
 	slot.input.secret = f.col.Secret
 	return slot
 }
 
-// RowSource ties a single occurrence to its descriptor's keys and live-row policy.
 type RowSource[T, S any] struct {
 	owner    *descriptor[T, S]
 	relation Rel[T]
@@ -465,8 +422,6 @@ type RowSource[T, S any] struct {
 	rowSource
 }
 
-// Rel returns this source's occurrence with its declared scope and live-row
-// policy. Repeated calls identify the same occurrence.
 func (src RowSource[T, S]) Rel() Rel[T] { return src.relation }
 
 type rowSource struct {
@@ -617,18 +572,13 @@ func whereSQL(terms []string) string {
 	return " WHERE " + strings.Join(terms, " AND ")
 }
 
-// TableSelection is an ordered projection into a physical row struct.
-// Construct it with SelectAll or SelectColumns.
 type TableSelection struct {
 	all     bool
 	columns []RowColumn
 }
 
-// SelectAll projects every physical column in descriptor order.
 func SelectAll() TableSelection { return TableSelection{all: true} }
 
-// SelectColumns projects distinct columns of one occurrence in the supplied
-// order. Each returned row has zero values for its unselected fields.
 func SelectColumns(first RowColumn, rest ...RowColumn) TableSelection {
 	return TableSelection{columns: slices.Concat([]RowColumn{first}, rest)}
 }
@@ -694,7 +644,6 @@ func (src RowSource[T, S]) tableProjection(selection TableSelection) ([]int, []P
 	return indexes, project, nil
 }
 
-// OutputField is a named projection target on a registered View.
 type OutputField[V any] struct {
 	target *registration
 	name   string
@@ -705,7 +654,6 @@ type OutputField[V any] struct {
 	id     *queryFieldIdentity
 }
 
-// Output resolves a view column and checks its Go type at definition time.
 func Output[T, S, V any](view *tabula.View[T, S], name string, kind tabula.PGType[V]) OutputField[V] {
 	owner := planView(view)
 	id := typeID(kind)
@@ -723,7 +671,6 @@ func Output[T, S, V any](view *tabula.View[T, S], name string, kind tabula.PGTyp
 	return OutputField[V]{owner.Entry, name, i, kind, col.Nullable, col.Secret, new(queryFieldIdentity)}
 }
 
-// Projection assigns a typed expression to one output column.
 type Projection struct {
 	target     *registration
 	index      int
@@ -735,8 +682,6 @@ type Projection struct {
 	secret     bool
 }
 
-// Project pairs an output target with an expression of the same Go value type.
-// Compilation also checks the PostgreSQL types, nullability and output order.
 func Project[V any](target OutputField[V], value Expr[V]) Projection {
 	targetID := typeID(target.kind)
 	valID := typeID(value.kind)

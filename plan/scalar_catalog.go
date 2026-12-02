@@ -6,9 +6,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Cast selects a closed PostgreSQL conversion. It never changes the Go input
-// codec. Explicit targets must be unconstrained: use pgtype.Varchar() rather
-// than pgtype.Varchar(n), so a cast cannot silently truncate a bound value.
 func Cast[To, From any](target tabula.PGType[To], value Expr[From]) Expr[To] {
 	n := scalarNode{syntax: scalarCast, name: "CAST", args: scalarArgs(value)}
 	stability, ok := scalarCastSignature(typeID(value.kind), typeID(target))
@@ -91,12 +88,10 @@ func scalarCastFunctions(from, to catalogType) []string {
 }
 
 func nativeCastFunction(from, to string) (string, bool) {
-	// Binary relabels (no pg_proc function call).
 	switch from + "/" + to {
 	case "cidr/inet", "int4/oid", "oid/int4", "text/bpchar", "text/varchar", "varchar/bpchar", "varchar/text":
 		return "", true
 	}
-	// Regular numeric, jsonb->scalar, name->text, and temporal casts: pg_catalog.<to>(<from>).
 	isNum := func(s string) bool {
 		return slices.Contains([]string{"int2", "int4", "int8", "float4", "float8", "numeric"}, s)
 	}

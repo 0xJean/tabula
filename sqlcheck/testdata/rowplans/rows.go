@@ -1,4 +1,3 @@
-// Package rowplans exercises source inventory for typed plan declarations and executions.
 package rowplans
 
 import (
@@ -39,7 +38,6 @@ var change, _ = tplan.TryDefineWrite(src, "change_rank",
 	}))
 var remove = tplan.DefineWrite(src, "remove_items", tplan.DeleteFrom(src).Where(predicate))
 
-// Definitions returns the matching snapshot inputs.
 func Definitions() ([]tb.Definition, []tb.ViewDefinition) { return reg.Defined(), reg.DefinedViews() }
 
 func use(ctx context.Context, s tb.Session[struct{}], indirect *tplan.BoundReadPlan[result, struct{}]) {

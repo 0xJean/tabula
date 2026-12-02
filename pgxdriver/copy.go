@@ -13,8 +13,6 @@ import (
 	"github.com/0xJean/tabula/txcore"
 )
 
-// CopyFrom bulk-inserts rows into tbl using PostgreSQL's binary COPY protocol
-// via pgx.Tx.CopyFrom.
 func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Table[T, K, S], rows []T) (int64, error) {
 	if sess == nil || tbl == nil {
 		return 0, errors.New("pgxdriver.CopyFrom: session and table are required")

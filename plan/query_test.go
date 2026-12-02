@@ -269,7 +269,6 @@ func TestQueryCommonTableAncestorBarrier(t *testing.T) {
 	slot := Input("value", Int8())
 	_, err := TryDefineRead(out, "root_outer", Select(Project(Output(out, "value", Int8()), Outer(slot.Expr()))))
 	require.Error(t, err)
-	// A common-table body cannot see the containing query's local FROM source.
 	for _, value := range []Expr[int64]{id.Expr(), Outer(id.Expr())} {
 		f := Export("value", value)
 		common := CTE("notes", Select(f.Project()), Materialized)
@@ -292,7 +291,6 @@ func TestQueryCommonTableAncestorBarrier(t *testing.T) {
 }
 
 func TestQueryRejectsRecordAndWrongSetCodecs(t *testing.T) {
-	// Pseudotypes cannot become an intermediate schema even without a decoder.
 	input := Input("record", tabula.CatalogType[any]("pg_catalog", "record", nil))
 	record := Export("record", input.Expr())
 	_, out, _, _ := queryFixture(t)

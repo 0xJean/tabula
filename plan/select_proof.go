@@ -7,9 +7,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// queryValueProof describes a reproducible value, not a unique row. It is
-// computed in the producing block. Missing proof fails closed at the consumer.
-// exact distinguishes one representation from an equality-class representative.
 type queryValueProof struct {
 	valid, exact bool
 	reason       string
@@ -187,7 +184,7 @@ func proveQueryValue(c *typedCompiler, q ReadSelect, part expressionPart) queryV
 		}
 		return f.proof.frozen()
 	case queryOuter, queryExpression:
-		return queryValueProof{} // no traversal proof from an outer/subquery declaration alone
+		return queryValueProof{}
 	case *fieldRef:
 		proof.valid = readComparable(n.kind)
 		proof.comparisons = []tabula.ComparisonRequirement{{Relation: n.source.table.SQL(), Column: n.name}}
@@ -213,8 +210,6 @@ func proveQueryValue(c *typedCompiler, q ReadSelect, part expressionPart) queryV
 		}
 		proof = proof.combine(next)
 	}
-	// Compound expressions can combine implicit collations. Keep this premise
-	// separate from the deterministic-collation requirement on each origin.
 	proof.comparisons = appendComparisonRequirements(proof.comparisons, queryValueComparisons(c, part)...)
 	return proof
 }
@@ -231,7 +226,7 @@ func queryWindowValueProof(c *typedCompiler, q ReadSelect, n windowExpression) q
 		}
 	}
 	if len(q.group) == 0 && readHasAggregate(q) {
-		return proof // the input to this window contains at most one aggregate row
+		return proof
 	}
 	var fields []queryResultField
 	for _, arg := range scalarArgs(n.spec.Partition...) {
@@ -250,18 +245,12 @@ func queryWindowValueProof(c *typedCompiler, q ReadSelect, n windowExpression) q
 	return proof
 }
 
-// Array expansion preserves an immutable input's values and representations.
-// This is deliberately not a uniqueness proof: duplicates and NULL padding
-// remain possible, and ordinality never supplies a persistent result key.
 func queryUnnestValueProof(c *typedCompiler, value scalarOperand) queryValueProof {
 	proof := proveQueryValue(c, ReadSelect{}, value.part)
 	proof.valid = proof.valid && proof.exact
 	return proof
 }
 
-// A bounded subset can change between executions without a total result
-// order, even when every row has a key. Keep uniqueness separate from the
-// repeatability of the selected subset.
 func queryLimitValueProof(c *typedCompiler, q ReadSelect, fields []queryResultField) queryValueProof {
 	proof := queryValueProof{valid: true, exact: true}
 	if q.limit == nil || q.from == nil && len(q.joins) == 0 || len(q.group) == 0 && readHasAggregate(q) {
@@ -281,7 +270,6 @@ func queryLimitValueProof(c *typedCompiler, q ReadSelect, fields []queryResultFi
 	if err != nil {
 		return queryValueProof{}
 	}
-	// Choosing a row does not turn its value into an equality representative.
 	proof.exact = true
 	return proof
 }
@@ -371,7 +359,6 @@ func querySetResultKeys(operation string, arms []statementResult, fields []query
 		return []queryResultKey{key}
 	}
 	if operation != "UNION ALL" {
-		// INTERSECT ALL and EXCEPT ALL cannot increase first-arm multiplicity.
 		return cloneQueryKeys(arms[0].keys)
 	}
 	var discriminator []int
@@ -428,9 +415,6 @@ func stringsHasAllSuffix(op string) bool {
 	return len(op) >= 4 && op[len(op)-4:] == " ALL"
 }
 
-// Discriminators must be closed declaration-time SQL facts, never current
-// Binding values. NULL and boolean constants formed with IS NULL/NOT suffice
-// for arbitrary finite tuples without adding a public literal escape.
 func queryConstantClass(part expressionPart) (string, bool) {
 	switch n := part.(type) {
 	case scalarNode:
@@ -626,8 +610,6 @@ func queryCountValue(part expressionPart, seen map[*commonTableNode]bool) error 
 	return nil
 }
 
-// Explicit aggregate ordering must determine each emitted value. Equal sort
-// keys with different values can otherwise change an array or string boundary.
 func repeatableReadAggregate(a aggregateCall) error {
 	switch a.fn {
 	case "array_agg", "string_agg":
@@ -657,9 +639,6 @@ func repeatableReadAggregate(a aggregateCall) error {
 	return nil
 }
 
-// Native equality can identify different observable representations: numeric
-// scales, floating signed zero, interval units and padded character values.
-// An outer expression can distinguish whichever MIN/MAX or ARRAY_AGG picked.
 func readOrderDeterminesValue(kind catalogType) bool {
 	if kind.Element != nil {
 		return readOrderDeterminesValue(*kind.Element)
@@ -674,9 +653,6 @@ func readOrderDeterminesValue(kind catalogType) bool {
 	return true
 }
 
-// Cursor operators have a closed pg_catalog identity. Record the function
-// called by each explicit operator; ORDER BY's index support routines do not
-// imply caller EXECUTE grants.
 func requireReadComparison(c *typedCompiler, kind catalogType, operation string) error {
 	if !readComparable(kind) {
 		return fmt.Errorf("tabula: unsupported cursor comparison type")

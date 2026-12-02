@@ -1,6 +1,3 @@
-// Package pgxdriver integrates github.com/jackc/pgx/v5 with tabula:
-// PostgreSQL array column converters, role-bound transaction Runners, guarded
-// Sessions, savepoints, binary COPY, and read-only Direct pools.
 package pgxdriver
 
 import (
@@ -17,8 +14,6 @@ import (
 	"github.com/0xJean/tabula/txcore"
 )
 
-// Type aliases expose txcore's driver-neutral policy and option types directly
-// from pgxdriver.
 type (
 	UnscopedMode       = txcore.UnscopedMode
 	Timeouts           = txcore.Timeouts
@@ -28,15 +23,12 @@ type (
 	Shared[S any]      = txcore.Shared[S, *Session[S]]
 )
 
-// Unscoped mode constants.
 const (
 	UnscopedDenied    = txcore.UnscopedDenied
 	UnscopedReadOnly  = txcore.UnscopedReadOnly
 	UnscopedReadWrite = txcore.UnscopedReadWrite
 )
 
-// NoScopePolicy returns an empty ScopePolicy for applications that do not use
-// row-level scoping.
 func NoScopePolicy() ScopePolicy[struct{}] { return txcore.NoScopePolicy() }
 
 var (
@@ -71,9 +63,6 @@ func authorizedBindArgs(args []any) error {
 	return nil
 }
 
-// ArrayColumn selects pgx's native one-dimensional array codec. Its type map
-// handles built-in and named Go slices, including pointer elements that
-// distinguish a SQL NULL from the scalar's zero value.
 func ArrayColumn(ft reflect.Type) (func(any) any, error) {
 	if ft.Kind() != reflect.Slice {
 		return nil, fmt.Errorf("array option requires a slice type, got %s", ft)
@@ -90,12 +79,10 @@ func ArrayColumn(ft reflect.Type) (func(any) any, error) {
 	}
 }
 
-// SetLocalConfig sets a PostgreSQL transaction-local GUC via set_config(..., true).
 func SetLocalConfig(ctx context.Context, tx pgx.Tx, key, value string) error {
 	return txcore.SetLocalConfig(ctx, "pgxdriver", pgxTx{tx}, key, value)
 }
 
-// SetLocalRole switches the PostgreSQL role for the duration of tx.
 func SetLocalRole(ctx context.Context, tx pgx.Tx, role string) error {
 	return txcore.SetLocalRole(ctx, "pgxdriver", pgxTx{tx}, role)
 }
@@ -172,8 +159,6 @@ func (b pgxBeginner) BeginTx(ctx context.Context, opts pgx.TxOptions) (txcore.Tx
 func (pgxBeginner) IsReadOnly(opts pgx.TxOptions) bool { return opts.AccessMode == pgx.ReadOnly }
 func (pgxBeginner) ReadOnlyOptions() pgx.TxOptions     { return pgx.TxOptions{AccessMode: pgx.ReadOnly} }
 
-// Session implements tabula.Session[S] over one pgx.Tx without exposing the raw
-// transaction.
 type Session[S any] struct {
 	*txcore.Session[S]
 }
@@ -184,7 +169,6 @@ func wrapSession[S any](core *txcore.Session[S]) *Session[S] {
 	return s
 }
 
-// WithinOperation delegates to the embedded txcore.Session with nil-receiver safety.
 func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error {
 	if s == nil || s.Session == nil {
 		return tabula.ErrSessionClosed
@@ -192,9 +176,6 @@ func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Contex
 	return s.Session.WithinOperation(ctx, fn)
 }
 
-// Savepoint runs fn inside a nested pgx transaction (PostgreSQL SAVEPOINT).
-// The child *Session[S] receives a fresh instance-bound SessionProof and is
-// closed when Savepoint returns.
 func (s *Session[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) error {
 	if err := s.CheckContext(ctx); err != nil {
 		return err
@@ -213,8 +194,6 @@ func (s *Session[S]) Savepoint(ctx context.Context, fn func(context.Context, *Se
 	})
 }
 
-// NewSession wraps an existing pgx.Tx with scope and policy as an unsealed
-// migration handle. Keyed registries require a Runner or keyed DirectPool.
 func NewSession[S any](tx pgx.Tx, scope S, policy ScopePolicy[S]) *Session[S] {
 	if tx == nil {
 		panic("pgxdriver.NewSession: tx is required")
@@ -225,14 +204,11 @@ func NewSession[S any](tx pgx.Tx, scope S, policy ScopePolicy[S]) *Session[S] {
 	return wrapSession(core)
 }
 
-// RawSession wraps a *Session[S] with explicit raw pgx.Tx escape access. It is
-// constructed only when RunnerOptions.ExposeTx is true via Runner.WithinRaw.
 type RawSession[S any] struct {
 	*txcore.RawSession[S]
 	sess *Session[S]
 }
 
-// Tx returns the underlying pgx.Tx. Only available on *RawSession[S].
 func (s *RawSession[S]) Tx() pgx.Tx {
 	if s == nil || s.sess == nil || s.sess.Tx() == nil {
 		return nil
@@ -240,7 +216,6 @@ func (s *RawSession[S]) Tx() pgx.Tx {
 	return s.sess.Tx().(pgxTx).tx
 }
 
-// Session returns the underlying guarded *Session[S].
 func (s *RawSession[S]) Session() *Session[S] {
 	if s == nil {
 		return nil
@@ -248,7 +223,6 @@ func (s *RawSession[S]) Session() *Session[S] {
 	return s.sess
 }
 
-// WithinOperation delegates to the guarded session handle.
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error {
 	if s == nil || s.RawSession == nil {
 		return tabula.ErrSessionClosed
@@ -256,7 +230,6 @@ func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Con
 	return s.RawSession.WithinOperation(ctx, fn)
 }
 
-// Savepoint runs fn inside a nested pgx transaction (PostgreSQL SAVEPOINT).
 func (s *RawSession[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) error {
 	if s == nil || s.sess == nil {
 		return tabula.ErrSessionClosed
@@ -264,13 +237,10 @@ func (s *RawSession[S]) Savepoint(ctx context.Context, fn func(context.Context, 
 	return s.sess.Savepoint(ctx, fn)
 }
 
-// Runner opens role-bound, guarded PostgreSQL transactions on a *pgxpool.Pool
-// and binds them to Session[S] handles.
 type Runner[S any] struct {
 	*txcore.Runner[S, pgx.TxOptions, *Session[S], *RawSession[S]]
 }
 
-// NewRunner validates policy and opts and creates a guarded Runner backed by pool.
 func NewRunner[S any](pool *pgxpool.Pool, policy ScopePolicy[S], opts RunnerOptions) (*Runner[S], error) {
 	if pool == nil {
 		return nil, errors.New("pgxdriver.NewRunner: pool is required")
@@ -291,22 +261,18 @@ func NewRunner[S any](pool *pgxpool.Pool, policy ScopePolicy[S], opts RunnerOpti
 	return &Runner[S]{Runner: core}, nil
 }
 
-// WithinTxOptions runs fn inside a transaction started with txOpts.
 func (r *Runner[S]) WithinTxOptions(ctx context.Context, scope S, txOpts pgx.TxOptions, fn func(context.Context, *Session[S]) error) error {
 	return r.WithinWith(ctx, scope, RunOptions[S]{TxOptions: txOpts}, fn)
 }
 
-// WithinRaw runs fn with a *RawSession[S] exposing Tx() pgx.Tx.
 func (r *Runner[S]) WithinRaw(ctx context.Context, scope S, fn func(context.Context, *RawSession[S]) error) error {
 	return r.WithinRawTxOptions(ctx, scope, pgx.TxOptions{}, fn)
 }
 
-// WithinRawTxOptions runs fn with a *RawSession[S] under explicit pgx.TxOptions.
 func (r *Runner[S]) WithinRawTxOptions(ctx context.Context, scope S, txOpts pgx.TxOptions, fn func(context.Context, *RawSession[S]) error) error {
 	return r.WithinRawWith(ctx, scope, txOpts, fn)
 }
 
-// WithinSharedOptions is WithinShared with explicit pgx.TxOptions.
 func (r *Runner[S]) WithinSharedOptions(ctx context.Context, txOpts pgx.TxOptions, fn func(context.Context, *Shared[S]) error) error {
 	return r.WithinSharedWith(ctx, txOpts, fn)
 }

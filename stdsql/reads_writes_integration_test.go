@@ -133,7 +133,6 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 		return nil
 	}))
 
-	// Hold a lock in a fresh transaction. No earlier write locks this row.
 	require.NoError(t, within("a", func(s *stdsql.Session[tenant], r *tabula.Rows[job, int64, tenant]) error {
 		var claimed int64
 		for j, err := range lockNext.Bind(s).Iter(ctx, tabula.NoArgs{}) {
@@ -144,8 +143,6 @@ func TestScopedReadsAndBatchWrites(t *testing.T) {
 			break
 		}
 		require.EqualValues(t, 1, claimed)
-		// The first cursor is closed. Its row lock is held until commit.
-		// Open an independent transaction explicitly with WithoutTransaction.
 		err = router.Within(tabula.WithoutTransaction(ctx), "a", func(wCtx context.Context, ws *stdsql.Session[tenant]) error {
 			got, ok, err := claimSkip.Bind(ws).First(wCtx, tabula.NoArgs{})
 			require.NoError(t, err)
@@ -264,7 +261,7 @@ func TestUpsertManyRollsBackEarlierChunks(t *testing.T) {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	table := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: name})
 	plan := table.DefineUpsert("upsert", tabula.UpsertSpec{Conflict: []string{"id"}, Update: []string{"qty"}})
-	batch := make([]item, 32768) // Two parameters per row exceed the protocol limit by one.
+	batch := make([]item, 32768)
 	for i := range batch {
 		batch[i] = item{ID: int64(i), Quantity: 1}
 	}

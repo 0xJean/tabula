@@ -12,8 +12,6 @@ var (
 	_ tabula.AuthorizedSession = (*directSession[struct{}])(nil)
 )
 
-// DirectPool binds request scopes onto a read-only pool Queryer without opening
-// a transaction per request.
 type DirectPool[S any] struct {
 	reader     Queryer
 	guard      func(string) error
@@ -26,7 +24,6 @@ type DirectPool[S any] struct {
 	closeFn    func() error
 }
 
-// DirectPoolConfig configures a DirectPool created by NewDirectPool.
 type DirectPoolConfig[S any] struct {
 	Reader       Queryer
 	Guard        func(string) error
@@ -39,7 +36,6 @@ type DirectPoolConfig[S any] struct {
 	Close        func() error
 }
 
-// NewDirectPool creates a read-only DirectPool wrapping cfg.Reader.
 func NewDirectPool[S any](cfg DirectPoolConfig[S]) *DirectPool[S] {
 	return &DirectPool[S]{
 		reader:     cfg.Reader,
@@ -54,7 +50,6 @@ func NewDirectPool[S any](cfg DirectPoolConfig[S]) *DirectPool[S] {
 	}
 }
 
-// DirectGuard composes tabula.GuardReadOnly with an optional user guard.
 func DirectGuard(user func(string) error) func(string) error {
 	return func(query string) error {
 		if err := tabula.GuardReadOnly(query); err != nil {
@@ -67,7 +62,6 @@ func DirectGuard(user func(string) error) func(string) error {
 	}
 }
 
-// Session binds scope without opening a transaction or checking out a connection.
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S] {
 	s := &directSession[S]{
 		authority: p.authority,
@@ -83,7 +77,6 @@ func (p *DirectPool[S]) Session(scope S) tabula.Session[S] {
 	return s
 }
 
-// Close releases the underlying connection pool.
 func (p *DirectPool[S]) Close() error {
 	if p.closeFn == nil {
 		return nil

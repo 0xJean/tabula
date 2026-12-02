@@ -75,8 +75,6 @@ func (m *metricRec) snapshot() []metricEvent {
 	return out
 }
 
-// The caller holds an open cursor. Timing out unwinds the iteration so a
-// regression can release the blocked operation and finish the test.
 func requireSessionBusy(t *testing.T, op func() error) {
 	t.Helper()
 	result := make(chan error, 1)
@@ -202,16 +200,13 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 
 	reqCtx := context.WithValue(ctx, ctxKey{}, "req-42")
 
-	// 1. Role, timeouts, context GUCs, guard, nesting, BeforeCommit, session close, B1 precedence & redaction.
 	var retained *stdsql.Session[scope]
 	var beforeCommitRan bool
 	require.NoError(t, runner.WithinWith(reqCtx, "t1", stdsql.RunOptions[scope]{
 		BeforeCommit: func(bCtx context.Context, bs *stdsql.Session[scope]) error {
 			beforeCommitRan = true
-			// Body handle must already be closed before BeforeCommit runs.
 			_, closedErr := retained.Exec(bCtx, "SELECT 1")
 			require.ErrorIs(t, closedErr, tabula.ErrSessionClosed)
-			// Fresh handle is signed and works with sealed registry.
 			count, err := tbl.Bind(bs).Count(bCtx)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), count)
@@ -219,7 +214,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		},
 	}, func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		retained = s
-		// Verify role, timeouts, and GUCs.
 		var curRole, lockMS, stmtMS, idleMS, appScope, appMode, appReq string
 		require.NoError(t, s.Scan(txCtx, `SELECT current_user, current_setting('lock_timeout'), current_setting('statement_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('demo.scope'), current_setting('demo.mode'), current_setting('demo.req_id')`,
 			nil, &curRole, &lockMS, &stmtMS, &idleMS, &appScope, &appMode, &appReq))
@@ -231,7 +225,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		require.Equal(t, "scoped", appMode)
 		require.Equal(t, "req-42", appReq)
 
-		// Built-in guard blocks SET ROLE, set_config, timeout overrides, and transaction-ending commands.
 		for _, bad := range []string{
 			"SET ROLE postgres",
 			"SET SESSION AUTHORIZATION DEFAULT",
@@ -249,17 +242,14 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 			_, gErr := s.Exec(txCtx, bad)
 			require.ErrorIs(t, gErr, tabula.ErrForbiddenStatement, bad)
 		}
-		// Transaction role and scope variables must remain intact after rejected transaction control.
 		require.NoError(t, s.Scan(txCtx, `SELECT current_user, current_setting('demo.scope')`, nil, &curRole, &appScope))
 		require.Equal(t, roleName, curRole)
 		require.Equal(t, "t1", appScope)
 
-		// Nested runner call returns ErrNested before BEGIN.
 		require.ErrorIs(t, runner.Within(txCtx, "t2", func(context.Context, *stdsql.Session[scope]) error {
 			return nil
 		}), tabula.ErrNested)
 
-		// Descriptor insert with secret column + inline query.
 		row := item{Tenant: "t1", Label: "alpha", SecretToken: "top-secret-value"}
 		require.NoError(t, tbl.Bind(s).Insert(txCtx, &row))
 		require.NotZero(t, row.ID)
@@ -276,7 +266,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 			break
 		}
 
-		// Unsealed NewSession must be rejected with ErrForeignSession.
 		unsealed := stdsql.NewSession(nilSafeTx(t, db), scope("t1"), policy)
 		_, fErr := tbl.Bind(unsealed).Get(txCtx, row.ID)
 		require.ErrorIs(t, fErr, tabula.ErrForeignSession)
@@ -284,11 +273,9 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		return nil
 	}))
 	require.True(t, beforeCommitRan)
-	// Retained handle fails closed after callback.
 	_, err = retained.Exec(ctx, "SELECT 1")
 	require.ErrorIs(t, err, tabula.ErrSessionClosed)
 
-	// B1: Runner owned Tracer & Log; Registry owned Metrics (one-owner-per-signal).
 	require.Empty(t, regTrace.snapshot(), "runner owns Tracer so registry must not double-trace")
 	require.Empty(t, regLogBuf.String(), "runner owns Log so registry must not double-log")
 	require.NotEmpty(t, regMetrics.snapshot(), "runner had no Metrics so registry still emits metrics")
@@ -311,7 +298,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	require.Contains(t, logOut, "[redacted]")
 	require.Contains(t, logOut, "tabula.role="+roleName)
 
-	// 2. BeforeCommit error rolls back body writes.
 	err = runner.WithinWith(reqCtx, "t1", stdsql.RunOptions[scope]{
 		BeforeCommit: func(context.Context, *stdsql.Session[scope]) error {
 			return errors.New("abort before commit")
@@ -328,7 +314,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		return nil
 	}))
 
-	// 3. A3 WithinShared: scoped -> unscoped -> scoped, savepoint rollback + same handle, child invalidation.
 	var retainedChild *stdsql.Session[scope]
 	require.NoError(t, runner.WithinShared(reqCtx, func(txCtx context.Context, sh *stdsql.Shared[scope]) error {
 		s1 := sh.Scoped("t1")
@@ -346,7 +331,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		checkVars(all, "", "unscoped")
 		checkVars(s2, "t2", "scoped")
 
-		// Savepoint rollback restores prior PG GUC state, then reusing s1 must reapply s1's state.
 		spErr := s2.Savepoint(txCtx, "sp_switch", func(spCtx context.Context) error {
 			checkVars(all, "", "unscoped")
 			return errors.New("rollback sp")
@@ -354,11 +338,9 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		require.ErrorContains(t, spErr, "rollback sp")
 		checkVars(s1, "t1", "scoped")
 
-		// Insert via s2 works with sealed registry.
 		row2 := item{Tenant: "t2", Label: "beta"}
 		require.NoError(t, tbl.Bind(s2).Insert(txCtx, &row2))
 
-		// Early break on Iter via unscoped handle cleanly closes cursor and leaves shared tx usable.
 		var seen int
 		for row, iterErr := range tbl.Bind(all).Iter(txCtx) {
 			require.NoError(t, iterErr)
@@ -379,7 +361,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	_, err = retainedChild.Exec(ctx, "SELECT 1")
 	require.ErrorIs(t, err, tabula.ErrSessionClosed)
 
-	// 4. A5 ExposeTx: raw runner vs default runner.
 	rawRunner, err := stdsql.NewRunner(db, policy, stdsql.RunnerOptions{
 		Role:       roleName,
 		SessionKey: key,
@@ -388,7 +369,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rawRunner.WithinRaw(reqCtx, "t1", func(txCtx context.Context, rs *stdsql.RawSession[scope]) error {
 		require.NotNil(t, rs.Tx())
-		// Both *RawSession and rs.Session() carry valid proofs for sealed registry.
 		n1, err := tbl.Bind(rs).Count(txCtx)
 		require.NoError(t, err)
 		n2, err := tbl.Bind(rs.Session()).Count(txCtx)
@@ -397,7 +377,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		return nil
 	}))
 
-	// 5. A4 Keyed DirectPool works with sealed registry.
 	directPool, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[scope]{}, stdsql.DirectSessionKey(key))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = directPool.Close() })
@@ -405,14 +384,12 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
 
-	// Unkeyed DirectPool is rejected by sealed registry.
 	unkeyedDirect, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[scope]{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = unkeyedDirect.Close() })
 	_, err = tbl.Bind(unkeyedDirect.Session("t1")).Count(ctx)
 	require.ErrorIs(t, err, tabula.ErrForeignSession)
 
-	// 6. A7 WithinRetry retries retryable error and runs fresh session per attempt.
 	attempts := 0
 	var firstAttemptSess *stdsql.Session[scope]
 	require.NoError(t, runner.WithinRetry(reqCtx, "t1", tabula.RetryConfig{
@@ -431,7 +408,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 	}))
 	require.Equal(t, 2, attempts)
 
-	// 7. Panic inside callback closes session and rolls back.
 	var panicSess *stdsql.Session[scope]
 	require.Panics(t, func() {
 		_ = runner.Within(reqCtx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
@@ -450,7 +426,6 @@ func TestV031RoleRunnerSharedSealedAndObserve(t *testing.T) {
 		return nil
 	}))
 
-	// 8. Early Iter break must not record an error in runnerTracer.
 	beforeCount := len(runnerTrace.snapshot())
 	require.NoError(t, runner.WithinReadOnly(reqCtx, "all", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		for _, err := range tbl.Bind(s).Iter(txCtx) {

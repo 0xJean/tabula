@@ -84,8 +84,6 @@ func TestRegisteredLockedPageAndExists(t *testing.T) {
 				return nil
 			}))
 
-			// The existence shape reads only id and removed, even when the
-			// data projection requires an additional column privilege.
 			type textResult struct {
 				Note *string `db:"note"`
 			}
@@ -118,7 +116,6 @@ func TestRegisteredLockedPageAndExists(t *testing.T) {
 
 			_, err = db.ExecContext(ctx, "GRANT SELECT(note) ON "+f.table+" TO "+f.role)
 			require.NoError(t, err)
-			// A nullable value retains SQL NULL through the bind codec.
 			text := plan.Input("note", q.CatalogType[string]("pg_catalog", "text", func(s string) any {
 				if s == "" {
 					return nil

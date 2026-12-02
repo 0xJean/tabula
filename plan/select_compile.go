@@ -10,10 +10,8 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// WriteStatement is a sealed declaration of a mutation.
 type WriteStatement interface{ writeNode() statementNode }
 
-// ResultStatement is a sealed declaration of a statement producing rows.
 type ResultStatement interface{ resultNode() statementNode }
 
 type statementNode interface {
@@ -27,7 +25,7 @@ type statementContext struct {
 	position   statementPosition
 	output     *outputLayout
 	indexes    []int
-	extraLimit func(*typedCompiler) (string, error) // rendered after WHERE/ORDER/LIMIT and before row locks
+	extraLimit func(*typedCompiler) (string, error)
 }
 
 type statementPosition uint8
@@ -95,8 +93,6 @@ func (r statementResult) frozen() statementResult {
 	r.effects = r.effects.Clone()
 	return r
 }
-
-// --- Lexical query blocks ---
 
 type queryOccurrence struct {
 	alias  string
@@ -219,8 +215,6 @@ func (b *queryBlock) resolveResult(src *queryOccurrence, field *queryFieldIdenti
 	}
 	return queryResultField{}, fmt.Errorf("tabula: exported field does not belong to the result occurrence")
 }
-
-// --- Unified ReadPlan Compiler ---
 
 type readListPlan struct {
 	page   rowPagePlan
@@ -602,8 +596,6 @@ func (q ReadSelect) renderSimpleCount(ctx *statementContext) (string, tabula.Sta
 	}
 	sql := `SELECT pg_catalog.count(*) AS "count"` + tail
 	if aggregate || len(groups) > 0 {
-		// A scalar aggregate yields one row even for an empty input; a grouped
-		// aggregate yields one row per group without evaluating projection expressions.
 		sql = `SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*)` + tail + `) AS "groups"`
 	}
 	meta, err := c.readRequirements()
@@ -643,8 +635,6 @@ func (q ReadSelect) renderSimpleExists(ctx *statementContext) (string, tabula.St
 	meta.Result = []tabula.ShapeField{{Name: "exists", Type: typeID(Bool()).Qualified()}}
 	return `SELECT EXISTS (` + inner + `) AS "exists"`, meta, nil
 }
-
-// --- Core Statement Renderer ---
 
 func (q ReadSelect) resultNode() statementNode { return q }
 
@@ -1037,8 +1027,6 @@ func queryJoinSources(joins []readJoin) []ReadSource {
 	}
 	return out
 }
-
-// --- Projections, Provenance, Lineage & Distinct ---
 
 func (c *typedCompiler) projectQueryFields(owner *outputLayout, projections []Projection, indexes []int) ([]string, []queryResultField, error) {
 	if len(projections) == 0 {
@@ -1630,8 +1618,6 @@ func (q ReadSelect) distinctSQL(c *typedCompiler) (string, error) {
 	}
 	return "DISTINCT ON (" + strings.Join(parts, ", ") + ") ", nil
 }
-
-// --- Keyset Seek & Result Ordering ---
 
 func projectedName(part expressionPart, projection []Projection) (string, error) {
 	for _, p := range projection {

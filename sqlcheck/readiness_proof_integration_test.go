@@ -78,10 +78,10 @@ func TestReadinessResultKeyCatalog(t *testing.T) {
 	needs = ReadinessNeeds{Keys: []tabula.KeyRequirement{{Relation: ns + ".notes", Columns: []string{"label"}}}, Comparisons: []tabula.ComparisonRequirement{{Relation: ns + ".notes", Column: "label"}}}
 	check(2)
 	needs = ReadinessNeeds{Comparisons: []tabula.ComparisonRequirement{{Relation: ns + ".items", Column: "label"}}}
-	check(0) // comparison evidence requires no SELECT on the column
+	check(0)
 	exec("ALTER TABLE " + ns + `.items ADD COLUMN label_c text COLLATE "C", ADD COLUMN label_posix text COLLATE "POSIX"`)
 	needs.Comparisons = []tabula.ComparisonRequirement{{Relation: ns + ".items", Column: "label_c"}, {Relation: ns + ".items", Column: "label_posix"}}
-	check(0) // independent ordering terms need not use the same collation
+	check(0)
 	needs.Comparisons = []tabula.ComparisonRequirement{{Relation: ns + ".items", Column: "label_c", WithRelation: ns + ".items", WithColumn: "label_posix"}}
 	check(1)
 	shape := defs[0].StatementShapes["page"]
@@ -98,11 +98,11 @@ func TestReadinessResultKeyCatalog(t *testing.T) {
 	needs, err = work.Readiness(role)
 	require.NoError(t, err)
 	check(1)
-	verify(1) // rejects the proof even when the SQL does not compare the columns
+	verify(1)
 	needs = ReadinessNeeds{Comparisons: []tabula.ComparisonRequirement{{Relation: ns + ".items", Column: "label", WithRelation: ns + ".items", WithColumn: "label_c"}}}
-	check(0) // a non-default implicit collation wins over the default
+	check(0)
 	needs.Comparisons[0].WithColumn = "label"
 	check(0)
 	needs.Comparisons[0].WithRelation, needs.Comparisons[0].WithColumn = ns+".notes", "label"
-	check(1) // a nested nondeterministic input remains unproved
+	check(1)
 }

@@ -38,7 +38,6 @@ func TestReuseBindingAcrossPlans(t *testing.T) {
 				Deny: q.DenyLegacySQL, Tracer: &counter,
 				DefaultTypes: []q.TypeDefault{q.TypeMapping(q.CatalogType[itemScope]("pg_catalog", "int8", nil))},
 				ArrayArg: func(value any) any {
-					// A driver adapter is allowed to modify its own argument.
 					members := value.([]int64)
 					adaptations.Add(1)
 					if len(members) > 0 {
@@ -85,8 +84,6 @@ func TestReuseBindingAcrossPlans(t *testing.T) {
 			result := q.DefineView(reg, q.ViewSpec[lockResult]{Name: "notes"})
 			fn := plan.DeclareRoutine(plan.RoutineSpec[int64]{Schema: schema, Name: "first_id", Result: plan.Int8(),
 				Cardinality: plan.RoutineOne, ReadOnly: true, Nullable: true}, plan.Parameter("members", members))
-			// The tested input has a first member, but an empty input can
-			// return NULL, so declare that result as nullable.
 			type nullableResult struct {
 				ID *int64 `db:"id"`
 			}

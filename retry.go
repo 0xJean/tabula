@@ -6,25 +6,14 @@ import (
 	"time"
 )
 
-// RetryConfig controls explicit retries for transient PostgreSQL transaction
-// conflicts (serialization failure 40001 and deadlock 40P01).
 type RetryConfig struct {
-	// MaxAttempts is the total number of attempts including the initial run
-	// (defaults to 3 when <= 0).
 	MaxAttempts int
-	// BaseDelay is the initial exponential backoff delay (defaults to 25ms when <= 0).
-	BaseDelay time.Duration
-	// MaxDelay caps the backoff delay (defaults to 500ms when <= 0).
-	MaxDelay time.Duration
-	// ShouldRetry overrides retry eligibility (defaults to IsRetryable).
+	BaseDelay   time.Duration
+	MaxDelay    time.Duration
 	ShouldRetry func(error) bool
-	// Sleep overrides the delay wait (useful for deterministic unit tests).
-	Sleep func(context.Context, time.Duration) error
+	Sleep       func(context.Context, time.Duration) error
 }
 
-// IsRetryable reports whether err is a PostgreSQL serialization failure
-// (SQLSTATE 40001 / ErrSerialization) or deadlock (SQLSTATE 40P01 /
-// ErrDeadlock).
 func IsRetryable(err error) bool {
 	if err == nil {
 		return false
@@ -39,8 +28,6 @@ func IsRetryable(err error) bool {
 	return false
 }
 
-// Retry invokes fn up to cfg.MaxAttempts times while fn returns a retryable
-// error and ctx has not been canceled.
 func Retry(ctx context.Context, cfg RetryConfig, fn func(context.Context) error) error {
 	maxAttempts := cfg.MaxAttempts
 	if maxAttempts <= 0 {

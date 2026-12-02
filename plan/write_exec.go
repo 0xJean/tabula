@@ -11,9 +11,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// --- WritePlan & BoundWritePlan ---
-
-// WritePlan is a registered count-only write. Binding never changes its SQL.
 type WritePlan[S any] struct {
 	family   *rowFamily
 	batch    *writeBatch
@@ -23,7 +20,6 @@ type WritePlan[S any] struct {
 	validate func(tabula.Session[S], *compiledShape, tabula.CallMethod, []Binding) error
 }
 
-// BoundWritePlan executes a registered write on one session.
 type BoundWritePlan[S any] struct {
 	plan    *WritePlan[S]
 	s       tabula.Session[S]
@@ -41,7 +37,6 @@ func bindWritePlan[T, S any](plan *WritePlan[S], session tabula.Session[S], exec
 	return b
 }
 
-// Bind attaches the write to a session from the declaring registry.
 func (p *WritePlan[S]) Bind(session tabula.Session[S]) *BoundWritePlan[S] {
 	if p == nil || p.bind == nil {
 		return &BoundWritePlan[S]{bindErr: tabula.ErrStatementAuthority}
@@ -62,14 +57,10 @@ func writeChoiceForm(hasSets bool, set string) (string, error) {
 	return "write", nil
 }
 
-// Exec executes a fixed write statement and reports the outer command's
-// affected count. Declared batches use ExecBatch; named set families use ExecFor.
 func (b *BoundWritePlan[S]) Exec(ctx context.Context, values ...Binding) (int64, error) {
 	return b.ExecFor(ctx, WriteChoice{}, values...)
 }
 
-// ExecFor executes a write selecting a named assignment set and/or optional
-// WHERE filters. Reports the outer command's affected row count.
 func (b *BoundWritePlan[S]) ExecFor(ctx context.Context, choice WriteChoice, values ...Binding) (int64, error) {
 	if b == nil || b.plan == nil {
 		return 0, tabula.ErrStatementAuthority
@@ -99,10 +90,6 @@ func (b *BoundWritePlan[S]) execute(ctx context.Context, shape *compiledShape, v
 	return b.run(ctx, call)
 }
 
-// ExecBatch validates every original row before I/O, chooses only declared
-// row-count forms, and rolls all chunks back on any execution failure. Values
-// supplies common inputs outside the VALUES template, such as conflict inputs.
-// An empty batch performs no I/O and does not require OperationSession.
 func (b *BoundWritePlan[S]) ExecBatch(ctx context.Context, rows [][]Binding, values ...Binding) (int64, error) {
 	if b == nil || b.plan == nil {
 		return 0, tabula.ErrStatementAuthority
@@ -150,11 +137,6 @@ func (b *BoundWritePlan[S]) ExecBatch(ctx context.Context, rows [][]Binding, val
 	return total, nil
 }
 
-// --- ReturningPlan & BoundReturningPlan ---
-
-// ReturningPlan owns a complete write and its ordered result decoder. It
-// offers All, Iter, AllFor, IterFor, and AllBatch without rewriting the
-// mutation with a read-style LIMIT.
 type ReturningPlan[T, S any] struct {
 	owner   *descriptor[T, S]
 	indexes []int
@@ -163,14 +145,11 @@ type ReturningPlan[T, S any] struct {
 	hasSets bool
 }
 
-// BoundReturningPlan executes one registered write result using an operation
-// savepoint. It requires tabula.OperationSession before any database I/O.
 type BoundReturningPlan[T, S any] struct {
 	rowExecution[T, S]
 	plan *ReturningPlan[T, S]
 }
 
-// Bind attaches a returning plan to one authorized session.
 func (p *ReturningPlan[T, S]) Bind(session tabula.Session[S]) *BoundReturningPlan[T, S] {
 	if p == nil || p.owner == nil {
 		return &BoundReturningPlan[T, S]{rowExecution: rowExecution[T, S]{bindErr: tabula.ErrStatementAuthority}}
@@ -205,13 +184,10 @@ func (b *BoundReturningPlan[T, S]) prepare(choice WriteChoice, values []Binding)
 	return writeChunk{shape, values}, nil
 }
 
-// All decodes every returned row or returns no partial result on failure. The
-// operation rolls back on database, cancellation or client decoding errors.
 func (b *BoundReturningPlan[T, S]) All(ctx context.Context, values ...Binding) ([]T, error) {
 	return b.AllFor(ctx, WriteChoice{}, values...)
 }
 
-// AllFor executes the selected set/filter write and returns all decoded rows.
 func (b *BoundReturningPlan[T, S]) AllFor(ctx context.Context, choice WriteChoice, values ...Binding) ([]T, error) {
 	chunk, err := b.prepare(choice, values)
 	if err != nil {
@@ -284,13 +260,10 @@ func (b *BoundReturningPlan[T, S]) withResults(ctx context.Context, chunks []wri
 	})
 }
 
-// Iter streams the write result. Early break stops decoding and yielding,
-// then drains the statement to observe completion or failure.
 func (b *BoundReturningPlan[T, S]) Iter(ctx context.Context, values ...Binding) iter.Seq2[T, error] {
 	return b.IterFor(ctx, WriteChoice{}, values...)
 }
 
-// IterFor streams the selected set/filter write result with operation cleanup.
 func (b *BoundReturningPlan[T, S]) IterFor(ctx context.Context, choice WriteChoice, values ...Binding) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		chunk, err := b.prepare(choice, values)
@@ -308,7 +281,6 @@ func (b *BoundReturningPlan[T, S]) IterFor(ctx context.Context, choice WriteChoi
 	}
 }
 
-// AllBatch returns every batch result with all-or-error rollback.
 func (b *BoundReturningPlan[T, S]) AllBatch(ctx context.Context, rows [][]Binding, values ...Binding) ([]T, error) {
 	if b == nil || b.plan == nil {
 		return nil, tabula.ErrStatementAuthority
@@ -330,8 +302,6 @@ func (b *BoundReturningPlan[T, S]) AllBatch(ctx context.Context, rows [][]Bindin
 	}
 	return b.all(ctx, chunks)
 }
-
-// --- Batch & Binding Helpers ---
 
 func writeBindings(shape *compiledShape, values, private []Binding) []Binding {
 	out := slices.Clone(values)

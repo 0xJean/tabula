@@ -47,7 +47,6 @@ func TestReadListAggregateOrderProof(t *testing.T) {
 	comparisons := queryValueComparisons(c, FilterWhere(CountAll(), Eq(label.Expr(), separator.Expr())).part)
 	require.Contains(t, comparisons, tabula.ComparisonRequirement{Relation: `"public"."items"`, Column: "label", WithRelation: `"public"."items"`, WithColumn: "separator"})
 
-	// Unproved aggregation remains valid as an ordinary fixed read.
 	_, err = TryDefineRead(out, "fixed", Select(Project(Output(out, "group_id", Int4()), group.Expr()), Project(Output(out, "value", Text()), unresolved)).From(src).GroupBy(group.Expr()).OrderBy(AscExpr(unresolved)))
 	require.NoError(t, err)
 	rank := FieldOf(src, "rank", tabula.CatalogType[float64]("pg_catalog", "float8", nil))
@@ -66,7 +65,6 @@ func TestReadListAggregateOrderProof(t *testing.T) {
 	}
 	number := FieldOf(src, "number", tabula.CatalogType[string]("pg_catalog", "numeric", nil))
 	require.ErrorContains(t, repeatableReadAggregate(MinOf(number.Expr()).part.(aggregateCall)), "equal input's representative")
-	// Only a cursor/winner needs this proof; ordinary numeric MIN remains legal.
 	_, err = TryDefineRead(sums, "fixed_min", Select(Project(Output(sums, "group_id", Int4()), group.Expr()), Project(Output(sums, "value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)), MinOf(rank.Expr()))).From(src).GroupBy(group.Expr()))
 	require.NoError(t, err)
 	_, err = TryDefineRead(sums, "winner_min", Select(Project(Output(sums, "group_id", Int4()), group.Expr()), Project(Output(sums, "value", tabula.CatalogType[float64]("pg_catalog", "float8", nil)), MinOf(rank.Expr()))).From(src).GroupBy(group.Expr()).DistinctOn(group.Expr()).OrderBy(Asc(group), AscExpr(MinOf(rank.Expr()))))

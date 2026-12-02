@@ -76,8 +76,6 @@ func TestQuerySetKeysAndRepresentatives(t *testing.T) {
 	require.NoError(t, build("discriminated", first, second))
 	require.ErrorContains(t, build("same_arm", first, first), "proved complete result key")
 	require.ErrorContains(t, build("bound_arms", Export("arm", Input("a", Bool()).Expr()), Export("arm", Input("b", Bool()).Expr())), "proved complete result key")
-	// UNION chooses one equality-class representative. A textual conversion
-	// must not turn two numerically equal scales into different page positions.
 	numeric := tabula.CatalogType[string]("pg_catalog", "numeric", nil)
 	left := Export("value", Input("first", numeric).Expr())
 	right := Export("value", Input("second", numeric).Expr())
@@ -227,6 +225,5 @@ func TestQuerySetCountVolatileEquality(t *testing.T) {
 			require.ErrorContains(t, queryCountStability(query, make(map[*commonTableNode]bool)), "volatile")
 		})
 	}
-	// UNION ALL cardinality does not depend on the output equality values.
 	require.NoError(t, queryCountStability(UnionAll(left, right), make(map[*commonTableNode]bool)))
 }

@@ -9,8 +9,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Source receiver types distinguish function and advisory operations, including
-// method values that escape the scope of their bound session.
 func effectPlanReceiver(receiver, method string) string {
 	switch receiver {
 	case planPkgPath:
@@ -155,8 +153,6 @@ func (s inventorySource) rowPlan(expr ast.Expr, depth int) (definition, key stri
 	return "", ""
 }
 
-// Only final registrations and their bound methods are execution roots. Query
-// builders and intermediate common tables acquire the final owner's inventory.
 func writePlanReceiver(receiver, method string) string {
 	switch receiver {
 	case "", planPkgPath:

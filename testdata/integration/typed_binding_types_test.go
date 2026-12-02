@@ -51,9 +51,6 @@ func valueCase[V any](value V, want string) inputCase[V] {
 	return inputCase[V]{value, &want}
 }
 
-// Check the actual prepared parameter OID, then execute the registered call
-// through each driver. PostgreSQL renders the value in the current session's
-// output style, and parses it back for a database equality comparison.
 func typeRoundTrip[V any](f typeFixture, name, sqlType string, kind q.PGType[V], cases ...inputCase[V]) callback {
 	t := f.t
 	t.Helper()
@@ -68,7 +65,6 @@ func typeRoundTrip[V any](f typeFixture, name, sqlType string, kind q.PGType[V],
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	// PREPARE survives rollback when a pooled connection is reused.
 	stmt, err := tx.PrepareContext(t.Context(), f.view.Definition().Statements[name+".call"])
 	require.NoError(t, err)
 	var oidMatches bool

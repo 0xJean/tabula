@@ -11,8 +11,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// Internal aliases to planrt so plan files stay concise while public
-// signatures expose tabula.* types directly.
 type (
 	catalogType             = planrt.CatalogType
 	physicalName            = planrt.PhysicalName
@@ -27,30 +25,22 @@ type (
 	column[T any]           = planrt.Column[T]
 )
 
-// Bool declares PostgreSQL boolean.
 func Bool() tabula.PGType[bool] { return tabula.CatalogType[bool]("pg_catalog", "bool", nil) }
 
-// Int4 declares PostgreSQL integer.
 func Int4() tabula.PGType[int32] { return tabula.CatalogType[int32]("pg_catalog", "int4", nil) }
 
-// Int8 declares PostgreSQL bigint.
 func Int8() tabula.PGType[int64] { return tabula.CatalogType[int64]("pg_catalog", "int8", nil) }
 
-// Text declares PostgreSQL text.
 func Text() tabula.PGType[string] { return tabula.CatalogType[string]("pg_catalog", "text", nil) }
 
-// Varchar declares PostgreSQL character varying with a column length in characters.
 func Varchar(n int) tabula.PGType[string] { return tabula.Varchar(n) }
 
-// Timestamptz declares PostgreSQL timestamp with time zone.
 func Timestamptz() tabula.PGType[time.Time] {
 	return tabula.CatalogType[time.Time]("pg_catalog", "timestamptz", nil)
 }
 
-// ArrayOf declares a PostgreSQL array of element.
 func ArrayOf[V any](element tabula.PGType[V]) tabula.PGType[[]V] { return tabula.ArrayOf(element) }
 
-// ArrayOfNullable declares a one-dimensional array with nullable elements.
 func ArrayOfNullable[V any](element tabula.PGType[V]) tabula.PGType[[]*V] {
 	return tabula.ArrayOfNullable(element)
 }

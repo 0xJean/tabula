@@ -98,7 +98,6 @@ func TestTableLayoutRejectsInvalidDeclarations(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, layout)
 	}
-	// An unknown named scalar can be left out of a narrow read.
 	layout := MapTable(table)
 	src := layout.As("i")
 	unused := table.Definition()

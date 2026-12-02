@@ -226,7 +226,6 @@ func comparableScalar(t catalogType, ordered bool) bool {
 	return t.Name != "json"
 }
 
-// TypedNull declares a SQL NULL with an exact catalog type, without an input.
 func TypedNull[V any](kind tabula.PGType[V]) Expr[V] {
 	return scalarResult(kind, scalarNode{syntax: scalarNull, name: "NULL", nulls: nullAlways})
 }
@@ -254,36 +253,26 @@ func sameTypeOperator[V any](op string, result tabula.PGType[V], a, b Expr[V], n
 	return scalarResult(result, n)
 }
 
-// --- Arithmetic ---
-
-// Plus adds operands only when PostgreSQL returns their declared type.
 func Plus[V any](a, b Expr[V]) Expr[V] { return PlusAs(a.kind, a, b) }
 
-// Minus subtracts operands only when PostgreSQL returns their declared type.
 func Minus[V any](a, b Expr[V]) Expr[V] { return MinusAs(a.kind, a, b) }
 
-// Times multiplies operands only when PostgreSQL returns their declared type.
 func Times[V any](a, b Expr[V]) Expr[V] { return TimesAs(a.kind, a, b) }
 
-// Divide divides operands with native PostgreSQL semantics.
 func Divide[V any](a, b Expr[V]) Expr[V] { return DivideAs(a.kind, a, b) }
 
-// PlusAs selects a checked native addition overload and its exact result type.
 func PlusAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R] {
 	return arithmetic(result, "+", a.scalarOperand(), b.scalarOperand())
 }
 
-// MinusAs selects a checked native subtraction overload and exact result type.
 func MinusAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R] {
 	return arithmetic(result, "-", a.scalarOperand(), b.scalarOperand())
 }
 
-// TimesAs selects a checked native multiplication overload and exact result type.
 func TimesAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R] {
 	return arithmetic(result, "*", a.scalarOperand(), b.scalarOperand())
 }
 
-// DivideAs selects a checked native division overload and exact result type.
 func DivideAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R] {
 	return arithmetic(result, "/", a.scalarOperand(), b.scalarOperand())
 }
@@ -331,9 +320,6 @@ func arithmeticResult(op string, a, b catalogType) string {
 	return ""
 }
 
-// --- Arrays & Conditionals ---
-
-// ArrayExpr constructs a nonempty one-dimensional array.
 func ArrayExpr[V any](first Expr[V], rest ...Expr[V]) Expr[[]V] {
 	var result tabula.PGType[[]V]
 	if typeID(first.kind).GoType != nil && typeID(first.kind).Element == nil {
@@ -342,7 +328,6 @@ func ArrayExpr[V any](first Expr[V], rest ...Expr[V]) Expr[[]V] {
 	return ArrayExprAs(result, first, rest...)
 }
 
-// ArrayExprAs constructs an array with an explicit result mapping.
 func ArrayExprAs[R, V any](result tabula.PGType[R], first Expr[V], rest ...Expr[V]) Expr[R] {
 	n := scalarNode{syntax: scalarArray, name: "ARRAY", args: scalarOperands(first, rest), nulls: nullNever}
 	if typeID(result).Element == nil || !sameSQLType(*typeID(result).Element, typeID(first.kind)) {
@@ -356,7 +341,6 @@ func ArrayExprAs[R, V any](result tabula.PGType[R], first Expr[V], rest ...Expr[
 	return scalarResult(result, n)
 }
 
-// ArrayCat concatenates arrays with matching element types.
 func ArrayCat[V any](a, b Expr[[]V]) Expr[[]V] {
 	v := sameTypeOperator("||", a.kind, a, b, nullAll)
 	if typeID(a.kind).Element == nil {
@@ -367,7 +351,6 @@ func ArrayCat[V any](a, b Expr[[]V]) Expr[[]V] {
 	return v
 }
 
-// Cardinality returns the total element count of an array.
 func Cardinality[A any](array Expr[A]) Expr[int32] {
 	n := scalarNode{name: "cardinality", args: scalarArgs(array), functions: []string{"pg_catalog.cardinality(anyarray)"}}
 	if typeID(array.kind).Element == nil || !reviewedType(typeID(array.kind)) {
@@ -376,7 +359,6 @@ func Cardinality[A any](array Expr[A]) Expr[int32] {
 	return scalarResult(Int4(), n)
 }
 
-// ArrayRemove removes every matching element using null-aware equality.
 func ArrayRemove[A, V any](array Expr[A], element Expr[V]) Expr[A] {
 	n := scalarNode{name: "array_remove", args: scalarArgs(array, element), nulls: nullFirst,
 		functions: []string{"pg_catalog.array_remove(anycompatiblearray,anycompatible)"}}
@@ -398,16 +380,12 @@ func arrayPredicate[A any](op string, a, b Expr[A]) Pred {
 	return scalarResult(Bool(), n)
 }
 
-// ArrayContains tests containment with @>.
 func ArrayContains[A any](a, b Expr[A]) Pred { return arrayPredicate("@>", a, b) }
 
-// ArrayContainedBy tests containment with <@.
 func ArrayContainedBy[A any](a, b Expr[A]) Pred { return arrayPredicate("<@", a, b) }
 
-// ArrayOverlaps tests overlap with &&.
 func ArrayOverlaps[A any](a, b Expr[A]) Pred { return arrayPredicate("&&", a, b) }
 
-// NotEqualAll uses native <> ALL.
 func NotEqualAll[V, A any](value Expr[V], array Expr[A]) Pred {
 	n := scalarNode{syntax: scalarAll, name: "<> ALL", args: scalarArgs(value, array), nulls: nullAlways}
 	if !arrayElementMatches(typeID(array.kind), typeID(value.kind)) {
@@ -416,22 +394,18 @@ func NotEqualAll[V, A any](value Expr[V], array Expr[A]) Pred {
 	return scalarResult(Bool(), n)
 }
 
-// Coalesce returns the first non-NULL operand.
 func Coalesce[V any](first Expr[V], rest ...Expr[V]) Expr[V] {
 	return conditional("COALESCE", first, rest, nullAll, false)
 }
 
-// Greatest returns the greatest non-NULL operand using native ordering.
 func Greatest[V any](first Expr[V], rest ...Expr[V]) Expr[V] {
 	return conditional("GREATEST", first, rest, nullAll, true)
 }
 
-// Least returns the least non-NULL operand using native ordering.
 func Least[V any](first Expr[V], rest ...Expr[V]) Expr[V] {
 	return conditional("LEAST", first, rest, nullAll, true)
 }
 
-// NullIf returns SQL NULL when its operands compare equal, or the first value.
 func NullIf[V any](a, b Expr[V]) Expr[V] {
 	v := conditional("NULLIF", a, []Expr[V]{b}, nullAlways, true)
 	if typeID(a.kind).Element != nil && !statementStableScalar(a.part) {
@@ -470,27 +444,21 @@ func conditional[V any](name string, first Expr[V], rest []Expr[V], nulls scalar
 	return scalarResult(first.kind, n)
 }
 
-// CaseArm pairs a boolean condition with a result. Construct arms with When.
 type CaseArm[V any] struct {
 	condition Pred
 	value     Expr[V]
 }
 
-// When declares one typed CASE arm.
 func When[V any](condition Pred, value Expr[V]) CaseArm[V] { return CaseArm[V]{condition, value} }
 
-// CaseExpr is a CASE declaration awaiting its explicit fallback.
 type CaseExpr[V any] struct{ arms []CaseArm[V] }
 
-// Case starts a conditional expression with at least one arm.
 func Case[V any](first CaseArm[V], rest ...CaseArm[V]) CaseExpr[V] {
 	return CaseExpr[V]{append([]CaseArm[V]{first}, rest...)}
 }
 
-// Else supplies the fallback.
 func (c CaseExpr[V]) Else(value Expr[V]) Expr[V] { return c.finish(value) }
 
-// ElseNull supplies a typed SQL NULL fallback.
 func (c CaseExpr[V]) ElseNull() Expr[V] {
 	var kind tabula.PGType[V]
 	if len(c.arms) > 0 {
@@ -514,8 +482,6 @@ func (c CaseExpr[V]) finish(otherwise Expr[V]) Expr[V] {
 	return scalarResult(otherwise.kind, n)
 }
 
-// --- Text, Binary, Hash & Network ---
-
 func textOperand(v scalarOperand) scalarOperand {
 	if nativeType(v.kind, "text") {
 		return v
@@ -531,16 +497,12 @@ func textUnary[V ~string](name string, value Expr[V]) Expr[string] {
 	return checkedCall(Text(), name, nullStrict, expressionImmutable, []string{"text"}, textOperand(value.scalarOperand()))
 }
 
-// Lower converts text to lower case under its collation.
 func Lower[V ~string](value Expr[V]) Expr[string] { return textUnary("lower", value) }
 
-// Upper converts text to upper case under its collation.
 func Upper[V ~string](value Expr[V]) Expr[string] { return textUnary("upper", value) }
 
-// Trim removes spaces from both ends using pg_catalog.btrim(text).
 func Trim[V ~string](value Expr[V]) Expr[string] { return BTrim(value) }
 
-// BTrim trims spaces, or the supplied set of characters, from both ends.
 func BTrim[V ~string](value Expr[V], characters ...Expr[string]) Expr[string] {
 	args, types := []scalarOperand{textOperand(value.scalarOperand())}, []string{"text"}
 	for _, v := range characters {
@@ -552,12 +514,10 @@ func BTrim[V ~string](value Expr[V], characters ...Expr[string]) Expr[string] {
 	return checkedCall(Text(), "btrim", nullStrict, expressionImmutable, types, args...)
 }
 
-// Length counts characters and returns PostgreSQL int4.
 func Length[V ~string](value Expr[V]) Expr[int32] {
 	return checkedCall(Int4(), "length", nullStrict, expressionImmutable, []string{"text"}, textOperand(value.scalarOperand()))
 }
 
-// Substr selects characters with one-based int4 positions and an optional count.
 func Substr[V ~string](value Expr[V], start Expr[int32], count ...Expr[int32]) Expr[string] {
 	args, types := []scalarOperand{textOperand(value.scalarOperand()), start.scalarOperand()}, []string{"text", "int4"}
 	for _, v := range count {
@@ -569,13 +529,11 @@ func Substr[V ~string](value Expr[V], start Expr[int32], count ...Expr[int32]) E
 	return checkedCall(Text(), "substr", nullStrict, expressionImmutable, types, args...)
 }
 
-// StartsWith tests a text prefix, preserving SQL NULL.
 func StartsWith[A, B ~string](value Expr[A], prefix Expr[B]) Pred {
 	return checkedCall(Bool(), "starts_with", nullStrict, expressionImmutable, []string{"text", "text"},
 		textOperand(value.scalarOperand()), textOperand(prefix.scalarOperand()))
 }
 
-// RegexpReplace replaces matches using the PostgreSQL 14 3- or 4-arg overload.
 func RegexpReplace[V ~string](value Expr[V], pattern, replacement Expr[string], flags ...Expr[string]) Expr[string] {
 	args := []scalarOperand{textOperand(value.scalarOperand()), textOperand(pattern.scalarOperand()), textOperand(replacement.scalarOperand())}
 	types := []string{"text", "text", "text"}
@@ -593,38 +551,31 @@ func regex[A, B ~string](op string, value Expr[A], pattern Expr[B]) Pred {
 		args: []scalarOperand{textOperand(value.scalarOperand()), textOperand(pattern.scalarOperand())}})
 }
 
-// RegexpMatch applies ~.
 func RegexpMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred {
 	return regex("~", value, pattern)
 }
 
-// RegexpIMatch applies ~*.
 func RegexpIMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred {
 	return regex("~*", value, pattern)
 }
 
-// RegexpNotMatch applies !~.
 func RegexpNotMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred {
 	return regex("!~", value, pattern)
 }
 
-// RegexpNotIMatch applies !~*.
 func RegexpNotIMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred {
 	return regex("!~*", value, pattern)
 }
 
-// TextCat concatenates two text operands strictly.
 func TextCat[A, B ~string](a Expr[A], b Expr[B]) Expr[string] {
 	return scalarResult(Text(), scalarNode{syntax: scalarOperator, name: "||",
 		args: []scalarOperand{textOperand(a.scalarOperand()), textOperand(b.scalarOperand())}})
 }
 
-// ByteaCat concatenates byte strings, preserving SQL NULL.
 func ByteaCat(a, b Expr[[]byte]) Expr[[]byte] {
 	return sameTypeOperator("||", tabula.CatalogType[[]byte]("pg_catalog", "bytea", nil), a, b, nullStrict)
 }
 
-// Concat converts reviewed built-in values to text and skips SQL NULL values.
 func Concat(first Scalar, rest ...Scalar) Expr[string] {
 	args := scalarArgs(append([]Scalar{first}, rest...)...)
 	n := scalarNode{name: "concat", args: args, nulls: nullNever, stability: expressionStable,
@@ -637,7 +588,6 @@ func Concat(first Scalar, rest ...Scalar) Expr[string] {
 	return scalarResult(Text(), n)
 }
 
-// EncodeFormat selects one of PostgreSQL's built-in byte encodings.
 type EncodeFormat uint8
 
 const (
@@ -646,7 +596,6 @@ const (
 	Escape
 )
 
-// ConvertTo encodes text using a bound PostgreSQL encoding name.
 func ConvertTo[V ~string](value Expr[V], encoding Expr[string]) Expr[[]byte] {
 	arg := textOperand(encoding.scalarOperand())
 	kind := typeID(tabula.CatalogType[string]("pg_catalog", "name", nil))
@@ -655,7 +604,6 @@ func ConvertTo[V ~string](value Expr[V], encoding Expr[string]) Expr[[]byte] {
 		[]string{"text", "name"}, textOperand(value.scalarOperand()), encoded)
 }
 
-// Encode renders bytea in the selected closed format.
 func Encode(value Expr[[]byte], format EncodeFormat) Expr[string] {
 	names := [...]string{"", "hex", "base64", "escape"}
 	var name string
@@ -671,19 +619,16 @@ func Encode(value Expr[[]byte], format EncodeFormat) Expr[string] {
 	return v
 }
 
-// SHA256 hashes bytea using PostgreSQL's core sha256(bytea) function.
 func SHA256(value Expr[[]byte]) Expr[[]byte] {
 	return checkedCall(tabula.CatalogType[[]byte]("pg_catalog", "bytea", nil), "sha256", nullStrict, expressionImmutable,
 		[]string{"bytea"}, value.scalarOperand())
 }
 
-// HashTextExtended returns PostgreSQL's native seeded text hash as int8.
 func HashTextExtended[T, S any](value Expr[T], seed Expr[S]) Expr[int64] {
 	return checkedCall(Int8(), "hashtextextended", nullStrict, expressionImmutable, []string{"text", "int8"},
 		textOperand(value.scalarOperand()), seed.scalarOperand())
 }
 
-// Host returns the address of an exact PostgreSQL inet value as text.
 func Host[V any](value Expr[V]) Expr[string] {
 	n := scalarNode{name: "host", args: scalarArgs(value), functions: []string{"pg_catalog.host(inet)"}}
 	if !nativeType(typeID(value.kind), "inet") {
@@ -692,9 +637,6 @@ func Host[V any](value Expr[V]) Expr[string] {
 	return scalarResult(Text(), n)
 }
 
-// --- Temporal & UUID ---
-
-// DatePart is a closed EXTRACT or date_trunc unit.
 type DatePart uint8
 
 const (
@@ -735,26 +677,21 @@ func grammarText(value string) scalarOperand {
 	return scalarOperand{part: scalarNode{syntax: scalarKeyword, name: "'" + value + "'", result: kind, nulls: nullNever}, kind: kind}
 }
 
-// Now returns the PostgreSQL transaction start instant.
 func Now() Expr[time.Time] {
 	return checkedCall(Timestamptz(), "now", nullNever, expressionStable, nil)
 }
 
-// CurrentTimestamp returns CURRENT_TIMESTAMP, stable within the transaction.
 func CurrentTimestamp() Expr[time.Time] {
 	return scalarResult(Timestamptz(), scalarNode{syntax: scalarKeyword, name: "CURRENT_TIMESTAMP", nulls: nullNever, stability: expressionStable})
 }
 
-// CurrentDate returns CURRENT_DATE in the session time zone.
 func CurrentDate() Expr[time.Time] {
 	return scalarResult(tabula.CatalogType[time.Time]("pg_catalog", "date", nil), scalarNode{
 		syntax: scalarKeyword, name: "CURRENT_DATE", nulls: nullNever, stability: expressionStable})
 }
 
-// DateTrunc truncates timestamp, timestamptz or interval, preserving its type.
 func DateTrunc[V any](unit DatePart, value Expr[V]) Expr[V] { return dateTrunc(unit, value, nil) }
 
-// DateTruncAt truncates timestamptz in an explicit, bound time zone.
 func DateTruncAt(unit DatePart, value Expr[time.Time], zone Expr[string]) Expr[time.Time] {
 	a := textOperand(zone.scalarOperand())
 	return dateTrunc(unit, value, &a)
@@ -792,7 +729,6 @@ func withPGCatalogName[V any](kind tabula.PGType[V], name string) tabula.PGType[
 	return out
 }
 
-// Timezone converts timestamp to timestamptz and vice versa, or preserves timetz.
 func Timezone[V any](zone Expr[string], value Expr[V]) Expr[V] {
 	kind := value.kind
 	switch {
@@ -814,7 +750,6 @@ func Timezone[V any](zone Expr[string], value Expr[V]) Expr[V] {
 	return v
 }
 
-// Extract returns the selected numeric field.
 func Extract[R, V any](result tabula.PGType[R], unit DatePart, value Expr[V]) Expr[R] {
 	stability := expressionImmutable
 	if nativeType(typeID(value.kind), "timestamptz") {
@@ -847,7 +782,6 @@ func extractUnit(unit DatePart, kind catalogType) bool {
 	}
 }
 
-// ToChar formats a native temporal or numeric value.
 func ToChar[V any](value Expr[V], format Expr[string]) Expr[string] {
 	arg := value.scalarOperand()
 	if nativeType(arg.kind, "date") {
@@ -864,12 +798,10 @@ func ToChar[V any](value Expr[V], format Expr[string]) Expr[string] {
 	return v
 }
 
-// GenRandomUUID generates a non-null UUID as string.
 func GenRandomUUID() Expr[string] {
 	return GenRandomUUIDAs(tabula.CatalogType[string]("pg_catalog", "uuid", nil))
 }
 
-// GenRandomUUIDAs generates a UUID using an explicitly declared result mapping.
 func GenRandomUUIDAs[V any](result tabula.PGType[V]) Expr[V] {
 	n := scalarNode{name: "gen_random_uuid", nulls: nullNever, stability: expressionVolatile, functions: []string{"pg_catalog.gen_random_uuid()"}}
 	if !nativeType(typeID(result), "uuid") {
@@ -877,8 +809,6 @@ func GenRandomUUIDAs[V any](result tabula.PGType[V]) Expr[V] {
 	}
 	return scalarResult(result, n)
 }
-
-// --- JSON / JSONB ---
 
 func jsonOperator[R any](result tabula.PGType[R], op string, document, operand scalarOperand, rhs string, both bool, nulls scalarNullRule) Expr[R] {
 	n := scalarNode{syntax: scalarOperator, name: op, args: []scalarOperand{document, operand}, nulls: nulls}
@@ -913,77 +843,62 @@ func scalarJSONKind(name string) tabula.PGType[json.RawMessage] {
 	})
 }
 
-// JSONGet extracts an object member as json/jsonb.
 func JSONGet[J any, K ~string](document Expr[J], key Expr[K]) Expr[json.RawMessage] {
 	return jsonOperator(jsonResult(document.scalarOperand()), "->", document.scalarOperand(), key.scalarOperand(), "text", true, nullAlways)
 }
 
-// JSONGetAt extracts an array element as json/jsonb.
 func JSONGetAt[J any](document Expr[J], index Expr[int32]) Expr[json.RawMessage] {
 	return jsonOperator(jsonResult(document.scalarOperand()), "->", document.scalarOperand(), index.scalarOperand(), "int4", true, nullAlways)
 }
 
-// JSONGetText extracts an object member as text.
 func JSONGetText[J any, K ~string](document Expr[J], key Expr[K]) Expr[string] {
 	return jsonOperator(Text(), "->>", document.scalarOperand(), key.scalarOperand(), "text", true, nullAlways)
 }
 
-// JSONGetTextAt extracts an array element as text.
 func JSONGetTextAt[J any](document Expr[J], index Expr[int32]) Expr[string] {
 	return jsonOperator(Text(), "->>", document.scalarOperand(), index.scalarOperand(), "int4", true, nullAlways)
 }
 
-// JSONGetPath traverses a text-array path, returning nullable json/jsonb.
 func JSONGetPath[J any](document Expr[J], path Expr[[]string]) Expr[json.RawMessage] {
 	return jsonOperator(jsonResult(document.scalarOperand()), "#>", document.scalarOperand(), path.scalarOperand(), "text[]", true, nullAlways)
 }
 
-// JSONGetTextPath traverses a text-array path, returning nullable text.
 func JSONGetTextPath[J any](document Expr[J], path Expr[[]string]) Expr[string] {
 	return jsonOperator(Text(), "#>>", document.scalarOperand(), path.scalarOperand(), "text[]", true, nullAlways)
 }
 
-// JSONHasKey tests for a top-level JSONB key or string array element.
 func JSONHasKey[J any, K ~string](document Expr[J], key Expr[K]) Pred {
 	return jsonOperator(Bool(), "?", document.scalarOperand(), key.scalarOperand(), "text", false, nullStrict)
 }
 
-// JSONContains tests JSONB containment with @>.
 func JSONContains[A, B any](a Expr[A], b Expr[B]) Pred {
 	return jsonOperator(Bool(), "@>", a.scalarOperand(), b.scalarOperand(), "jsonb", false, nullStrict)
 }
 
-// JSONContainedBy tests JSONB containment with <@.
 func JSONContainedBy[A, B any](a Expr[A], b Expr[B]) Pred {
 	return jsonOperator(Bool(), "<@", a.scalarOperand(), b.scalarOperand(), "jsonb", false, nullStrict)
 }
 
-// JSONBCat concatenates JSONB using ||.
 func JSONBCat[A, B any](a Expr[A], b Expr[B]) Expr[json.RawMessage] {
 	return jsonOperator(scalarJSONKind("jsonb"), "||", a.scalarOperand(), b.scalarOperand(), "jsonb", false, nullStrict)
 }
 
-// JSONBDeleteKey deletes a top-level JSONB key.
 func JSONBDeleteKey[J any, K ~string](document Expr[J], key Expr[K]) Expr[json.RawMessage] {
 	return jsonOperator(scalarJSONKind("jsonb"), "-", document.scalarOperand(), key.scalarOperand(), "text", false, nullStrict)
 }
 
-// JSONBDeleteKeys deletes the supplied top-level JSONB keys.
 func JSONBDeleteKeys[J any](document Expr[J], keys Expr[[]string]) Expr[json.RawMessage] {
 	return jsonOperator(scalarJSONKind("jsonb"), "-", document.scalarOperand(), keys.scalarOperand(), "text[]", false, nullStrict)
 }
 
-// JSONBDeleteAt deletes a JSONB array element.
 func JSONBDeleteAt[J any](document Expr[J], index Expr[int32]) Expr[json.RawMessage] {
 	return jsonOperator(scalarJSONKind("jsonb"), "-", document.scalarOperand(), index.scalarOperand(), "int4", false, nullStrict)
 }
 
-// JSONBDeletePath deletes the value at a text-array path.
 func JSONBDeletePath[J any](document Expr[J], path Expr[[]string]) Expr[json.RawMessage] {
 	return jsonOperator(scalarJSONKind("jsonb"), "#-", document.scalarOperand(), path.scalarOperand(), "text[]", false, nullStrict)
 }
 
-// JSONTypeOf returns the native JSON value kind.
 func JSONTypeOf[J any](document Expr[J]) Expr[string] {
 	name := "jsonb"
 	if nativeType(typeID(document.kind), "json") {
@@ -992,15 +907,12 @@ func JSONTypeOf[J any](document Expr[J]) Expr[string] {
 	return checkedCall(Text(), name+"_typeof", nullStrict, expressionImmutable, []string{name}, document.scalarOperand())
 }
 
-// JSONMember retains a text key and a heterogeneous value for JSONBuildObject.
 type JSONMember struct{ key, value scalarOperand }
 
-// JSONPair declares an object member.
 func JSONPair[K ~string, V any](key Expr[K], value Expr[V]) JSONMember {
 	return JSONMember{key.scalarOperand(), value.scalarOperand()}
 }
 
-// JSONBuildObject selects json_build_object or jsonb_build_object from result.
 func JSONBuildObject[R any](result tabula.PGType[R], pairs ...JSONMember) Expr[R] {
 	name := typeID(result).Name + "_build_object"
 	n := scalarNode{name: name, nulls: nullNever, stability: expressionStable}

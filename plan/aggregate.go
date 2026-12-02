@@ -10,8 +10,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// aggregateCall represents one PostgreSQL aggregate invocation and its optional
-// DISTINCT, ORDER BY, and FILTER modifiers.
 type aggregateCall struct {
 	fn          string
 	args        []scalarOperand
@@ -30,8 +28,6 @@ func (a aggregateCall) expressionTraits() expressionTraits {
 		identity:  "aggregate/" + a.fn + "/" + a.result.Qualified() + "/" + strconv.FormatBool(a.star) + "/" + strconv.FormatBool(a.distinct),
 		aggregate: true,
 	}
-	// JSON's polymorphic conversion is catalog-STABLE. An unspecified input
-	// order also cannot establish a reproducible result cursor.
 	if a.fn == "json_agg" || a.fn == "jsonb_agg" || (a.fn == "string_agg" || a.fn == "array_agg") && len(a.order) == 0 {
 		t.stability = expressionStable
 	}
@@ -50,35 +46,28 @@ func (a aggregateCall) expressionTraits() expressionTraits {
 	return t
 }
 
-// CountAll counts all rows, including those with NULL values.
 func CountAll() Expr[int64] {
 	return Expr[int64]{aggregateCall{fn: "count", star: true, valid: true, result: typeID(Int8())}, Int8(), false}
 }
 
-// CountOf counts non-null values of the input expression.
 func CountOf[V any](f Expr[V]) Expr[int64] {
 	return Expr[int64]{aggregateCall{fn: "count", args: []scalarOperand{f.scalarOperand()}, valid: f.part != nil, result: typeID(Int8())}, Int8(), false}
 }
 
-// CountDistinct counts distinct non-NULL values using their native equality.
 func CountDistinct[V any](value Expr[V]) Expr[int64] { return DistinctInputs(CountOf(value)) }
 
-// MinOf computes the minimum of an expression. Empty or all-NULL input yields NULL.
 func MinOf[V any](f Expr[V]) Expr[V] {
 	return Expr[V]{aggregateCall{fn: "min", args: []scalarOperand{f.scalarOperand()}, valid: f.part != nil, result: typeID(f.kind)}, f.kind, true}
 }
 
-// MaxOf computes the maximum of an expression, with the same NULL contract as MinOf.
 func MaxOf[V any](f Expr[V]) Expr[V] {
 	return Expr[V]{aggregateCall{fn: "max", args: []scalarOperand{f.scalarOperand()}, valid: f.part != nil, result: typeID(f.kind)}, f.kind, true}
 }
 
-// SumOf sums a numeric or interval expression with its exact PostgreSQL result type.
 func SumOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R] {
 	return numericAggregate("sum", f, result)
 }
 
-// AvgOf averages a numeric or interval expression with its exact PostgreSQL result type.
 func AvgOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R] {
 	return numericAggregate("avg", f, result)
 }
@@ -106,7 +95,6 @@ func numericAggregate[V, R any](fn string, f Expr[V], result tabula.PGType[R]) E
 	return Expr[R]{aggregateCall{fn: fn, args: []scalarOperand{f.scalarOperand()}, valid: valid, result: typeID(result)}, result, true}
 }
 
-// FilterWhere applies SQL FILTER to one aggregate.
 func FilterWhere[V any](aggregate Expr[V], condition Pred) Expr[V] {
 	a := modifiedAggregate(aggregate.part)
 	if a.filter != nil {
@@ -117,7 +105,6 @@ func FilterWhere[V any](aggregate Expr[V], condition Pred) Expr[V] {
 	return aggregate
 }
 
-// DistinctInputs removes duplicate argument tuples before aggregation.
 func DistinctInputs[V any](aggregate Expr[V]) Expr[V] {
 	a := modifiedAggregate(aggregate.part)
 	if a.distinct {
@@ -128,7 +115,6 @@ func DistinctInputs[V any](aggregate Expr[V]) Expr[V] {
 	return aggregate
 }
 
-// AggregateOrder declares input order for string, array or JSON aggregation.
 func AggregateOrder[V any](aggregate Expr[V], first RowTerm, rest ...RowTerm) Expr[V] {
 	a := modifiedAggregate(aggregate.part)
 	if len(a.order) != 0 {
@@ -147,12 +133,10 @@ func modifiedAggregate(part expressionPart) aggregateCall {
 	return a
 }
 
-// StringAgg concatenates non-NULL text values with the bound text delimiter.
 func StringAgg[A, B ~string](value Expr[A], delimiter Expr[B]) Expr[string] {
 	return newAggregate("string_agg", Text(), value.scalarOperand(), delimiter.scalarOperand())
 }
 
-// ArrayAgg collects non-NULL scalar elements using the declared array codec.
 func ArrayAgg[V any](element Expr[V]) Expr[[]V] {
 	if typeID(element.kind).GoType == nil || typeID(element.kind).Element != nil {
 		return Expr[[]V]{part: aggregateCall{err: fmt.Errorf("tabula: ArrayAgg needs a declared scalar element")}}
@@ -160,12 +144,10 @@ func ArrayAgg[V any](element Expr[V]) Expr[[]V] {
 	return ArrayAggAs(ArrayOf(element.kind), element)
 }
 
-// ArrayAggAs collects scalar elements into the exact declared array type.
 func ArrayAggAs[R, V any](result tabula.PGType[R], element Expr[V]) Expr[R] {
 	return newAggregate("array_agg", result, element.scalarOperand())
 }
 
-// JSONAgg collects typed values into a declared json or jsonb result codec.
 func JSONAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R] {
 	fn := "json_agg"
 	if typeID(result).Name == "jsonb" {
@@ -174,15 +156,12 @@ func JSONAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R] {
 	return newAggregate(fn, result, value.scalarOperand())
 }
 
-// JSONBAgg is JSONAgg restricted to a declared pg_catalog.jsonb result.
 func JSONBAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R] {
 	return newAggregate("jsonb_agg", result, value.scalarOperand())
 }
 
-// BoolOr reports whether any non-NULL input is true.
 func BoolOr(value Pred) Expr[bool] { return newAggregate("bool_or", Bool(), value.scalarOperand()) }
 
-// BoolAnd reports whether every non-NULL input is true.
 func BoolAnd(value Pred) Expr[bool] { return newAggregate("bool_and", Bool(), value.scalarOperand()) }
 
 func newAggregate[R any](fn string, result tabula.PGType[R], args ...scalarOperand) Expr[R] {
@@ -358,9 +337,6 @@ func (a aggregateCall) signature() string {
 	return "pg_catalog." + a.fn + "(" + strings.Join(args, ",") + ")"
 }
 
-// --- Grouping & Comparability ---
-
-// resultComparable admits only closed native equality and ordering families.
 func resultComparable(t catalogType) bool {
 	if t.Element != nil {
 		return resultComparable(*t.Element)

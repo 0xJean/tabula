@@ -13,47 +13,32 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// TraceInfo identifies one statement execution for Tracer and Metrics hooks.
-// Statement keys double as span names and metric labels.
 type TraceInfo struct {
-	Key    string
-	Table  string
-	Action string
-	Scope  string
-	Role   string
-	// RawErrorDiagnostics permits the tracer to record the original error text.
+	Key                 string
+	Table               string
+	Action              string
+	Scope               string
+	Role                string
 	RawErrorDiagnostics bool
 }
 
-// Tracer starts and ends a span around each statement execution. Passed
-// explicitly via RegistryConfig.Tracer or RunnerOptions.Tracer; nil disables tracing.
-// Finish receives a diagnostic with the error class and SQLSTATE by default.
-// With RawErrorDiagnostics enabled it receives the original error.
 type Tracer interface {
 	Start(ctx context.Context, info TraceInfo) (context.Context, func(rows int64, err error))
 }
 
-// Metrics observes latency, row count, and error class for each statement
-// execution. Passed explicitly via RegistryConfig.Metrics or RunnerOptions.Metrics; nil disables metrics.
 type Metrics interface {
 	Observe(ctx context.Context, info TraceInfo, duration time.Duration, rows int64, errClass ErrorClass)
 }
 
-// ObserveMask identifies which observability signals a runner session handles
-// itself so that a Registry skips duplicate emissions for those signals.
 type ObserveMask uint8
 
 const (
 	ObserveTrace ObserveMask = 1 << iota
 	ObserveMetrics
 	ObserveLog
-	// ObserveTag indicates the session tags statements with SQL comments and
-	// needs StatementMeta propagated on the context even without other hooks.
 	ObserveTag
 )
 
-// StatementMeta carries descriptor statement metadata from a Table or SQL
-// binding down to a session-level Observer via context.
 type StatementMeta struct {
 	Key        string
 	Table      string
@@ -68,8 +53,6 @@ type StatementMeta struct {
 
 type stmtMetaKey struct{}
 
-// WithStatementMeta attaches descriptor statement metadata to ctx for a
-// session-level Observer to consume.
 func WithStatementMeta(ctx context.Context, meta StatementMeta) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -77,8 +60,6 @@ func WithStatementMeta(ctx context.Context, meta StatementMeta) context.Context 
 	return context.WithValue(ctx, stmtMetaKey{}, meta)
 }
 
-// StatementMetaFrom extracts descriptor statement metadata previously attached
-// with WithStatementMeta.
 func StatementMetaFrom(ctx context.Context) (StatementMeta, bool) {
 	if ctx == nil {
 		return StatementMeta{}, false
@@ -87,8 +68,6 @@ func StatementMetaFrom(ctx context.Context) (StatementMeta, bool) {
 	return m, ok
 }
 
-// traceDiagnostic carries only classifier output across the telemetry boundary.
-// The optional category is a fixed Tabula sentinel, never a driver error.
 type traceDiagnostic struct {
 	class    ErrorClass
 	state    string
@@ -227,23 +206,16 @@ func (s opSpan[S]) finish(
 	})
 }
 
-// ObserverConfig configures a session-level Observer shared by driver runners.
 type ObserverConfig struct {
-	// RawErrorDiagnostics passes original errors to the statement tracer. Driver
-	// messages can contain bound values. The default traces the class and SQLSTATE.
 	RawErrorDiagnostics bool
 	Role                string
 	Tracer              Tracer
 	Metrics             Metrics
 	Log                 LogConfig
-	// Sanitize supplies reviewed log text for errors. The default is the error class.
-	Sanitize      func(error) string
-	TagStatements bool
+	Sanitize            func(error) string
+	TagStatements       bool
 }
 
-// Observer implements session-level tracing, metrics, structured logging and
-// optional SQL comment tagging for both descriptor statements and hand-written
-// inline SQL.
 type Observer struct {
 	rawErrorDiagnostics bool
 	role                string
@@ -255,8 +227,6 @@ type Observer struct {
 	signals             ObserveMask
 }
 
-// NewObserver constructs a session-level Observer from cfg. Returns nil when no
-// observability signal or statement tagging is configured.
 func NewObserver(cfg ObserverConfig) *Observer {
 	var signals ObserveMask
 	if cfg.Tracer != nil {
@@ -291,7 +261,6 @@ func NewObserver(cfg ObserverConfig) *Observer {
 	}
 }
 
-// Signals reports which observability signals this Observer owns.
 func (o *Observer) Signals() ObserveMask {
 	if o == nil {
 		return 0
@@ -299,9 +268,6 @@ func (o *Observer) Signals() ObserveMask {
 	return o.signals
 }
 
-// TagSQL returns query prefixed with `/* tabula:<key> */ ` when TagStatements
-// is enabled. Key comes from descriptor metadata when present or from the
-// normalized inline SQL fingerprint otherwise.
 func (o *Observer) TagSQL(ctx context.Context, query string) string {
 	if o == nil || !o.tagSQL {
 		return query
@@ -312,7 +278,6 @@ func (o *Observer) TagSQL(ctx context.Context, query string) string {
 	return TagSQL(query, "tabula.inline."+SQLFingerprint(query))
 }
 
-// TagSQL prefixes query with a sanitized `/* tabula:<key> */ ` comment.
 func TagSQL(query, key string) string {
 	if key == "" {
 		return query
@@ -322,8 +287,6 @@ func TagSQL(query, key string) string {
 	return "/* tabula:" + safe + " */ " + query
 }
 
-// Start begins observing one session-level statement execution and returns the
-// updated context plus a finish callback that records row count and error.
 func (o *Observer) Start(ctx context.Context, scopeLabel, query string, args []any) (context.Context, func(rows int64, err error)) {
 	if o == nil || o.signals == 0 {
 		return ctx, func(int64, error) {}
@@ -392,9 +355,6 @@ func (o *Observer) Start(ctx context.Context, scopeLabel, query string, args []a
 	}
 }
 
-// SQLFingerprint returns a stable 12-character hex fingerprint of normalized
-// PostgreSQL text. Literal values, numeric constants and numbered parameters
-// are replaced by "?" so argument values never enter the fingerprint.
 func SQLFingerprint(query string) string {
 	var buf [128]pgstmt.Token
 	toks, _ := pgstmt.LexInto(buf[:0], query, false)
@@ -468,8 +428,6 @@ func isNumericLiteral(s string) bool {
 	return true
 }
 
-// SQLAction infers a low-cardinality verb label from query for inline SQL
-// telemetry ("select", "insert", "update", "delete", "merge", "values", "table", "with", or "sql").
 func SQLAction(query string) string {
 	var buf [128]pgstmt.Token
 	toks, _ := pgstmt.LexInto(buf[:0], query, false)

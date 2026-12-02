@@ -32,10 +32,6 @@ func cloneOwner(maintenanceOID, oid int64, name, base string) (string, bool) {
 	return login, ok && validLoginName.MatchString(login)
 }
 
-// PruneClones removes abandoned CloneWithLease databases owned by this
-// maintenance database. A live lease or any connection preserves the clone.
-// A positive maxIdle starts at the first observed idle sweep; zero requests
-// immediate cleanup. It returns names removed by this call and any errors.
 func (f Fixture) PruneClones(ctx context.Context, maxIdle time.Duration) ([]string, error) {
 	return f.pruneWithConn(ctx, maxIdle, "clone", func(conn *sql.Conn) ([]string, error) {
 		return pruneClones(ctx, conn, maxIdle)
@@ -69,8 +65,6 @@ func pruneClones(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) ([]
 }
 
 func (c leasedClone) prune(ctx context.Context, conn *sql.Conn, maxIdle time.Duration) (dropped bool, err error) {
-	// Acquire in this order. The original login or another pruner can hold
-	// the first lock. Explicit Database.Drop takes only the second lock.
 	for _, key := range []string{c.login, c.name} {
 		var locked bool
 		locked, err = tryExclusive(ctx, conn, key)
@@ -105,8 +99,6 @@ func (c leasedClone) prune(ctx context.Context, conn *sql.Conn, maxIdle time.Dur
 	if !eligible {
 		return false, nil
 	}
-	// A client can connect after the activity check. Let PostgreSQL arbitrate
-	// this race; a host Backend.Drop may use FORCE and disconnect that client.
 	_, err = conn.ExecContext(ctx, "DROP DATABASE "+quoteLoginIdent(c.name))
 	if tabula.SQLState(err) == "55006" {
 		if comment != base {

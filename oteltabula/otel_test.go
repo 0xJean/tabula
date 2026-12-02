@@ -35,7 +35,6 @@ func TestTracerRecordsSuccessAndErrorSpans(t *testing.T) {
 		oteltabula.WithAttributes(attribute.String("db.namespace", "appdb")),
 	)
 
-	// 1. Successful statement span.
 	info := tabula.TraceInfo{
 		Key:    "items.list",
 		Table:  "items",
@@ -47,7 +46,6 @@ func TestTracerRecordsSuccessAndErrorSpans(t *testing.T) {
 	end(4, nil)
 	require.NotNil(t, ctx)
 
-	// 2. Failed statement span with SQLSTATE + default empty name fallback.
 	_, endErr := tr.Start(t.Context(), tabula.TraceInfo{
 		Action: "insert",
 		Role:   "scope_writer",
@@ -85,7 +83,6 @@ func TestTracerRecordsSuccessAndErrorSpans(t *testing.T) {
 	require.Equal(t, "exception", events[0].Name)
 	require.Equal(t, []attribute.KeyValue{attribute.String("exception.type", string(tabula.ClassUnique))}, events[0].Attributes)
 
-	// Nil provider falls back to global provider cleanly.
 	_, endDefault := oteltabula.NewTracer(nil).Start(t.Context(), info)
 	endDefault(-1, nil)
 }
@@ -109,7 +106,6 @@ func TestMetricsRecordsHistogramAndCounter(t *testing.T) {
 		Scope:  "t-1",
 	}
 	m.Observe(t.Context(), info, 25*time.Millisecond, 3, "")
-	// Different tenant scope and inline key must aggregate into the same low-cardinality series.
 	infoOtherTenant := info
 	infoOtherTenant.Scope = "t-2"
 	infoOtherTenant.Key = "tabula.inline.fedcba987654"
@@ -152,7 +148,6 @@ func TestMetricsRecordsHistogramAndCounter(t *testing.T) {
 	require.Equal(t, int64(3), total)
 	require.True(t, sawRLS)
 
-	// Works end-to-end through tabula.Observer.
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
@@ -167,7 +162,6 @@ func TestMetricsRecordsHistogramAndCounter(t *testing.T) {
 	require.Len(t, sr.Ended(), 1)
 	require.Equal(t, codes.Error, sr.Ended()[0].Status().Code)
 
-	// Nil meter provider falls back cleanly.
 	_, err = oteltabula.NewMetrics(nil)
 	require.NoError(t, err)
 }

@@ -152,7 +152,6 @@ func (e *errSession) EachAuthorized(ctx context.Context, call AuthorizedStatemen
 }
 
 func TestLoggingSpec(t *testing.T) {
-	// Deterministic clock: each call advances by step.
 	var (
 		base = time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 		step = 10 * time.Millisecond
@@ -197,12 +196,10 @@ func TestLoggingSpec(t *testing.T) {
 	sess := &errSession{fakeSession: fakeSession{tenant: "t-9", execRows: 1}}
 	rows := tbl.Bind(sess)
 
-	// 1. LogOff: nothing reaches the handler, even on error.
 	sess.execErr = pgStateErr{"23505", "dup key secret_val"}
 	require.ErrorIs(t, rows.Insert(t.Context(), &secretRow{ID: 1, Tenant: "t-9", Username: "alice", PasswordHash: "SUPER_SECRET"}), ErrUnique)
 	require.Empty(t, handler.snapshot())
 
-	// 2. LogErrors: logs failures with exact fixed keys, sanitized error, never argument values.
 	levelVar.Set(LogErrors)
 	require.ErrorIs(t, rows.Insert(t.Context(), &secretRow{ID: 1, Tenant: "t-9", Username: "alice", PasswordHash: "SUPER_SECRET"}), ErrUnique)
 	recs := handler.snapshot()
@@ -225,14 +222,12 @@ func TestLoggingSpec(t *testing.T) {
 		require.NotContains(t, strings.ToUpper(formatArgValue(v)), "SUPER_SECRET")
 	}
 
-	// Fast success is NOT logged under LogErrors or LogSlow.
 	handler.reset()
 	sess.execErr = nil
 	levelVar.Set(LogSlow)
 	require.NoError(t, rows.Insert(t.Context(), &secretRow{ID: 2, Tenant: "t-9", Username: "bob", PasswordHash: "TOP_SECRET"}))
 	require.Empty(t, handler.snapshot())
 
-	// 3. LogSlow: slow statement emits warn with tabula.slow_statement.
 	step = 250 * time.Millisecond
 	require.NoError(t, rows.Insert(t.Context(), &secretRow{ID: 3, Tenant: "t-9", Username: "carol", PasswordHash: "TOP_SECRET"}))
 	recs = handler.snapshot()
@@ -241,7 +236,6 @@ func TestLoggingSpec(t *testing.T) {
 	require.Equal(t, "tabula.slow_statement", recs[0].msg)
 	require.Equal(t, float64(250), recs[0].attrs["tabula.duration_ms"])
 
-	// Quiet() suppresses LogSlow and LogAll on success, but still logs failures.
 	handler.reset()
 	_, err := quietStmt.Bind(sess).All(t.Context(), NoArgs{})
 	require.NoError(t, err)
@@ -257,7 +251,6 @@ func TestLoggingSpec(t *testing.T) {
 	require.Equal(t, "public.accounts.heartbeat.sql", handler.snapshot()[0].attrs["tabula.key"])
 	sess.scanErr = nil
 
-	// 4. ValuesAllowed: non-secret columns logged, secret column & Secret() stmt always "[redacted]".
 	handler.reset()
 	step = 5 * time.Millisecond
 	regAllowed := NewRegistry(RegistryConfig[customTenant]{
@@ -292,7 +285,6 @@ func TestLoggingSpec(t *testing.T) {
 	require.Equal(t, "public.accounts.verify_secret.sql", recs[0].attrs["tabula.key"])
 	require.Equal(t, []string{"[redacted]"}, recs[0].attrs["tabula.args"].([]string))
 
-	// 5. ValuesRedacted: logs only Go type and length.
 	handler.reset()
 	regRedacted := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
@@ -309,12 +301,11 @@ func TestLoggingSpec(t *testing.T) {
 	require.Len(t, recs, 1)
 	require.Equal(t, []string{"int64", "tabula.customTenant(3)", "string(3)", "[redacted]"}, recs[0].attrs["tabula.args"].([]string))
 
-	// 6. Sampling on LogAll (0.5 logs half) and per-binding WithLogger override.
 	overrideHandler := &captureHandler{}
 	regSample := NewRegistry(RegistryConfig[customTenant]{
 		ScopeID: func(s customTenant) any { return string(s) },
 		Log: LogConfig{
-			Logger: nil, // disabled on registry, enabled via WithLogger
+			Logger: nil,
 			Level:  LogAll,
 			Sample: 0.5,
 			Now:    nowFn,

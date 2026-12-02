@@ -11,17 +11,11 @@ import (
 	"time"
 )
 
-// TypeFamily pairs a Go value type with the PostgreSQL catalog type names
-// considered compatible during DefineSQL, DefineSQLExec, DefineSQLReturning and
-// DefineSQLList verification. Construct it with TypeFamilyOf.
 type TypeFamily struct {
 	goType  reflect.Type
 	pgTypes []string
 }
 
-// TypeFamilyOf declares the PostgreSQL type names compatible with Go type T
-// (for example "uuid", "numeric", or "public.item_status"). Pointer fields *T
-// automatically inherit T's family unless overridden separately.
 func TypeFamilyOf[T any](pgTypes ...string) TypeFamily {
 	normalized, err := normalizePGTypeNames(pgTypes)
 	if err != nil {
@@ -30,10 +24,6 @@ func TypeFamilyOf[T any](pgTypes ...string) TypeFamily {
 	return TypeFamily{goType: reflect.TypeFor[T](), pgTypes: normalized}
 }
 
-// RegisterTypeFamily registers the PostgreSQL type names compatible with Go
-// type T on r for DefineSQL, DefineSQLExec, DefineSQLReturning and
-// DefineSQLList verification. Call during initialization before DefineSQL*.
-// Registering T also covers *T unless *T is registered separately.
 func RegisterTypeFamily[T, S any](r *Registry[S], pgTypes ...string) {
 	if r == nil {
 		panic("tabula.RegisterTypeFamily: registry is required")

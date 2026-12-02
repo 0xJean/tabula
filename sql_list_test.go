@@ -36,7 +36,7 @@ func TestDefineSQLListVariantsAndExecution(t *testing.T) {
 		CountBase: "SELECT count(*) FROM public.items",
 		Scope:     tabula.ScopeParam("tenant_id"),
 		Filters: []tabula.SQLFilter{
-			{Name: "status", SQL: "status = @status"}, // auto-inferred pointer
+			{Name: "status", SQL: "status = @status"},
 			{Name: "search", SQL: "(name ILIKE @search OR code ILIKE @search)"},
 			{Name: "active", SQL: "deleted_at IS NULL", When: "only_active"},
 			{Name: "id_range", SQL: "id BETWEEN @min_id AND @max_id", When: "HasRange"},
@@ -75,7 +75,6 @@ func TestDefineSQLListVariantsAndExecution(t *testing.T) {
 		require.Equal(t, "items.search", def.StatementQueries[key])
 	}
 
-	// Snapshot round-trip succeeds cleanly and preserves StructSQL.
 	snap := sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())
 	parsed, err := sqlcheck.ParseSnapshot(snap)
 	require.NoError(t, err)
@@ -85,7 +84,6 @@ func TestDefineSQLListVariantsAndExecution(t *testing.T) {
 		require.True(t, shape.StructSQL)
 	}
 
-	// Execute List with subset of filters {status, active} via AuthorizedSession (never text!).
 	status := "open"
 	sess := &fakeAuthSession[int64]{
 		scope:     7,
@@ -110,7 +108,6 @@ func TestDefineSQLListVariantsAndExecution(t *testing.T) {
 	require.Contains(t, sess.lastSQL.Query, "ORDER BY name DESC, id DESC LIMIT $3 OFFSET $4")
 	require.Equal(t, []any{int64(7), "open", 20, 0}, sess.lastSQL.Args)
 
-	// Keyset page extracts Next cursor and validates After types.
 	sess.eachRows = [][]any{{int64(1), "a"}, {int64(2), "b"}, {int64(3), "c"}}
 	kp, err := bound.ListKeyset(t.Context(), listArgs{}, tabula.QueryKeyset{Sort: "id", Direction: tabula.SortAsc, Limit: 2})
 	require.NoError(t, err)
@@ -118,7 +115,6 @@ func TestDefineSQLListVariantsAndExecution(t *testing.T) {
 	require.Equal(t, []itemRow{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}}, kp.Items)
 	require.Equal(t, []any{int64(2)}, kp.Next)
 
-	// Reject bad filter When inference.
 	type badArgs struct {
 		Code string `db:"code"`
 	}
@@ -127,7 +123,7 @@ func TestDefineSQLListVariantsAndExecution(t *testing.T) {
 		Select: "SELECT id, name FROM public.items",
 		Scope:  tabula.ScopeByRLS(),
 		Filters: []tabula.SQLFilter{
-			{Name: "code", SQL: "code = @code"}, // non-pointer without When
+			{Name: "code", SQL: "code = @code"},
 		},
 		Order: tabula.QueryOrderSpec{
 			Default: "id",
@@ -224,11 +220,9 @@ func TestDefineSQLListKeysetInputIntegerWidening(t *testing.T) {
 	})
 
 	shapes := list.Definition().StatementShapes
-	// Result fields keep strict narrowing bounds.
 	statusAfter := shapes["keyset.status.after"]
 	require.Equal(t, []string{"smallint"}, statusAfter.Result[1].AllowedTypes)
 	require.Equal(t, []string{"smallint", "integer"}, statusAfter.Result[2].AllowedTypes)
-	// Keyset after_* cursor inputs propagate Input direction (lossless widening).
 	require.Equal(t, "after_status", statusAfter.Inputs[0].Name)
 	require.Equal(t, []string{"smallint", "integer", "bigint"}, statusAfter.Inputs[0].AllowedTypes)
 

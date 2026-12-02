@@ -1,6 +1,5 @@
 //go:build integration
 
-// Package integration_test exercises the released adapters together in the Go workspace.
 package integration_test
 
 import (
@@ -44,7 +43,6 @@ func databases(t *testing.T) (*sql.DB, *pgxpool.Pool) {
 	return db, pool
 }
 
-// Inspect the public hook before the OpenTelemetry adapter receives it.
 type checkingTracer struct {
 	tabula.Tracer
 	t          *testing.T

@@ -17,7 +17,6 @@ func FuzzParseSnapshot(f *testing.F) {
 		if err != nil || len(defs) == 0 {
 			return
 		}
-		// Any valid parsed snapshot must round-trip cleanly through RenderSnapshot -> ParseSnapshot.
 		rendered := RenderSnapshot(defs)
 		reparsed, err := ParseSnapshot(rendered)
 		if err != nil {

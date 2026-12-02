@@ -46,10 +46,11 @@ Tabula is a general-purpose PostgreSQL descriptor engine for Go. This policy app
 - Before every commit, run the shared gate:
   - Without PG: `scripts/check.sh --unit`
   - With disposable PG (`TABULA_TEST_DSN` set): `scripts/check.sh --all`
-- Lint rules live in [.golangci.yml](.golangci.yml) (golangci-lint v2). Keep code compliant with all enabled linters (`standard` + `errorlint`, `misspell`, `revive`, `rowserrcheck`, `sqlclosecheck`, `unconvert`).
+- Lint rules live in [.golangci.yml](.golangci.yml) (golangci-lint v2). Keep code compliant with all enabled linters (`standard` + `errorlint`, `gocheckcompilerdirectives`, `misspell`, `nolintlint`, `revive`, `rowserrcheck`, `sqlclosecheck`, `unconvert`).
+- **Zero-comments code policy**: Go source files, shell scripts, and Python scripts must contain no comments (including GoDoc, inline, block, `//nolint`, and Python docstrings). Only Go compiler directives (`//go:build` before `package` and `//go:embed`) and script shebangs (`#!/...`) are permitted. This gate is enforced automatically by [scripts/nocomments](scripts/nocomments/main.go), `TestRepoHasNoComments`, and `scripts/check.sh --static`.
 
 ## 5. Documentation & Releases
 
-- Any public API, tag option, error sentinel, CLI flag, or behavior change must update GoDoc comments plus the affected docs ([README.md](README.md), [CHANGELOG.md](CHANGELOG.md), [docs/CHOOSING-AN-API.md](docs/CHOOSING-AN-API.md), [docs/COOKBOOK.md](docs/COOKBOOK.md), [docs/MIGRATION.md](docs/MIGRATION.md), [docs/LOGGING.md](docs/LOGGING.md), [SECURITY.md](SECURITY.md)) in the same commit.
+- Any public API, tag option, error sentinel, CLI flag, or behavior change must regenerate [docs/REFERENCE.md](docs/REFERENCE.md) (`scripts/docs.sh --write`) and update the affected docs ([README.md](README.md), [CHANGELOG.md](CHANGELOG.md), [docs/CHOOSING-AN-API.md](docs/CHOOSING-AN-API.md), [docs/COOKBOOK.md](docs/COOKBOOK.md), [docs/MIGRATION.md](docs/MIGRATION.md), [docs/LOGGING.md](docs/LOGGING.md), [SECURITY.md](SECURITY.md)) in the same commit.
 - Never push to `origin` or create/push release tags unless explicitly asked by the user.
 - Releases must go through [scripts/release.sh](scripts/release.sh) (`plan` → `prepare` → commit manifests → `verify` → atomic `publish` of `main`, `vX.Y.Z`, and `pgxdriver/vX.Y.Z`).

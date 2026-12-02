@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The optimizer may legitimately change its costs or node names between
-// releases. Compare both prepared queries on the same server and statistics.
 type accessPlan struct {
 	Node      string `json:"Node Type"`
 	Index     string `json:"Index Name"`
@@ -57,7 +55,6 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 		require.NoError(t, err)
 	}
 	exec(t, "CREATE DOMAIN pg_temp.rank AS bigint")
-	// A selective distribution lets PostgreSQL choose among ordinary plans.
 	var states []string
 	for i := range 1024 {
 		states = append(states, fmt.Sprintf("'s%04d'", i))
@@ -70,7 +67,6 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 	}
 	exec(t, "ANALYZE items")
 	exec(t, "SET LOCAL plan_cache_mode = force_generic_plan")
-	// This single connection owns the prepared statements and their plans.
 	explain := func(t *testing.T, name string, values []string) []string {
 		t.Helper()
 		var raw []byte
@@ -80,8 +76,6 @@ func TestTypedParameterIndexesPostgres(t *testing.T) {
 		require.Len(t, result, 1)
 		return indexPath(result[0].Plan)
 	}
-	// A projection and an operator between two otherwise unconstrained slots
-	// must agree with both PostgreSQL's parameter OIDs and its result value.
 	scalars, err := newTestCompiler(false)
 	require.NoError(t, err)
 	left, right := Input("left", Int8()), Input("right", Int8())

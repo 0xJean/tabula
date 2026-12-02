@@ -59,8 +59,6 @@ func (d *sqlTestDecimal) Scan(src any) error {
 	}
 }
 
-// encodedCursorCode fails if passed raw via driver.Valuer, proving ListKeyset
-// cursor encoding uses the RegistryConfig.DefaultTypes encoder.
 type encodedCursorCode struct {
 	raw string
 }
@@ -233,7 +231,6 @@ func TestStructSQLDualDriverAndSQLCheck(t *testing.T) {
 		return tabula.NewRegistry(cfg), key
 	}
 
-	// 1. Bidirectional sqlcheck verification (positive + negative cases) with BOTH pgxdriver.SQLVerifier and database/sql.
 	t.Run("sqlcheck_bidirectional_verification", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		reg, _ := buildRegistry("pgx", &logBuf)
@@ -329,13 +326,11 @@ SELECT id, code, name FROM ins`,
 		_ = qList
 		_ = qCursorCodeList
 
-		// Full registry passes pgxdriver.SQLVerifier with zero execution!
 		allDefs := sqlcheck.ViewsToDefinitions(reg.DefinedViews())
 		failures, err := sqlcheck.VerifyStatementsUsing(ctx, pgxdriver.SQLVerifier(pool), allDefs, appRole)
 		require.NoError(t, err)
 		require.Empty(t, failures)
 
-		// Snapshot round-trip preserves StructSQL and passes pgxdriver.SQLVerifier!
 		snap := sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())
 		parsed, err := sqlcheck.ParseSnapshot(snap)
 		require.NoError(t, err)
@@ -343,9 +338,6 @@ SELECT id, code, name FROM ins`,
 		require.NoError(t, err)
 		require.Empty(t, failures)
 
-		// Regression: zero-arg, zero-result DefineSQLExec[NoArgs] preserves StructSQL across
-		// snapshot round-trip and passes CheckPolicyCoverage via inferred table access (no false
-		// "typed statement requires reviewed Access or NoAccess" error).
 		var parsedCleanup tabula.Definition
 		for _, d := range parsed {
 			if d.Name == "items.cleanup_negative" {
@@ -367,7 +359,6 @@ SELECT id, code, name FROM ins`,
 		require.NoError(t, err)
 		require.Empty(t, covFindings)
 
-		// Negative coverage check: role without DELETE policy on itemsTable is flagged.
 		noCovFindings, err := sqlcheck.CheckPolicyCoverage(ctx, db, sqlcheck.RoleStatements{
 			noPrivRole: {cleanupStmt},
 		})
@@ -375,7 +366,6 @@ SELECT id, code, name FROM ins`,
 		require.NotEmpty(t, noCovFindings)
 		require.NotContains(t, noCovFindings[0], "typed statement requires reviewed Access or NoAccess")
 
-		// Read-only statements + Exec + List + FOR UPDATE also pass standard database/sql verifier.
 		readOnlyDefs := []tabula.Definition{
 			qGet.Definition(),
 			qLock.Definition(),
@@ -387,23 +377,19 @@ SELECT id, code, name FROM ins`,
 		require.NoError(t, err)
 		require.Empty(t, failures)
 
-		// Returning writes require Describe on database/sql (fail closed with ErrDescribeRequired).
 		_, err = sqlcheck.VerifyStatements(ctx, db, []tabula.Definition{qInsertRet.Definition()}, appRole)
 		require.ErrorIs(t, err, sqlcheck.ErrDescribeRequired)
 		_, err = sqlcheck.VerifyStatements(ctx, db, []tabula.Definition{qMoveRet.Definition()}, appRole)
 		require.ErrorIs(t, err, sqlcheck.ErrDescribeRequired)
 
-		// Confirm zero rows were inserted during verification.
 		var count int64
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+itemsTable).Scan(&count))
 		require.Zero(t, count)
 
-		// Negative case 1: missing role table privilege -> RED.
 		failures, err = sqlcheck.VerifyStatementsUsing(ctx, pgxdriver.SQLVerifier(pool), []tabula.Definition{qGet.Definition()}, noPrivRole)
 		require.NoError(t, err)
 		require.NotEmpty(t, failures)
 
-		// Negative case 2: misspelled result column name -> RED (both pgx verifier and database/sql).
 		type typoRow struct {
 			ID  int64  `db:"id"`
 			Cod string `db:"cod"`
@@ -425,7 +411,6 @@ SELECT id, code, name FROM ins`,
 			require.Contains(t, f[0], `expected "cod"`)
 		}
 
-		// Negative case 3: swapped SELECT vs Row field order -> RED (both verifiers).
 		type swappedRow struct {
 			ID   int64  `db:"id"`
 			Name string `db:"name"`
@@ -447,9 +432,8 @@ SELECT id, code, name FROM ins`,
 			require.Contains(t, f[0], `is "name", expected "id"`)
 		}
 
-		// Negative case 4: incompatible result column type (text/varchar column into int64, bigint into int32, uuid into string) -> RED.
 		type wrongColTypeRow struct {
-			ID   int32  `db:"id"` // bigint column cannot fit in int32
+			ID   int32  `db:"id"`
 			Name int64  `db:"name"`
 			UID  string `db:"uid"`
 		}
@@ -466,7 +450,6 @@ SELECT id, code, name FROM ins`,
 		require.Len(t, f, 1)
 		require.Contains(t, f[0], "not compatible")
 
-		// Negative case 5: incompatible parameter type (string arg for bigint column) -> RED.
 		type wrongParamArgs struct {
 			ID string `db:"id"`
 		}
@@ -484,7 +467,6 @@ SELECT id, code, name FROM ins`,
 		require.Contains(t, f[0], "not compatible")
 	})
 
-	// 2. Full runtime execution on BOTH stdsql (lib/pq) AND pgxdriver (pgx/v5) under DenyLegacySQL + RequireSealed + StatementPolicy!
 	for _, driverName := range []string{"stdsql", "pgx"} {
 		t.Run("runtime_"+driverName, func(t *testing.T) {
 			exec("TRUNCATE " + itemsTable + ", " + archiveTable + " RESTART IDENTITY")
@@ -621,11 +603,9 @@ SELECT id, code, name FROM ins`,
 			var firstID, secondID int64
 			secretNote := "classified-note-value"
 			require.NoError(t, runTx(10, false, func(c context.Context, s tabula.Session[int64]) error {
-				// Advisory lock succeeds inside RW transaction.
 				_, err := qAdvLock.Bind(s).Exec(c, lockKeyArgs{Key: 991001})
 				require.NoError(t, err)
 
-				// Insert two rows via DefineSQLReturning.
 				r1, err := qInsert.Bind(s).One(c, insertArgs{
 					UID:    "11111111-1111-1111-1111-111111111111",
 					Code:   "A-1",
@@ -653,7 +633,7 @@ SELECT id, code, name FROM ins`,
 					Status: "closed",
 					Rank:   80,
 					Amount: "99.95",
-					Note:   nil, // NULL scans as "" via ,zero
+					Note:   nil,
 					Tags:   []string{"green"},
 					Meta:   map[string]any{"n": json.Number("2")},
 				})
@@ -661,12 +641,10 @@ SELECT id, code, name FROM ins`,
 				require.Equal(t, "", r2.Note)
 				secondID = r2.ID
 
-				// Rename via DefineSQLExec.
 				n, err := qRename.Bind(s).Exec(c, renameArgs{ID: firstID, Name: "Alpha-Updated"})
 				require.NoError(t, err)
 				require.Equal(t, int64(1), n)
 
-				// Nested struct row scan + row lock inside RW tx.
 				nr, err := qNested.Bind(s).One(c, idArgs{ID: firstID})
 				require.NoError(t, err)
 				require.Equal(t, nestedRow{Item: nestedItemPart{ID: firstID, Code: "A-1"}, Name: "Alpha-Updated"}, nr)
@@ -677,11 +655,9 @@ SELECT id, code, name FROM ins`,
 				return nil
 			}))
 
-			// Secret arg was redacted in structured logs.
 			require.NotContains(t, logBuf.String(), secretNote)
 			require.Contains(t, logBuf.String(), "[redacted]")
 
-			// Read-only transaction allows DefineSQL & DefineSQLList, rejects FOR UPDATE and writes with ErrReadOnly.
 			require.NoError(t, runTx(10, true, func(c context.Context, s tabula.Session[int64]) error {
 				got, err := qGet.Bind(s).One(c, idArgs{ID: firstID})
 				require.NoError(t, err)
@@ -697,7 +673,6 @@ SELECT id, code, name FROM ins`,
 				_, err = qRename.Bind(s).Exec(c, renameArgs{ID: firstID, Name: "nope"})
 				require.ErrorIs(t, err, tabula.ErrReadOnly)
 
-				// SQLList: baseline, filtered subset, Count, All, Each, ListKeyset.
 				all, total, err := qList.Bind(s).List(c, listArgs{}, tabula.QueryPage{Sort: "rank", Direction: tabula.SortDesc, Size: 10})
 				require.NoError(t, err)
 				require.Equal(t, int64(2), total)
@@ -730,7 +705,6 @@ SELECT id, code, name FROM ins`,
 				require.Same(t, stopErr, err)
 				require.Equal(t, []int64{firstID}, streamed)
 
-				// Keyset page 1 -> page 2.
 				p1, err := qList.Bind(s).ListKeyset(c, listArgs{}, tabula.QueryKeyset{Sort: "id", Direction: tabula.SortAsc, Limit: 1})
 				require.NoError(t, err)
 				require.True(t, p1.HasMore)
@@ -743,7 +717,6 @@ SELECT id, code, name FROM ins`,
 				require.Len(t, p2.Items, 1)
 				require.Equal(t, secondID, p2.Items[0].ID)
 
-				// Regression: ListKeyset cursor After column encoded via RegistryConfig.DefaultTypes.
 				cp1, err := qCursorCodeList.Bind(s).ListKeyset(c, tabula.NoArgs{}, tabula.QueryKeyset{Sort: "code", Direction: tabula.SortAsc, Limit: 1})
 				require.NoError(t, err)
 				require.True(t, cp1.HasMore)
@@ -758,7 +731,6 @@ SELECT id, code, name FROM ins`,
 				return nil
 			}))
 
-			// Scope isolation: tenant 20 sees 0 rows.
 			require.NoError(t, runTx(20, true, func(c context.Context, s tabula.Session[int64]) error {
 				_, ok, err := qGet.Bind(s).MaybeOne(c, idArgs{ID: firstID})
 				require.NoError(t, err)
@@ -766,7 +738,6 @@ SELECT id, code, name FROM ins`,
 				return nil
 			}))
 
-			// Modifying CTE via DefineSQLReturning moves row from items -> entries.
 			require.NoError(t, runTx(10, false, func(c context.Context, s tabula.Session[int64]) error {
 				moved, err := qMove.Bind(s).One(c, idArgs{ID: firstID})
 				require.NoError(t, err)
@@ -774,7 +745,6 @@ SELECT id, code, name FROM ins`,
 				return nil
 			}))
 
-			// Direct pool rejects AdvisoryLock and FOR UPDATE with ErrReadOnly.
 			if driverName == "stdsql" {
 				direct, err := stdsql.Direct("postgres", dsn, stdsql.ScopePolicy[int64]{}, stdsql.DirectSessionKey(key), stdsql.DirectSQLAuthority(reg.SQLAuthority()))
 				require.NoError(t, err)

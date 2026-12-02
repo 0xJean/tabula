@@ -55,8 +55,6 @@ INSERT INTO `+schema+`.items VALUES(1,1)`)
 				rows, err := readAfterWrite.Bind(s).All(ctx, bindings...)
 				require.NoError(t, err)
 				require.Equal(t, []lockResult{{1}}, rows)
-				// INSERT permission in the command policy cannot authorize the
-				// separately signed UPDATE effect of ON CONFLICT DO UPDATE.
 				_, err = upsert.Bind(s).Exec(ctx, bindings...)
 				require.ErrorIs(t, err, q.ErrForbiddenStatement)
 				var got int64

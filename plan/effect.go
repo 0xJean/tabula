@@ -11,9 +11,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// --- Row Locks ---
-
-// RowLockStrength selects the PostgreSQL locking clause on a physical relation.
 type RowLockStrength uint8
 
 const (
@@ -23,21 +20,15 @@ const (
 	ForKeyShare
 )
 
-// LockWait selects how an operation handles contention.
 type LockWait uint8
 
 const (
-	// Wait blocks until PostgreSQL grants the lock or the operation ends.
 	Wait LockWait = iota + 1
-	// SkipLocked excludes conflicting rows from a locking read.
 	SkipLocked
-	// NoWait raises PostgreSQL lock_not_available on a conflicting row.
 	NoWait
-	// Try returns false immediately on an advisory lock conflict.
 	Try
 )
 
-// RowLock identifies a locking strength, a specific occurrence and a wait mode.
 type RowLock struct {
 	strength RowLockStrength
 	target   *occurrence
@@ -45,7 +36,6 @@ type RowLock struct {
 	declared bool
 }
 
-// ForRows declares a lock on target. Wait, SkipLocked and NoWait are valid.
 func ForRows[T any](strength RowLockStrength, target Rel[T], wait LockWait) RowLock {
 	return RowLock{strength: strength, target: target.source, wait: wait, declared: true}
 }
@@ -95,8 +85,6 @@ func (l RowLock) clause(c *typedCompiler, meta *tabula.StatementShape) (string, 
 	return " FOR " + strength + " OF " + typedQuote(alias) + wait, nil
 }
 
-// Locks replaces the query's locks with this ordered list of distinct physical
-// occurrence targets. Each target keeps its own strength and wait mode.
 func (q ReadSelect) Locks(first RowLock, rest ...RowLock) ReadSelect {
 	q.lock = RowLock{}
 	q.locks = slices.Concat([]RowLock{first}, rest)
@@ -162,9 +150,6 @@ func (q ReadSelect) rowLockClauses(c *typedCompiler, meta *tabula.StatementShape
 	return sql.String(), nil
 }
 
-// --- Advisory Locks ---
-
-// AdvisoryMode selects an exclusive or shared transaction-level advisory lock.
 type AdvisoryMode uint8
 
 const (
@@ -172,8 +157,6 @@ const (
 	Shared
 )
 
-// AdvisoryLock declares a transaction-level PostgreSQL advisory operation.
-// The bigint and two-integer key spaces are independent in PostgreSQL.
 type AdvisoryLock struct {
 	mode AdvisoryMode
 	wait LockWait
@@ -186,25 +169,18 @@ type advisoryKey struct {
 	nullable bool
 }
 
-// AdvisoryXactLock uses a single bigint key. Wait blocks, Try returns false
-// on contention. Both modes hold an acquired lock until transaction end.
 func AdvisoryXactLock(mode AdvisoryMode, wait LockWait, key Expr[int64]) AdvisoryLock {
 	return AdvisoryLock{mode, wait, []advisoryKey{{key.part, typeID(key.kind), key.nullable}}}
 }
 
-// AdvisoryXactLockPair uses the separate PostgreSQL (integer, integer) overload.
 func AdvisoryXactLockPair(mode AdvisoryMode, wait LockWait, first, second Expr[int32]) AdvisoryLock {
 	return AdvisoryLock{mode, wait, []advisoryKey{
 		{first.part, typeID(first.kind), first.nullable}, {second.part, typeID(second.kind), second.nullable},
 	}}
 }
 
-// AdvisoryLockPlan acquires a registered advisory lock through an authorized
-// transaction session. Its View owns the statement in the registry.
 type AdvisoryLockPlan[T, S any] struct{ query effectRows[T, S] }
 
-// DefineAdvisoryLock registers a transaction lock independently of any table
-// access. The output view has one boolean column indicating acquisition.
 func DefineAdvisoryLock[T, S any](view *tabula.View[T, S], key string, lock AdvisoryLock) *AdvisoryLockPlan[T, S] {
 	p, err := TryDefineAdvisoryLock(view, key, lock)
 	if err != nil {
@@ -213,7 +189,6 @@ func DefineAdvisoryLock[T, S any](view *tabula.View[T, S], key string, lock Advi
 	return p
 }
 
-// TryDefineAdvisoryLock registers the complete operation or returns an error.
 func TryDefineAdvisoryLock[T, S any](view *tabula.View[T, S], key string, lock AdvisoryLock) (*AdvisoryLockPlan[T, S], error) {
 	owner := planView(view)
 	if owner == nil || owner.Entry == nil || len(owner.Columns) != 1 || owner.Columns[0].GoType != typeID(Bool()).GoType || !typedIdent(owner.Columns[0].Name) || key == "" {
@@ -281,20 +256,15 @@ func TryDefineAdvisoryLock[T, S any](view *tabula.View[T, S], key string, lock A
 	return &AdvisoryLockPlan[T, S]{effectRows[T, S]{owner, shape}}, nil
 }
 
-// BoundAdvisoryLockPlan executes a transaction-level advisory lock on one session.
 type BoundAdvisoryLockPlan[T, S any] struct {
 	plan    *AdvisoryLockPlan[T, S]
 	session tabula.Session[S]
 }
 
-// Bind attaches the advisory lock plan to a session from its registry.
 func (p *AdvisoryLockPlan[T, S]) Bind(s tabula.Session[S]) *BoundAdvisoryLockPlan[T, S] {
 	return &BoundAdvisoryLockPlan[T, S]{plan: p, session: s}
 }
 
-// Acquire reports whether this transaction holds the requested lock. Wait
-// returns true on success. Try returns false while another transaction holds
-// a conflicting lock. Direct rejects both modes.
 func (b *BoundAdvisoryLockPlan[T, S]) Acquire(ctx context.Context, args ...Binding) (bool, error) {
 	if b == nil || b.plan == nil || b.plan.query.shape == nil {
 		return false, tabula.ErrStatementAuthority
@@ -304,21 +274,13 @@ func (b *BoundAdvisoryLockPlan[T, S]) Acquire(ctx context.Context, args ...Bindi
 	return held, err
 }
 
-// --- Stored Routines ---
-
-// RoutineCardinality is the number of results a function can return.
 type RoutineCardinality uint8
 
 const (
-	// RoutineOne declares an ordinary function returning one value, possibly NULL.
 	RoutineOne RoutineCardinality = iota + 1
-	// RoutineSet declares a function returning SETOF its result type.
 	RoutineSet
 )
 
-// RoutineSpec declares a scalar or set-returning PostgreSQL function.
-// ReadOnly is an explicit assertion about the reviewed body. The default
-// requires write authorization. Nullable describes individual result values.
 type RoutineSpec[V any] struct {
 	Schema, Name                        string
 	Result                              tabula.PGType[V]
@@ -326,26 +288,21 @@ type RoutineSpec[V any] struct {
 	Nullable, ReadOnly, SecurityDefiner bool
 }
 
-// RoutineParameter declares one input in PostgreSQL signature order.
 type RoutineParameter struct {
 	name string
 	kind catalogType
 }
 
-// Parameter names a formal parameter and its exact PostgreSQL type.
 func Parameter[V any](name string, kind tabula.PGType[V]) RoutineParameter {
 	return RoutineParameter{name, typeID(kind)}
 }
 
-// Routine is an immutable, schema-qualified function signature.
 type Routine[V any] struct {
 	spec        RoutineSpec[V]
 	params      []RoutineParameter
 	requirement tabula.RoutineRequirement
 }
 
-// DeclareRoutine freezes a function signature at startup. Supply the parameters
-// in catalog order. Use AdvisoryXactLock for built-in advisory operations.
 func DeclareRoutine[V any](spec RoutineSpec[V], params ...RoutineParameter) *Routine[V] {
 	resID := typeID(spec.Result)
 	if !typedIdent(spec.Schema) || !typedIdent(spec.Name) || resID.GoType == nil {
@@ -373,10 +330,8 @@ func DeclareRoutine[V any](spec RoutineSpec[V], params ...RoutineParameter) *Rou
 	}}
 }
 
-// Formal is a typed argument position owned by one declared routine.
 type Formal[V any] struct{ param *RoutineParameter }
 
-// FormalOf resolves a named parameter on this exact signature.
 func FormalOf[R, V any](r *Routine[R], name string, kind tabula.PGType[V]) Formal[V] {
 	id := typeID(kind)
 	if r != nil {
@@ -389,15 +344,12 @@ func FormalOf[R, V any](r *Routine[R], name string, kind tabula.PGType[V]) Forma
 	panic("plan.FormalOf: unknown parameter or mismatched type")
 }
 
-// RoutineArgument assigns a typed expression to a signature's formal.
 type RoutineArgument struct {
 	param *RoutineParameter
 	part  expressionPart
 	kind  catalogType
 }
 
-// Arg pairs a formal with an expression of the same Go type. Registration
-// checks its PostgreSQL type and emits an explicit cast at the call site.
 func Arg[V any](formal Formal[V], value Expr[V]) RoutineArgument {
 	return RoutineArgument{formal.param, value.part, typeID(value.kind)}
 }
@@ -439,14 +391,11 @@ func renderTypedArgument(c *typedCompiler, part expressionPart, kind catalogType
 	return kind.Cast(expr), nil
 }
 
-// RoutinePlan executes one registered function call using its declared result
-// cardinality and a one-column View's decoder.
 type RoutinePlan[T, S any] struct {
 	query effectRows[T, S]
 	set   bool
 }
 
-// DefineRoutine registers a standalone call to a declared function.
 func DefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[V], args ...RoutineArgument) *RoutinePlan[T, S] {
 	p, err := TryDefineRoutine(view, key, r, args...)
 	if err != nil {
@@ -455,7 +404,6 @@ func DefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[
 	return p
 }
 
-// TryDefineRoutine registers the complete call or returns a declaration error.
 func TryDefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[V], args ...RoutineArgument) (*RoutinePlan[T, S], error) {
 	owner := planView(view)
 	if owner == nil || owner.Entry == nil || len(owner.Columns) != 1 || key == "" || r == nil || typeID(r.spec.Result).GoType == nil {
@@ -505,18 +453,15 @@ func TryDefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routi
 	return &RoutinePlan[T, S]{query: effectRows[T, S]{owner, shape}, set: r.requirement.ReturnsSet}, nil
 }
 
-// BoundRoutinePlan executes a registered function on one session.
 type BoundRoutinePlan[T, S any] struct {
 	plan    *RoutinePlan[T, S]
 	session tabula.Session[S]
 }
 
-// Bind attaches the function plan to a session from its registry.
 func (p *RoutinePlan[T, S]) Bind(s tabula.Session[S]) *BoundRoutinePlan[T, S] {
 	return &BoundRoutinePlan[T, S]{plan: p, session: s}
 }
 
-// One decodes the single value of a RoutineOne call into the registered view.
 func (b *BoundRoutinePlan[T, S]) One(ctx context.Context, args ...Binding) (T, error) {
 	var row T
 	if b == nil || b.plan == nil || b.plan.query.shape == nil {
@@ -540,7 +485,6 @@ func (b *BoundRoutinePlan[T, S]) One(ctx context.Context, args ...Binding) (T, e
 	return row, nil
 }
 
-// All decodes every value of a RoutineSet call, including an empty result.
 func (b *BoundRoutinePlan[T, S]) All(ctx context.Context, args ...Binding) ([]T, error) {
 	if b == nil || b.plan == nil || b.plan.query.shape == nil {
 		return nil, tabula.ErrStatementAuthority

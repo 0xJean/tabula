@@ -11,8 +11,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Property test for commit 0ec19a1: slice bindings snapshot caller input so
-// post-bind mutation never corrupts paired list/count statements.
 func TestPropertyBug_0ec19a1_BindingSliceSnapshotIsolation(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0x0ec19a1, 0xabcdef))
 	ids := Input("ids", ArrayOf(Int8()))
@@ -34,7 +32,6 @@ func TestPropertyBug_0ec19a1_BindingSliceSnapshotIsolation(t *testing.T) {
 		require.NoError(t, bIDs.err, "trial %d", trial)
 		require.NoError(t, bTags.err, "trial %d", trial)
 
-		// Mutate caller slices aggressively after binding.
 		for i := range n {
 			inIDs[i] = -999
 			inTags[i] = "CORRUPTED"
@@ -44,8 +41,6 @@ func TestPropertyBug_0ec19a1_BindingSliceSnapshotIsolation(t *testing.T) {
 	}
 }
 
-// Property test for counterexample C9: readOrderDeterminesValue rejects all
-// PostgreSQL types where equality can identify observably distinct values.
 func TestPropertyBug_C9_OrderDeterminesValue(t *testing.T) {
 	goType := reflect.TypeFor[string]()
 	nonCanonical := []string{"numeric", "float4", "float8", "interval", "bpchar", "jsonb", "citext", "timetz"}
@@ -64,7 +59,6 @@ func TestPropertyBug_C9_OrderDeterminesValue(t *testing.T) {
 		require.True(t, readOrderDeterminesValue(arr), "array %s[] should be exact", name)
 	}
 
-	// Non-comparable types also return false.
 	require.False(t, readOrderDeterminesValue(catalogType{Schema: "pg_catalog", Name: "json", GoType: goType}))
 	_ = tabula.ErrLegacySQL
 }

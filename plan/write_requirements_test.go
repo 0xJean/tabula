@@ -49,10 +49,8 @@ func TestInsertOnlyEffectResultBoundary(t *testing.T) {
 		shape: tabula.StatementShape{Effects: tabula.EffectWrite, Result: []tabula.ShapeField{{Name: "value", Type: typeID(Int8()).Qualified()}},
 			Access: []tabula.ShapeAccess{{Relation: src.table.SQL(), Command: "INSERT"}}},
 	}
-	// An ordinary result-bearing insert remains forbidden.
 	require.ErrorIs(t, shape.checkSources(issuer), tabula.ErrOperationDenied)
 	shape.compiled.WriteEffects = statementEffects{Writes: []statementWrite{write}, WriteCTE: true}
-	// An effect-only insert contributes no read or RETURNING on its target.
 	require.NoError(t, shape.checkSources(issuer))
 	shape.compiled.WriteEffects.Writes[0].Returning = true
 	require.ErrorIs(t, shape.checkSources(issuer), tabula.ErrOperationDenied)

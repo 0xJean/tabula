@@ -10,8 +10,6 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// Recognize only a complete, outer CAST target expression. A cast buried in
-// CASE, arithmetic, a subquery, a string or a CTE is not lineage evidence.
 func explicitResultCast(query string, index int) (string, bool) {
 	spans, err := pgstmt.ScanFragment(query)
 	if err != nil || index < 0 {
@@ -38,7 +36,6 @@ func explicitResultCast(query string, index int) (string, bool) {
 			continue
 		}
 		if head == "select" && (t.Text == "union" || t.Text == "intersect" || t.Text == "except") {
-			// Set resolution may coerce a domain cast in one arm to its base.
 			return "", false
 		}
 		if head == "" {
@@ -77,7 +74,6 @@ func explicitResultCast(query string, index int) (string, bool) {
 		t := tokens[i]
 		if depth == 0 {
 			if t.Kind == pgstmt.Symbol && t.Text == "*" {
-				// An expanded projection has no fixed syntax-to-result index.
 				return "", false
 			}
 			if t.Kind == pgstmt.Symbol && t.Text == "," {
@@ -184,8 +180,6 @@ type conflictPlan struct {
 	Arbiters   []string `json:"Conflict Arbiter Indexes"`
 }
 
-// Check the actual generic plan's arbiters, not an index that only resembles
-// the declaration. EXPLAIN without ANALYZE does not execute a modifying CTE.
 func checkWritePlan(ctx context.Context, tx VerificationTx, shape *tabula.StatementShape, data json.RawMessage) error {
 	if len(shape.Conflicts) == 0 {
 		return nil

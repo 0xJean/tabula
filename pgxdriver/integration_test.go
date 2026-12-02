@@ -48,7 +48,6 @@ func TestReadOnlyTransactionMode(t *testing.T) {
 		return check(ctx, shared.Unscoped())
 	}))
 
-	// The first snapshot also precedes the callback on the shared path.
 	opts := pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.ReadCommitted}
 	err = ro.WithinSharedOptions(ctx, opts, func(ctx context.Context, shared *pgxdriver.Shared[struct{}]) error {
 		_, err := shared.Scoped(scope).Exec(ctx, "SET transaction_isolation = 'repeatable read'")
@@ -56,8 +55,6 @@ func TestReadOnlyTransactionMode(t *testing.T) {
 	})
 	require.Equal(t, "25001", tabula.SQLState(err))
 
-	// Raw driver calls reach PostgreSQL directly. Setup must have acquired
-	// the first snapshot even when there are no timeouts or managed variables.
 	err = ro.WithinRawTxOptions(ctx, scope, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, s *pgxdriver.RawSession[struct{}]) error {
 		_, err := s.Tx().Exec(ctx, "SET TRANSACTION READ WRITE")
 		return err
@@ -135,12 +132,10 @@ func TestPgxRunnerAndTabulaIntegration(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{"core", "featured"}, got.Tags)
 
-		// Missing row maps pgx.ErrNoRows -> sql.ErrNoRows -> nil, nil.
 		missing, err := r.Get(ctx, 999999)
 		require.NoError(t, err)
 		require.Nil(t, missing)
 
-		// Savepoint rollback keeps outer row intact.
 		var finishedChild *pgxdriver.Session[tenant]
 		spErr := s.Savepoint(ctx, func(ctx context.Context, child *pgxdriver.Session[tenant]) error {
 			finishedChild = child
@@ -162,11 +157,9 @@ func TestPgxRunnerAndTabulaIntegration(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, many, 1)
 
-		// CopyFrom rejects ReadOnly table even for an empty batch.
 		_, err = pgxdriver.CopyFrom(ctx, s, roTbl, nil)
 		require.ErrorIs(t, err, tabula.ErrReadOnly)
 
-		// CopyFrom bulk-inserts rows via PostgreSQL COPY protocol.
 		copied, err := pgxdriver.CopyFrom(ctx, s, tbl, []item{
 			{Tenant: "t1", Code: "beta", Tags: []string{"core", "draft"}, Version: 1},
 			{Tenant: "t1", Code: "gamma", Tags: []string{"core"}, Version: 1},
@@ -181,7 +174,6 @@ func TestPgxRunnerAndTabulaIntegration(t *testing.T) {
 		return nil
 	}))
 
-	// WithinReadOnly enforces ErrReadOnly on derived writes, CopyFrom, and PG 25006.
 	err = runner.WithinReadOnly(ctx, "t1", func(ctx context.Context, s *pgxdriver.Session[tenant]) error {
 		require.True(t, s.ReadOnly())
 		_, err := pgxdriver.CopyFrom(ctx, s, tbl, nil)
@@ -300,7 +292,7 @@ func TestDirectAndCopyTypes(t *testing.T) {
 	}
 	ro, err := pgxdriver.Direct(ctx, dsn, policy, func(cfg *pgxpool.Config) {
 		cfg.MaxConns = 4
-		cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "off" // Direct must re-enforce "on"
+		cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "off"
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ro.Close() })

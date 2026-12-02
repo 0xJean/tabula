@@ -119,14 +119,12 @@ func TestStandaloneRegistryAndRowsFlow(t *testing.T) {
 
 	rows := tbl.Bind(sess)
 
-	// Exists automatically applies tenant + soft-delete scope.
 	ok, err := rows.Exists(t.Context())
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, "SELECT EXISTS (SELECT 1 FROM public.custom_items WHERE tenant_id = $1 AND deleted_at IS NULL)", sess.lastQuery)
 	require.Equal(t, []any{"t-1"}, sess.lastArgs)
 
-	// Count and CountEstimate return live/estimated totals.
 	cnt, err := rows.Count(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, int64(42), cnt)
@@ -137,14 +135,12 @@ func TestStandaloneRegistryAndRowsFlow(t *testing.T) {
 	require.Equal(t, int64(42), est)
 	require.Equal(t, "SELECT greatest(reltuples::bigint, 0) FROM pg_class WHERE oid = $1::regclass", sess.lastQuery)
 
-	// All applies default Order and scope.
 	got, err := rows.All(t.Context())
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, int64(42), got[0].ID)
 	require.Equal(t, "SELECT id, tenant_id, code, created_by, version, deleted_at FROM public.custom_items WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY id ASC", sess.lastQuery)
 
-	// Lock remembers once columns; Save refuses mutated once column with ErrOnce.
 	locked, err := rows.Lock(t.Context(), 42)
 	require.NoError(t, err)
 	require.Equal(t, "alice", locked.CreatedBy)
@@ -153,12 +149,10 @@ func TestStandaloneRegistryAndRowsFlow(t *testing.T) {
 	locked.Version = 2
 	require.ErrorIs(t, rows.Save(t.Context(), *locked), ErrOnce)
 
-	// Restoring once column allows Save with version CAS.
 	locked.CreatedBy = "alice"
 	require.NoError(t, rows.Save(t.Context(), *locked))
 	require.Contains(t, sess.lastQuery, "AND version = $4 - 1")
 
-	// Zero rows updated maps to ErrConflict.
 	sess.execRows = 0
 	require.ErrorIs(t, rows.Save(t.Context(), *locked), ErrConflict)
 }

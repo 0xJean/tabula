@@ -45,8 +45,6 @@ func loginFixture(t *testing.T) (*sql.DB, postgresfixture.Fixture) {
 	return admin, postgresfixture.Fixture{Admin: admin, Backend: &installer{dsn: dsn}}
 }
 
-// Only name and protocol acknowledgements cross the process pipe. Each worker
-// authenticates with its own in-memory secret and keeps its lease between tests.
 func TestLoginWorker(t *testing.T) {
 	member, helper := os.LookupEnv(loginWorkerEnv)
 	if !helper {
@@ -61,7 +59,6 @@ func TestLoginWorker(t *testing.T) {
 	for scanner.Scan() {
 		command := scanner.Text()
 		if command == "clone" {
-			// A suite may reserve a small pool for leases and a separate pool for copies.
 			_, clones := loginFixture(t)
 			db, err := clones.CloneWithLease(ctx, postgresfixture.Installation{Revision: member, Base: []byte("SELECT 1")}, role)
 			require.NoError(t, err)
@@ -191,7 +188,6 @@ func TestProcessLoginLifetime(t *testing.T) {
 	first.command(t, "connect "+clone.Name(), "disconnected")
 	second.command(t, "connect "+clone.Name(), "disconnected")
 
-	// Advisory locks are database-local while login roles are cluster-wide.
 	other, err := (&installer{dsn: os.Getenv("TABULA_TEST_DSN")}).open(clone.Name())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = other.Close() })
@@ -206,7 +202,6 @@ func TestProcessLoginLifetime(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, names, a)
 	require.NotContains(t, names, b)
-	// Both leases stay live between test cases even after the last clone is gone.
 	require.NoError(t, other.Close())
 	require.NoError(t, clone.Drop(ctx))
 	_, err = f.Prune(ctx, time.Hour, plan)
@@ -222,8 +217,6 @@ func TestProcessLoginLifetime(t *testing.T) {
 	first.command(t, "hold "+survivor.Name(), "connected")
 	require.NoError(t, second.cmd.Process.Kill())
 	require.Error(t, second.cmd.Wait())
-	// Synchronize with PostgreSQL noticing the dead worker's socket. This
-	// transaction takes and releases the lease key before the pruners race.
 	_, err = admin.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))", b)
 	require.NoError(t, err)
 	type result struct {
@@ -243,7 +236,6 @@ func TestProcessLoginLifetime(t *testing.T) {
 	require.Equal(t, []string{b}, removed)
 	require.False(t, roleExists(t, admin, b))
 	require.True(t, roleExists(t, admin, a))
-	// Execute on the same client connection after the peer was killed and reaped.
 	first.command(t, "resume", "disconnected")
 	_, err = admin.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))", "client:"+a)
 	require.NoError(t, err)
@@ -329,7 +321,6 @@ func TestFixturePruneReapsLoginAndKeepsUnmarkedRole(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, roleExists(t, admin, r.Name()))
 
-	// An observed client clears the clock, even when an immediate sweep is requested.
 	clientKey := "client:" + r.Name()
 	_, err = client.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1,0))", clientKey)
 	require.NoError(t, err)
@@ -343,7 +334,6 @@ func TestFixturePruneReapsLoginAndKeepsUnmarkedRole(t *testing.T) {
 	_, err = f.Prune(ctx, time.Hour)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(readMark(), base+" idle "))
-	// Backdate this fixture's mark to exercise expiry without an hour-long test.
 	_, err = admin.ExecContext(ctx, "COMMENT ON ROLE "+pq.QuoteIdentifier(r.Name())+" IS "+pq.QuoteLiteral(base+" idle 2000-01-01T00:00:00Z"))
 	require.NoError(t, err)
 	databases, err := f.Prune(ctx, time.Hour)

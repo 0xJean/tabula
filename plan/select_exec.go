@@ -9,8 +9,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// --- Shared Execution Primitives ---
-
 type rowExecution[T, S any] struct {
 	d       *descriptor[T, S]
 	s       tabula.Session[S]
@@ -188,10 +186,6 @@ func (b *rowExecution[T, S]) readSingle(ctx context.Context, policy singleRead, 
 	return row, true, nil
 }
 
-// --- ReadPlan & BoundReadPlan ---
-
-// ReadPlan owns a registered SELECT and its optional list, pagination, count,
-// existence, and bounded single-row forms.
 type ReadPlan[T, S any] struct {
 	owner   *descriptor[T, S]
 	indexes []int
@@ -200,7 +194,6 @@ type ReadPlan[T, S any] struct {
 	list    *readListPlan
 }
 
-// DefineRead registers a typed SELECT. It panics on declaration errors.
 func DefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect, observe ...tabula.StatementOption) *ReadPlan[T, S] {
 	p, err := TryDefineRead(out, name, query, observe...)
 	if err != nil {
@@ -209,14 +202,10 @@ func DefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect,
 	return p
 }
 
-// TryDefineRead registers the complete SELECT or returns a declaration error.
 func TryDefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect, observe ...tabula.StatementOption) (*ReadPlan[T, S], error) {
 	return compileReadPlan(planView(out), nil, name, query, observe)
 }
 
-// DefineTableRead applies SELECT clauses to fields of a single mapped source.
-// The selection supplies the result fields and their decoders. Pass a query
-// starting with Select() and supply clauses such as Where, OrderBy and WithList.
 func DefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSelection, query ReadSelect, observe ...tabula.StatementOption) *ReadPlan[T, S] {
 	p, err := TryDefineTableRead(src, name, columns, query, observe...)
 	if err != nil {
@@ -225,8 +214,6 @@ func DefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSe
 	return p
 }
 
-// TryDefineTableRead registers the complete table-backed read or returns a
-// declaration error. The source and selection already define FROM and SELECT.
 func TryDefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSelection, query ReadSelect, observe ...tabula.StatementOption) (*ReadPlan[T, S], error) {
 	if src.owner == nil || src.rel == nil {
 		return nil, fmt.Errorf("tabula: DefineTableRead requires a declared row source")
@@ -242,8 +229,6 @@ func TryDefineTableRead[T, S any](src RowSource[T, S], name string, columns Tabl
 	return compileReadPlan(src.owner, indexes, name, query, observe)
 }
 
-// Cursor checks manually encoded projected order values against this plan.
-// Include every term in declaration order, including nullable join keys.
 func (p *ReadPlan[T, S]) Cursor(order string, terms ...CursorValue) (RowCursor, error) {
 	if p == nil || p.list == nil || !p.list.page.pages.Keyset || p.list.page.orders[order] == nil {
 		return RowCursor{}, fmt.Errorf("tabula: unknown keyset order")
@@ -251,8 +236,6 @@ func (p *ReadPlan[T, S]) Cursor(order string, terms ...CursorValue) (RowCursor, 
 	return cursorForOrder(p.list.page.orders[order], terms)
 }
 
-// CursorFrom obtains the boundary from the decoded projected values of row.
-// It uses the compiled descriptor indexes, including partial table selections.
 func (p *ReadPlan[T, S]) CursorFrom(order string, row T) (RowCursor, error) {
 	if p == nil || p.list == nil || !p.list.page.pages.Keyset || p.list.page.orders[order] == nil {
 		return RowCursor{}, fmt.Errorf("tabula: unknown keyset order")
@@ -260,14 +243,12 @@ func (p *ReadPlan[T, S]) CursorFrom(order string, row T) (RowCursor, error) {
 	return cursorFromRow(p.owner, p.list.page.orders[order], row)
 }
 
-// BoundReadPlan executes registered read shapes on one authorized session.
 type BoundReadPlan[T, S any] struct {
 	rowExecution[T, S]
 	single singleRead
 	list   *readListPlan
 }
 
-// Bind attaches the read plan to a session issued for its registry.
 func (p *ReadPlan[T, S]) Bind(s tabula.Session[S]) *BoundReadPlan[T, S] {
 	if p == nil || p.owner == nil {
 		var bound BoundReadPlan[T, S]
@@ -279,7 +260,6 @@ func (p *ReadPlan[T, S]) Bind(s tabula.Session[S]) *BoundReadPlan[T, S] {
 	return &BoundReadPlan[T, S]{exec, p.single, p.list}
 }
 
-// Find executes the fixed SELECT and returns all decoded rows.
 func (b *BoundReadPlan[T, S]) Find(ctx context.Context, values ...Binding) ([]T, error) {
 	if b == nil {
 		return nil, tabula.ErrStatementAuthority
@@ -299,24 +279,20 @@ func (b *BoundReadPlan[T, S]) singleRow(ctx context.Context, method singleMethod
 	return b.readSingle(ctx, b.single, "", method, RowChoice{}, values)
 }
 
-// One returns the only result row of the fixed SELECT.
 func (b *BoundReadPlan[T, S]) One(ctx context.Context, values ...Binding) (T, error) {
 	row, _, err := b.singleRow(ctx, oneRow, values)
 	return row, err
 }
 
-// MaybeOne returns the only result row and true, or zero, false, nil when empty.
 func (b *BoundReadPlan[T, S]) MaybeOne(ctx context.Context, values ...Binding) (T, bool, error) {
 	return b.singleRow(ctx, maybeOneRow, values)
 }
 
-// First returns the first result under the declared first-row policy.
 func (b *BoundReadPlan[T, S]) First(ctx context.Context, values ...Binding) (T, error) {
 	row, _, err := b.singleRow(ctx, firstRow, values)
 	return row, err
 }
 
-// MaybeFirst returns the first result and true, or zero, false, nil when empty.
 func (b *BoundReadPlan[T, S]) MaybeFirst(ctx context.Context, values ...Binding) (T, bool, error) {
 	return b.singleRow(ctx, maybeFirstRow, values)
 }
@@ -345,24 +321,20 @@ func (b *BoundReadPlan[T, S]) singleListRow(ctx context.Context, method singleMe
 	return b.readSingle(ctx, b.list.single, "list.", method, choice, values)
 }
 
-// OneFor returns the only row matching the selected list filters and order.
 func (b *BoundReadPlan[T, S]) OneFor(ctx context.Context, choice RowChoice, values ...Binding) (T, error) {
 	row, _, err := b.singleListRow(ctx, oneRow, choice, values)
 	return row, err
 }
 
-// MaybeOneFor returns the only row matching the list choice, or zero, false, nil.
 func (b *BoundReadPlan[T, S]) MaybeOneFor(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error) {
 	return b.singleListRow(ctx, maybeOneRow, choice, values)
 }
 
-// FirstFor returns the first row matching the list choice under the first-row policy.
 func (b *BoundReadPlan[T, S]) FirstFor(ctx context.Context, choice RowChoice, values ...Binding) (T, error) {
 	row, _, err := b.singleListRow(ctx, firstRow, choice, values)
 	return row, err
 }
 
-// MaybeFirstFor returns the first row matching the list choice, or zero, false, nil.
 func (b *BoundReadPlan[T, S]) MaybeFirstFor(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error) {
 	return b.singleListRow(ctx, maybeFirstRow, choice, values)
 }
@@ -382,7 +354,6 @@ func (b *BoundReadPlan[T, S]) pageShape(choice RowChoice, values []Binding) (*co
 	return shape, values, err
 }
 
-// Page executes one registered list data shape. Find retains the fixed read.
 func (b *BoundReadPlan[T, S]) Page(ctx context.Context, choice RowChoice, values ...Binding) ([]T, error) {
 	shape, values, err := b.pageShape(choice, values)
 	if err != nil {
@@ -395,8 +366,6 @@ func (b *BoundReadPlan[T, S]) Page(ctx context.Context, choice RowChoice, values
 	return b.find(ctx, call)
 }
 
-// Count returns the exact filtered unpaged result cardinality. Bind only
-// inputs retained by the summary. It requires WithList with ExactCount.
 func (b *BoundReadPlan[T, S]) Count(ctx context.Context, filters []string, values ...Binding) (int64, error) {
 	if err := b.checkList(true); err != nil {
 		return 0, err
@@ -408,8 +377,6 @@ func (b *BoundReadPlan[T, S]) Count(ctx context.Context, filters []string, value
 	return b.count(ctx, call)
 }
 
-// Exists reports whether a visible row satisfies the selected list filters.
-// It requires WithList with WithExists.
 func (b *BoundReadPlan[T, S]) Exists(ctx context.Context, filters []string, values ...Binding) (bool, error) {
 	if err := b.checkList(false); err != nil {
 		return false, err
@@ -420,9 +387,6 @@ func (b *BoundReadPlan[T, S]) Exists(ctx context.Context, filters []string, valu
 	return b.existsForm(ctx, "list.exists", filters, values)
 }
 
-// List returns a page and exact unpaged cardinality, or no partial result on
-// failure. Both shapes validate before I/O and independently adapt the original
-// bindings. Choose a transaction snapshot when both reads must see one state.
 func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values ...Binding) ([]T, int64, error) {
 	if err := b.checkList(true); err != nil {
 		return nil, 0, err
@@ -459,8 +423,6 @@ func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values
 	return rows, total, nil
 }
 
-// Check original identities and the union before selecting either dense layout.
-// Reused values stay canonical; neither driver's adapted arguments are reused.
 func readPairBindings(values []Binding, shapes ...*compiledShape) ([][]Binding, error) {
 	required := make(map[*typedInput]bool)
 	for _, shape := range shapes {
@@ -499,16 +461,10 @@ func readPairBindings(values []Binding, shapes ...*compiledShape) ([][]Binding, 
 	return result, nil
 }
 
-// --- ExistsPlan ---
-
-// ExistsPlan owns an independent boolean probe on a physical row source.
-// Each selected filter and scope has one registered statement.
 type ExistsPlan[S any] struct {
 	bind func(tabula.Session[S]) *BoundExistsPlan[S]
 }
 
-// DefineExists registers a SELECT EXISTS for the source's visible rows.
-// It panics on a declaration error.
 func DefineExists[T, S any](src RowSource[T, S], name string, filter RowFilter) *ExistsPlan[S] {
 	p, err := TryDefineExists(src, name, filter)
 	if err != nil {
@@ -517,8 +473,6 @@ func DefineExists[T, S any](src RowSource[T, S], name string, filter RowFilter) 
 	return p
 }
 
-// TryDefineExists registers every allowed existence probe on the source
-// table. A rejected declaration publishes no shapes.
 func TryDefineExists[T, S any](src RowSource[T, S], name string, filter RowFilter) (*ExistsPlan[S], error) {
 	if src.owner == nil || src.rel == nil {
 		return nil, fmt.Errorf("tabula: DefineExists requires a declared row source")
@@ -559,12 +513,10 @@ func TryDefineExists[T, S any](src RowSource[T, S], name string, filter RowFilte
 	}}, nil
 }
 
-// BoundExistsPlan executes the existence probe on one authorized session.
 type BoundExistsPlan[S any] struct {
 	exists func(context.Context, []string, []Binding) (bool, error)
 }
 
-// Bind attaches the probe to a session issued for the source registry.
 func (p *ExistsPlan[S]) Bind(s tabula.Session[S]) *BoundExistsPlan[S] {
 	if p == nil || p.bind == nil {
 		return &BoundExistsPlan[S]{}
@@ -572,8 +524,6 @@ func (p *ExistsPlan[S]) Bind(s tabula.Session[S]) *BoundExistsPlan[S] {
 	return p.bind(s)
 }
 
-// Exists reports whether a visible row matches the selected filters.
-// Supply only the bindings used by those filters.
 func (b *BoundExistsPlan[S]) Exists(ctx context.Context, filters []string, values ...Binding) (bool, error) {
 	if b == nil || b.exists == nil {
 		return false, tabula.ErrStatementAuthority

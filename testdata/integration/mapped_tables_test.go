@@ -281,7 +281,7 @@ func checkMappedCodecs(t *testing.T, db *sql.DB, schema, role, driverName string
 		From(src.Rel()).InnerJoin(other, tplan.Eq(id.On(src.Rel()).Expr(), id.On(other.Rel()).Expr())).Where(filter.Where))
 	checkSourceRole(t, db, role, tab.Definition())
 	checkSourceRole(t, db, role, q.Definition(out.Definition()))
-	require.Equal(t, 1, calls) // The declared live value is shared by the layout's occurrences.
+	require.Equal(t, 1, calls)
 	b := tplan.BindValue(input, "first")
 	require.NoError(t, run(reg.SQLAuthority(), func(ctx context.Context, s q.Session[itemScope]) error {
 		rows, n, err := full.Bind(s).List(ctx, tplan.RowChoice{Order: "id"}, b)

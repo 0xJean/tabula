@@ -71,7 +71,6 @@ func TestTypedFieldsAndBindings(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, args)
 	}
-	// Distinct inputs with the same name allocate distinct positional slots.
 	slot3, err := otherInput.Expr().part.render(comp)
 	require.NoError(t, err)
 	require.Equal(t, `CAST($3 AS "pg_catalog"."int8")`, slot3)

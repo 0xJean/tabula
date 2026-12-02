@@ -8,28 +8,18 @@ import (
 	"time"
 )
 
-// ViewSpec declares a read-only row projection T (such as a JOIN result,
-// summary, PostgreSQL view, or typed-plan output shape) without requiring a
-// key, scope, deleted, or version column. It reuses the Registry's db-tag
-// codecs (UUID, JSON, Zero, Array, custom Scanner/Valuer) and supports nested
-// struct column prefixes (e.g. `Job JobRow` tagged `db:"j_"` maps j_id, j_code, ...).
 type ViewSpec[T any] struct {
 	Name    string
 	Columns []Column[T]
 }
 
-// View is a compiled named row projection registered on a Registry for
-// typed query plans (tabula/plan) and schema verification (sqlcheck).
 type View[T, S any] struct {
 	descriptor[T, S]
 	colList string
 }
 
-// ViewDefinition describes a registered query projection or SQL declaration.
 type ViewDefinition = Definition
 
-// DefineView validates spec against r (panicking on declaration mistakes at
-// package initialization) and records it in r.DefinedViews().
 func DefineView[T, S any](r *Registry[S], spec ViewSpec[T]) *View[T, S] {
 	d, err := TryDefineView(r, spec)
 	if err != nil {
@@ -39,7 +29,6 @@ func DefineView[T, S any](r *Registry[S], spec ViewSpec[T]) *View[T, S] {
 	return d
 }
 
-// TryDefineView validates spec without recording it in r.
 func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], error) {
 	if r == nil {
 		return nil, errors.New("tabula.DefineView: registry is required")
@@ -61,7 +50,7 @@ func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], err
 		return nil, err
 	}
 	for _, c := range spec.Columns {
-		c.once = false // Insert-only has no meaning on a projection.
+		c.once = false
 		if err := v.escape(c, fail); err != nil {
 			return nil, err
 		}
@@ -135,5 +124,4 @@ func (v *View[T, S]) tagged(f reflect.StructField, index []int, namePrefix, tag 
 	}, fail)
 }
 
-// Cols returns the comma-separated select column list in struct field order.
 func (v *View[T, S]) Cols() string { return v.colList }

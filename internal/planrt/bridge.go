@@ -5,27 +5,22 @@ import (
 	"reflect"
 )
 
-// PGTypeInfo holds the unpacked catalog metadata of a tabula.PGType.
 type PGTypeInfo struct {
 	ID       CatalogType
 	Nullable bool
 }
 
-// DefaultType holds the unpacked catalog type and original tabula.PGType value
-// of a tabula.TypeDefault.
 type DefaultType struct {
 	Kind CatalogType
 	Typ  any
 }
 
-// Meta holds statement observation flags decoded from tabula.StatementOption.
 type Meta struct {
 	Key    string
 	Quiet  bool
 	Secret bool
 }
 
-// ColumnRole mirrors tabula's descriptor column role.
 type ColumnRole uint8
 
 const (
@@ -36,7 +31,6 @@ const (
 	RoleVersion
 )
 
-// String returns the canonical db tag role name, or empty string for RolePlain.
 func (r ColumnRole) String() string {
 	switch r {
 	case RoleKey:
@@ -52,7 +46,6 @@ func (r ColumnRole) String() string {
 	}
 }
 
-// DeleteKind mirrors tabula's soft-delete configuration kind.
 type DeleteKind uint8
 
 const (
@@ -62,14 +55,12 @@ const (
 	DeleteStatus
 )
 
-// DeleteInfo carries the table's soft-delete policy to tabula/plan.
 type DeleteInfo struct {
 	Kind       DeleteKind
 	DeletedVal reflect.Value
 	AliveVal   reflect.Value
 }
 
-// Column describes one compiled descriptor column for tabula/plan.
 type Column[T any] struct {
 	Name            string
 	Role            ColumnRole
@@ -83,19 +74,13 @@ type Column[T any] struct {
 	Field           func(*T) any
 }
 
-// ShapeRegistration is one compiled shape submitted to Owner.RegisterShapes.
 type ShapeRegistration struct {
 	Compiled *CompiledShape
-	// Shape is a tabula.StatementShape value.
-	Shape   any
-	Columns map[PhysicalColumn]CatalogType
-	// Check validates physical relation sources against the registry's issuer
-	// before any registry mutation occurs.
-	Check func(issuer *Issuer) error
+	Shape    any
+	Columns  map[PhysicalColumn]CatalogType
+	Check    func(issuer *Issuer) error
 }
 
-// Owner bridges one registered tabula.Table or tabula.View descriptor to
-// package tabula/plan without exposing unforgeable authority primitives.
 type Owner[T, S any] struct {
 	Issuer         *Issuer
 	Entry          *EntryID
@@ -117,7 +102,6 @@ type Owner[T, S any] struct {
 	Addrs          func(row *T) []any
 }
 
-// Table extends Owner with physical table metadata needed by tabula/plan.
 type Table[T, S any] struct {
 	*Owner[T, S]
 	RelationScopeKind uint8

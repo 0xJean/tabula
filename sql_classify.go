@@ -147,9 +147,6 @@ func classifySQLStatement(query string, kind sqlStmtKind, advisoryLock bool) (sq
 }
 
 func hasRowLock(tokens []pgstmt.Token) bool {
-	// Track whether each open parenthesis belongs to a query/subquery context
-	// (where FOR UPDATE/SHARE acquires a row lock) versus a scalar expression or
-	// function call such as substring(col FROM 1 FOR share).
 	queryCtx := true
 	var stack []bool
 	for i := 0; i < len(tokens); i++ {
@@ -160,7 +157,6 @@ func hasRowLock(tokens []pgstmt.Token) bool {
 			if i+1 < len(tokens) && tokens[i+1].Kind == pgstmt.Word {
 				next = tokens[i+1].Text
 			}
-			// A parenthesized query starts with SELECT/WITH/TABLE or nested '('.
 			queryCtx = next == "select" || next == "with" || next == "table" ||
 				(i+1 < len(tokens) && tokens[i+1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}))
 			continue

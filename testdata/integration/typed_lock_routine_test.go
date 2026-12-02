@@ -135,8 +135,6 @@ func effectReadiness(t *testing.T, def q.ViewDefinition, key string) sqlcheck.Re
 	return sqlcheck.ReadinessNeeds{Privileges: grants, SchemaUsage: s.SchemaUsage, AnyColumnSelect: s.AnyColumnSelect, AnyColumnUpdate: s.AnyColumnUpdate, Routines: s.Routines}
 }
 
-// Verify the published SQL and minimum grants with each adapter under the
-// restricted role, independently of the opaque-call dispatch tests.
 func TestTypedLockRoutineSQL(t *testing.T) {
 	db, pool := databases(t)
 	for _, driver := range []string{"pq", "pgx"} {
@@ -189,7 +187,6 @@ func TestTypedLockRoutineSQL(t *testing.T) {
 					return err
 				}))
 			}
-			// Keep the holder's transaction open until both competing reads return.
 			require.NoError(t, run(ctx, func(_ context.Context, holder session) error {
 				ids, err := rows(holder, view.Statements["hold.global.data"], 1)
 				require.NoError(t, err)
@@ -263,7 +260,6 @@ func checkTransactionLocks(ctx context.Context, t *testing.T, run func(context.C
 	acquire func(context.Context, session, string, int64, [2]int32) (bool, error),
 ) {
 	t.Helper()
-	// Use matching bits in PostgreSQL's two distinct advisory key spaces.
 	key := time.Now().UnixNano()
 	pair := [2]int32{int32(key >> 32), int32(key)}
 	rollback := errors.New("roll back holder")

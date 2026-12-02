@@ -10,9 +10,6 @@ import (
 	"sync"
 )
 
-// Rows is a Table bound to one Session. Bind it once per transaction: it
-// remembers the once columns of rows it locked, and Save / SaveReturning
-// refuse a locked row whose once columns changed.
 type Rows[T, K, S any] struct {
 	sessionBinding[S]
 	t     *Table[T, K, S]
@@ -24,8 +21,6 @@ type lockedRows struct {
 	locked map[any][]driver.Value
 }
 
-// WithLogger returns a Rows handle sharing the same Table and Session with a
-// per-binding logger override.
 func (r *Rows[T, K, S]) WithLogger(logger *slog.Logger) *Rows[T, K, S] {
 	clone := *r
 	clone.logger = logger
@@ -71,7 +66,6 @@ func (r *Rows[T, K, S]) byKeyInto(buf []any, key K, lock bool) (string, []any) {
 	return r.t.stmt.unscopedGet, args
 }
 
-// Get reads the undeleted row key without a lock; nil when missing.
 func (r *Rows[T, K, S]) Get(ctx context.Context, key K) (*T, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return nil, err
@@ -84,7 +78,6 @@ func (r *Rows[T, K, S]) Get(ctx context.Context, key K) (*T, error) {
 	return r.one(ctx, "get", meta, query, args)
 }
 
-// Lock reads the undeleted row key FOR UPDATE; nil when missing.
 func (r *Rows[T, K, S]) Lock(ctx context.Context, key K) (*T, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return nil, err
@@ -104,8 +97,6 @@ func (r *Rows[T, K, S]) Lock(ctx context.Context, key K) (*T, error) {
 	return row, err
 }
 
-// GetMany reads all undeleted rows whose key is in keys within the session
-// scope. An empty keys slice returns nil, nil without issuing SQL.
 func (r *Rows[T, K, S]) GetMany(ctx context.Context, keys []K) ([]T, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return nil, err
@@ -125,9 +116,6 @@ func (r *Rows[T, K, S]) GetMany(ctx context.Context, keys []K) ([]T, error) {
 	return r.selectOp(ctx, "get_many", meta, query, args)
 }
 
-// LockMany reads and locks (FOR UPDATE) all undeleted rows whose key is in
-// keys in deterministic ascending key order to avoid deadlocks across
-// concurrent transactions. Once columns of every locked row are remembered.
 func (r *Rows[T, K, S]) LockMany(ctx context.Context, keys []K) ([]T, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return nil, err
@@ -278,7 +266,6 @@ func (r *Rows[T, K, S]) bindSingleKeys(keys []K) (any, error) {
 	}
 }
 
-// All reads all undeleted rows in the session's row scope in default Order.
 func (r *Rows[T, K, S]) All(ctx context.Context) ([]T, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return nil, err
@@ -291,8 +278,6 @@ func (r *Rows[T, K, S]) All(ctx context.Context) ([]T, error) {
 	return r.selectOp(ctx, "list", r.fixedMeta("list", true), query, args)
 }
 
-// Iter streams all undeleted rows in the session's row scope in default Order.
-// Breaking the range closes the cursor cleanly.
 func (r *Rows[T, K, S]) Iter(ctx context.Context) iter.Seq2[T, error] {
 	if err := r.checkOperation(selectOp); err != nil {
 		return failedIter[T](err)
@@ -305,7 +290,6 @@ func (r *Rows[T, K, S]) Iter(ctx context.Context) iter.Seq2[T, error] {
 	return r.stream(ctx, "iter", r.fixedMeta("list", true), query, args)
 }
 
-// Count returns the exact number of undeleted rows in the session's row scope.
 func (r *Rows[T, K, S]) Count(ctx context.Context) (int64, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return 0, err
@@ -322,8 +306,6 @@ func (r *Rows[T, K, S]) Count(ctx context.Context) (int64, error) {
 	return total, nil
 }
 
-// CountEstimate returns PostgreSQL's pg_class.reltuples row-count estimate for
-// the whole physical table without scanning rows.
 func (r *Rows[T, K, S]) CountEstimate(ctx context.Context) (int64, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return 0, err
@@ -335,7 +317,6 @@ func (r *Rows[T, K, S]) CountEstimate(ctx context.Context) (int64, error) {
 	return total, nil
 }
 
-// Exists reports whether any undeleted row exists in the session's row scope.
 func (r *Rows[T, K, S]) Exists(ctx context.Context) (bool, error) {
 	if err := r.checkOperation(selectOp); err != nil {
 		return false, err

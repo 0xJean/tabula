@@ -7,7 +7,7 @@ Every change in Tabula is verified through layered tests and automated gates sha
 | Tier | Build Tag | Database | Purpose & Rules |
 | --- | --- | --- | --- |
 | **Unit** | *(none)* | None | Pure Go logic: tag parsing, SQL derivation, codecs, error classification, logging redaction, SQL guards, typed plan compilation, snapshot round-trips. Must run fast and pass under `-race`. |
-| **GoDoc Examples** | *(none)* | None | Runnable `Example*` tests in `example_test.go` keeping public API snippets verified and rendered on pkg.go.dev. |
+| **API Examples** | *(none)* | None | Runnable `TestExample*` tests in `example_test.go` keeping public API snippets verified without code comments. |
 | **Fuzz** | *(none)* | None | Parser and security-boundary fuzzers (`FuzzParseColumnTag`, `FuzzGuardNoSessionEscape`, `FuzzDefineSQL`, `internal/pgstmt/FuzzRewriteNamedSQL`, `sqlcheck/FuzzParseSnapshot`). Must never panic or violate stated invariants. |
 | **Integration** | `//go:build integration` | Disposable PostgreSQL (14–17) | Real PostgreSQL execution for CRUD, locks (`FOR UPDATE`, `SKIP LOCKED`, `NOWAIT`, `FOR SHARE`), upserts, batch chunking, `SetExpr`, `Direct`, `CopyFrom`, arrays/network codecs, `sqlcheck` PREPARE/EXPLAIN, privileges, views/materialized views, RLS, and CLI. |
 | **End-to-End Example** | *(none)* | Disposable PostgreSQL | `examples/multitenant` runs its real RLS migration and verifies schema, statements, RLS policy, and cross-tenant isolation. |
@@ -39,7 +39,7 @@ Run locally via [scripts/check.sh](../scripts/check.sh):
 
 ```sh
 scripts/workspace.sh
-scripts/check.sh --static   # gofmt, module boundaries, stdlib-only core, go vet, builds and reference drift
+scripts/check.sh --static   # gofmt, zero-comments gate, module boundaries, stdlib-only core, go vet, builds and reference drift
 scripts/check.sh --unit     # --static + unit tests (-race) + 1s fuzzing
 TABULA_TEST_DSN='postgres://...' scripts/check.sh --all  # full gate including PG integration & coverage
 ```
@@ -63,7 +63,7 @@ CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) additionally runs:
 
 `scripts/docs.sh --check` runs inside the static gate. It compares the committed reference with `go doc -all` for every public product package and the built CLI's help for every registered command. It compares the integration guide’s package and command links in both directions, catching omitted entries and links to retired ones. Use `scripts/docs.sh --write` to regenerate the reference after a reviewed API change.
 
-`TestAuthorizationGuide` runs the named JSON configurations from [the authorization guide](AUTHORIZATION.md) through the CLI against disposable PostgreSQL, including an expected coverage finding. The [GoDoc examples](../example_test.go) and [multitenant application](../examples/multitenant/README.md) provide executable runtime examples. Behavioral changes also require review of the explanatory text and migration instructions.
+`TestAuthorizationGuide` runs the named JSON configurations from [the authorization guide](AUTHORIZATION.md) through the CLI against disposable PostgreSQL, including an expected coverage finding. The [executable descriptor tests](../example_test.go) and [multitenant application](../examples/multitenant/README.md) provide executable runtime examples. Behavioral changes also require review of the explanatory text and migration instructions.
 
 ## Authorization fixtures
 

@@ -10,8 +10,6 @@ import (
 
 const maxPostgresParams = 65535
 
-// Insert writes row. With a serial key, the default mode reads the generated
-// key back into row. WriteInsertOnly leaves the key field untouched.
 func (r *Rows[T, K, S]) Insert(ctx context.Context, row *T) error {
 	if err := r.CheckWrite(row); err != nil {
 		return err
@@ -26,8 +24,6 @@ func (r *Rows[T, K, S]) Insert(ctx context.Context, row *T) error {
 	return err
 }
 
-// InsertReturning writes row and scans the named columns (or all table columns
-// when columns is empty) back into row via RETURNING.
 func (r *Rows[T, K, S]) InsertReturning(ctx context.Context, row *T, columns ...string) error {
 	if len(columns) > 0 {
 		if err := r.rejectDynamic(); err != nil {
@@ -48,10 +44,6 @@ func (r *Rows[T, K, S]) InsertReturning(ctx context.Context, row *T, columns ...
 	return err
 }
 
-// InsertMany inserts all rows using multi-row INSERT ... VALUES (...), (...).
-// An empty slice returns nil without issuing SQL. Large batches are chunked
-// automatically to stay within PostgreSQL's 65,535 bind parameter limit.
-// All rows in a scoped call must share the session's scope.
 func (r *Rows[T, K, S]) InsertMany(ctx context.Context, rows []T) error {
 	if err := r.checkWriteAccess(insertOp); err != nil {
 		return err
@@ -60,8 +52,6 @@ func (r *Rows[T, K, S]) InsertMany(ctx context.Context, rows []T) error {
 	return err
 }
 
-// writeMany checks each row scope after operation checks and before sending any chunk. conflict is the
-// precompiled ON CONFLICT clause, without a single-row RETURNING list.
 func (r *Rows[T, K, S]) writeMany(ctx context.Context, action string, meta stmtMeta, conflict string, rows []T) (int64, error) {
 	if err := r.rejectDynamic(); err != nil {
 		return 0, err
@@ -120,8 +110,6 @@ func (r *Rows[T, K, S]) batchValues(chunk []T, mask []bool) (string, []any, []bo
 	return b.String(), args, secrets
 }
 
-// Save writes every updatable column of the undeleted row at the previous
-// version (when versioned); no row updated returns the conflict error.
 func (r *Rows[T, K, S]) Save(ctx context.Context, row T) error {
 	if err := r.checkRowWrite(updateOp, &row); err != nil {
 		return err
@@ -134,10 +122,6 @@ func (r *Rows[T, K, S]) Save(ctx context.Context, row T) error {
 	return err
 }
 
-// SaveReturning writes every updatable column of the undeleted row (honoring
-// optimistic version CAS and once-column protection) and scans the named
-// columns (or all columns when empty) back into row via RETURNING. No row
-// matched returns the conflict error.
 func (r *Rows[T, K, S]) SaveReturning(ctx context.Context, row *T, columns ...string) error {
 	if len(columns) > 0 {
 		if err := r.rejectDynamic(); err != nil {
@@ -162,8 +146,6 @@ func (r *Rows[T, K, S]) SaveReturning(ctx context.Context, row *T, columns ...st
 	return err
 }
 
-// SoftDelete is a Save of a row whose deleted column is marked deleted
-// (non-nil *time.Time, true bool, or configured DeletedValue).
 func (r *Rows[T, K, S]) SoftDelete(ctx context.Context, row T) error {
 	if err := r.checkWriteAccess(updateOp); err != nil {
 		return err
@@ -177,9 +159,6 @@ func (r *Rows[T, K, S]) SoftDelete(ctx context.Context, row T) error {
 	return r.Save(ctx, row)
 }
 
-// Delete physically deletes the row identified by key within the session scope.
-// Requires TableSpec.AllowDelete = true. Returns the conflict error when zero rows
-// matched (missing or already deleted).
 func (r *Rows[T, K, S]) Delete(ctx context.Context, key K) error {
 	if err := r.checkWriteAccess(deleteOp); err != nil {
 		return err

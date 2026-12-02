@@ -57,18 +57,15 @@ func TestSealedSessionsAndRegistrySeal(t *testing.T) {
 	sess := &provenSession{fakeSession: fakeSession{tenant: "t-1", scanFn: func(...any) error { return sql.ErrNoRows }}}
 	sess.proof = key.Sign(sess)
 
-	// Open registry accepts unsealed sessions and rejects Seal.
 	require.NoError(t, openReg.checkSession(sess))
 	require.Error(t, openReg.Seal(key))
 
-	// Pending registry rejects Bind before Seal.
 	early := tbl.Bind(sess)
 	earlyQ := sealedQ.Bind(sess)
 	require.Error(t, pendingReg.Seal(SessionKey{}))
 	require.NoError(t, pendingReg.Seal(key))
-	require.Error(t, pendingReg.Seal(key)) // second call fails even with same key
+	require.Error(t, pendingReg.Seal(key))
 
-	// Early binding stays permanently rejected even after Seal.
 	_, err := early.Get(t.Context(), 1)
 	require.ErrorIs(t, err, ErrForeignSession)
 	require.ErrorIs(t, early.CheckCopy(), ErrForeignSession)
@@ -86,7 +83,6 @@ func TestSealedSessionsAndRegistrySeal(t *testing.T) {
 	require.Equal(t, 1, emitted)
 	require.Zero(t, sess.calls)
 
-	// Forged, copied, wrapped, nil, typed-nil and value-receiver sessions fail.
 	decorated := &struct{ *provenSession }{sess}
 	copied := *sess
 	unsigned := &struct{ Session[customTenant] }{sess}
@@ -101,13 +97,11 @@ func TestSealedSessionsAndRegistrySeal(t *testing.T) {
 	require.Zero(t, sess.calls)
 	require.Zero(t, copied.calls)
 
-	// Genuine signed pointer succeeds after Seal.
 	got, err := tbl.Bind(sess).Get(t.Context(), 1)
 	require.NoError(t, err)
 	require.Nil(t, got)
 	require.Positive(t, sess.calls)
 
-	// Concurrent Seal allows exactly one winner.
 	raceReg := NewRegistry(RegistryConfig[customTenant]{RequireSealed: true})
 	var wg sync.WaitGroup
 	var wins atomic.Int32
@@ -154,9 +148,8 @@ func TestCapabilityPolicyAndTransactionMarker(t *testing.T) {
 
 	scopedSess := &fakeSession{tenant: "t-1"}
 	rs := tbl.Bind(scopedSess)
-	require.ErrorIs(t, rs.CheckCopy(), ErrCapabilityDenied) // DenyCopy even when scoped
+	require.ErrorIs(t, rs.CheckCopy(), ErrCapabilityDenied)
 
-	// Cross-module transaction marker preserves other context values.
 	type ctxKey struct{}
 	base := context.WithValue(t.Context(), ctxKey{}, "req-42")
 	require.False(t, InTransaction(base))
@@ -203,7 +196,6 @@ func TestObserverMetadataPrecedenceAndRedaction(t *testing.T) {
 	}
 	_, err := secretStmt.Bind(sess).All(t.Context(), codeArg{Code: "top-secret-token"})
 	require.NoError(t, err)
-	// Runner owns trace + log; registry must not duplicate them.
 	require.Len(t, runnerTracer.spans, 1)
 	require.Empty(t, regTracer.spans)
 	require.Equal(t, "public.items.secret_read.sql", runnerTracer.spans[0].info.Key)
@@ -213,7 +205,6 @@ func TestObserverMetadataPrecedenceAndRedaction(t *testing.T) {
 	require.Empty(t, regBuf.String())
 	require.Contains(t, sess.lastTagged, "/* tabula:public.items.secret_read.sql */")
 
-	// Inline SQL uses normalized fingerprint without argument values.
 	require.Equal(t, SQLFingerprint("SELECT id FROM items WHERE code = 'abc' AND n = 1"), SQLFingerprint("SELECT id FROM items WHERE code = 'xyz' AND n = 99"))
 	require.Equal(t, "select", SQLAction("WITH cte AS (SELECT 1) SELECT * FROM cte"))
 	require.Equal(t, "update", SQLAction("UPDATE items SET code = $1"))

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Preserve the function types published by the root package.
 var (
 	_ func(any) any                   = tabula.JSON
 	_ func(int) tabula.PGType[string] = tabula.Varchar

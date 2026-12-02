@@ -8,7 +8,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// FrameMode selects the native window-frame unit.
 type FrameMode uint8
 
 const (
@@ -17,7 +16,6 @@ const (
 	FrameGroups
 )
 
-// FrameExclusion removes rows from the frame after determining its bounds.
 type FrameExclusion uint8
 
 const (
@@ -27,7 +25,6 @@ const (
 	ExcludeTies
 )
 
-// WindowFrame declares an explicit BETWEEN frame.
 type WindowFrame struct {
 	Mode    FrameMode
 	Start   FrameBound
@@ -35,7 +32,6 @@ type WindowFrame struct {
 	Exclude FrameExclusion
 }
 
-// FrameBound is a sealed window-frame endpoint.
 type FrameBound struct {
 	kind  uint8
 	value scalarOperand
@@ -49,31 +45,24 @@ const (
 	boundUnboundedFollowing
 )
 
-// UnboundedPreceding starts at the first partition row.
 func UnboundedPreceding() FrameBound { return FrameBound{kind: boundUnboundedPreceding} }
 
-// Preceding declares a typed nonnegative frame distance before the current row.
 func Preceding[V any](offset Expr[V]) FrameBound {
 	return FrameBound{kind: boundPreceding, value: offset.scalarOperand()}
 }
 
-// CurrentRow selects the current row, or its peer boundary for RANGE/GROUPS.
 func CurrentRow() FrameBound { return FrameBound{kind: boundCurrent} }
 
-// Following declares a typed nonnegative frame distance after the current row.
 func Following[V any](offset Expr[V]) FrameBound {
 	return FrameBound{kind: boundFollowing, value: offset.scalarOperand()}
 }
 
-// UnboundedFollowing ends at the last partition row.
 func UnboundedFollowing() FrameBound { return FrameBound{kind: boundUnboundedFollowing} }
 
-// WholePartition explicitly includes every row of the partition.
 func WholePartition() WindowFrame {
 	return WindowFrame{Mode: FrameRows, Start: UnboundedPreceding(), End: UnboundedFollowing()}
 }
 
-// RunningRows includes the partition's rows through the current ordered row.
 func RunningRows() WindowFrame {
 	return WindowFrame{Mode: FrameRows, Start: UnboundedPreceding(), End: CurrentRow()}
 }
@@ -177,7 +166,6 @@ func (f WindowFrame) render(c *typedCompiler, order []RowTerm) (string, error) {
 	return mode + " BETWEEN " + strings.Join(parts, " AND ") + exclusion, nil
 }
 
-// WindowSpec declares partitioning, peer order and an optional frame.
 type WindowSpec struct {
 	Name      string
 	Partition []Scalar
@@ -185,51 +173,40 @@ type WindowSpec struct {
 	Frame     WindowFrame
 }
 
-// RowNumber numbers rows from one within each partition.
 func RowNumber() Expr[int64] { return newWindowFunction("row_number", Int8()) }
 
-// Rank ranks peer groups with gaps, starting at one.
 func Rank() Expr[int64] { return newWindowFunction("rank", Int8()) }
 
-// DenseRank ranks peer groups without gaps, starting at one.
 func DenseRank() Expr[int64] { return newWindowFunction("dense_rank", Int8()) }
 
-// PercentRank returns (rank-1)/(partition size-1), or zero for a singleton.
 func PercentRank() Expr[float64] {
 	return newWindowFunction("percent_rank", tabula.CatalogType[float64]("pg_catalog", "float8", nil))
 }
 
-// CumeDist returns the fraction of partition rows preceding or peer to a row.
 func CumeDist() Expr[float64] {
 	return newWindowFunction("cume_dist", tabula.CatalogType[float64]("pg_catalog", "float8", nil))
 }
 
-// NTile divides the partition into the supplied positive int4 bucket count.
 func NTile(buckets Expr[int32]) Expr[int32] {
 	return newWindowFunction("ntile", Int4(), buckets.scalarOperand())
 }
 
-// Lag reads value at the explicit int4 offset before this row, or fallback.
 func Lag[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V] {
 	return newWindowFunction("lag", value.kind, scalarArgs(value, offset, fallback)...)
 }
 
-// Lead reads value at the explicit int4 offset after this row, or fallback.
 func Lead[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V] {
 	return newWindowFunction("lead", value.kind, scalarArgs(value, offset, fallback)...)
 }
 
-// FirstValue reads the first frame row, or NULL for an empty frame.
 func FirstValue[V any](value Expr[V]) Expr[V] {
 	return newWindowFunction("first_value", value.kind, value.scalarOperand())
 }
 
-// LastValue reads the last frame row, or NULL for an empty frame.
 func LastValue[V any](value Expr[V]) Expr[V] {
 	return newWindowFunction("last_value", value.kind, value.scalarOperand())
 }
 
-// NthValue reads the one-based int4 position in the frame, or NULL if absent.
 func NthValue[V any](value Expr[V], position Expr[int32]) Expr[V] {
 	return newWindowFunction("nth_value", value.kind, scalarArgs(value, position)...)
 }
@@ -308,7 +285,6 @@ func (n windowFunction) renderOver(c *typedCompiler) (string, error) {
 	return "pg_catalog." + n.name + "(" + strings.Join(parts, ", ") + ")", nil
 }
 
-// Over applies a window to a ranking/value function or an ordinary aggregate.
 func Over[V any](function Expr[V], spec WindowSpec) Expr[V] {
 	spec.Partition = slices.Clone(spec.Partition)
 	spec.Order = slices.Clone(spec.Order)

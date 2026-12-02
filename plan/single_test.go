@@ -25,7 +25,7 @@ func TestSingleFormRegistration(t *testing.T) {
 		Orders:     []RowOrder{{Name: "forward", Terms: []RowTerm{Asc(id)}}},
 		Forms:      both,
 		ExactCount: true,
-		Budget:     7, // 1 fixed (data) + 2*3 list (data, count, single_first) = 7
+		Budget:     7,
 	}
 	DefineRead(out, "ordered", Select(project).From(src).WithList(ordered))
 	before := out.Definition()
@@ -69,7 +69,6 @@ func TestSingleFormRegistration(t *testing.T) {
 	require.ErrorContains(t, err, "OrderedFirst")
 	require.Equal(t, before, out.Definition())
 
-	// Seven optional filters with data+count+single exceed the 256 default budget.
 	many := ReadListSpec{ExactCount: true, Forms: ReadForms{Exact: true}}
 	for i := range 7 {
 		many.Optional = append(many.Optional, RowPredicate{Name: fmt.Sprintf("filter_%d", i), When: IsNull(id.Expr())})

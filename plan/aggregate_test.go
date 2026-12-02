@@ -172,7 +172,6 @@ func TestComposedAggregatePrivileges(t *testing.T) {
 	}
 	require.Contains(t, shapes["summary.global.list.count"].Privileges, count)
 
-	// New scalar siblings can occur after the aggregate in projection order.
 	DefineRead(out, "computed", Select(
 		Project(Output(out, "count", Int8()), CountAll()),
 		Project(Output(out, "max", Int4()), Coalesce(MaxOf(rank.Expr()), TypedNull(Int4()))),
@@ -181,7 +180,6 @@ func TestComposedAggregatePrivileges(t *testing.T) {
 		require.Contains(t, out.Definition().StatementShapes["computed.global.data"].Privileges, grant)
 	}
 
-	// Custom types without a known pg_catalog.max overload fail closed.
 	custom := tabula.CatalogType[int32]("public", "rank_type", nil)
 	input := Input("rank", custom)
 	selection = Select(

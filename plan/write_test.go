@@ -134,10 +134,8 @@ func TestWriteIndexPredicatesAndExcluded(t *testing.T) {
 	require.Contains(t, query, `"rank" = excluded."rank"`)
 	require.Len(t, table.Definition().StatementShapes["put.global.write"].Inputs, 3)
 	require.True(t, table.Definition().StatementShapes["put.global.write"].Conflicts[0].DoUpdate)
-	// Lit schema constants are rejected in runtime queries and writes.
 	_, err = TryDefineWrite(src, "lit_runtime", UpdateOf(src).Set(Assign(rank, Lit(Int4(), int32(1)))).AllRows())
 	require.ErrorContains(t, err, "WhereIndex")
-	// Runtime Inputs are rejected inside partial-index inference predicates.
 	_, err = TryDefineWrite(src, "param_index", InsertInto(src).Values(Assign(id, key.Expr())).
 		OnConflict(ConflictColumns(id.Column()).WhereIndex(Eq(rank.Expr(), value.Expr()))).DoNothing())
 	require.ErrorContains(t, err, "Lit schema constant")
@@ -153,7 +151,6 @@ func TestWriteIndexPredicatesAndExcluded(t *testing.T) {
 	require.NoError(t, err)
 	_, err = TryDefineWrite(src, "nothing", insert.DoUpdate(Assign(rank,
 		Coalesce(ScalarSubquery(SelectValue(Excluded(rank))), value.Expr()))).DoNothing())
-	// UpdateWhere remains an explicit invalid phase when DoNothing is selected.
 	require.ErrorContains(t, err, "UpdateWhere")
 	_, err = TryDefineWrite(src, "empty_predicate", InsertInto(src).Values(Assign(id, key.Expr())).
 		OnConflict(ConflictColumns(id.Column()).WhereIndex(Pred{})).DoNothing())

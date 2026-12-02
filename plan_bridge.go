@@ -9,8 +9,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// PlanTable exposes internal table metadata and sealed execution hooks to
-// github.com/0xJean/tabula/plan. External packages cannot construct a Seal.
 func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S] {
 	if !seal.Valid() {
 		panic("tabula: invalid internal bridge seal")
@@ -40,8 +38,6 @@ func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S] {
 	}
 }
 
-// PlanView exposes internal view metadata and sealed execution hooks to
-// github.com/0xJean/tabula/plan. External packages cannot construct a Seal.
 func (v *View[T, S]) PlanView(seal planrt.Seal) *planrt.Owner[T, S] {
 	if !seal.Valid() {
 		panic("tabula: invalid internal bridge seal")
@@ -176,8 +172,6 @@ func (d *descriptor[T, S]) runPlanOp(
 	return n, d.reg.classifyErr(ctx, raw)
 }
 
-// registerPlanShapes publishes the complete family under one registry lock. It
-// checks all sources, keys and physical column types before changing either index.
 func (d *descriptor[T, S]) registerPlanShapes(plan string, specs []planrt.ShapeRegistration) error {
 	if d.entry == nil || plan == "" || len(specs) == 0 {
 		return fmt.Errorf("tabula: a registered owner, plan name and compiled shape are required")
@@ -257,10 +251,6 @@ func (d *descriptor[T, S]) registerPlanShapes(plan string, specs []planrt.ShapeR
 	return nil
 }
 
-// DefinePlanSource registers a physical table for typed plans. The source
-// contributes its column and key metadata. Each plan declares its own SQL
-// and privileges. Calls through Table.Bind return ErrOperationDenied.
-// It panics on invalid declarations.
 func DefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S] {
 	t, err := TryDefinePlanSource(r, spec)
 	if err != nil {
@@ -269,9 +259,6 @@ func DefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[
 	return t
 }
 
-// TryDefinePlanSource returns a registered source ready for typed plans.
-// An invalid spec returns an error and leaves the registry untouched.
-// WriteMode, ReadOnly, AllowDelete and UpdateColumns constrain the plans.
 func TryDefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error) {
 	t, err := compileTable(r, spec, true)
 	if err != nil {

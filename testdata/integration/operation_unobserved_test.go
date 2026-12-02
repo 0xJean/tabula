@@ -80,8 +80,6 @@ func TestUnobservedOperationFailure(t *testing.T) {
 							require.NoError(t, err)
 							_, original = child.Exec(ctx, "INSERT INTO "+ns+".items VALUES(3,-1)")
 							require.Equal(t, "23514", tabula.SQLState(original))
-							// The returning iterator emits this marker only after its
-							// consumer stops. Here isolate the driver's failure boundary.
 							return errors.Join(tabula.ErrUnobservedWrite, original)
 						})
 						require.ErrorIs(t, err, tabula.ErrUnobservedWrite)

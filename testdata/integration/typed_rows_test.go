@@ -131,8 +131,6 @@ func TestRegisteredRowPlans(t *testing.T) {
 					tplan.RowSet{Name: "hide", Assignments: []tplan.RowAssignment{tplan.Assign(removed, remove.Expr())}},
 				), quiet...)
 
-			// Bind each family from the serialized snapshot, with the same names
-			// that CollectSQL emits for the constructors.
 			snap := sqlcheck.RenderAllSnapshot(reg.Defined(), reg.DefinedViews())
 			defs, err := sqlcheck.ParseSnapshot(snap)
 			require.NoError(t, err)
@@ -273,8 +271,6 @@ func TestRegisteredRowPlans(t *testing.T) {
 			require.Contains(t, trace.keys, table+".change.scoped.set.priority")
 			require.True(t, slices.Contains(trace.keys, "entries.search.scoped.list.data.sort.forward.after"))
 
-			// A database-enforced relation uses the runner's role and setting
-			// for scope. Its typed shapes reserve no application scope slot.
 			exec("UPDATE " + table + " SET removed=false WHERE id=5")
 			exec("ALTER TABLE " + table + " ENABLE ROW LEVEL SECURITY")
 			exec("ALTER TABLE " + table + " FORCE ROW LEVEL SECURITY")

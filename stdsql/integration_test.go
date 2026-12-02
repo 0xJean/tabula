@@ -47,7 +47,6 @@ func TestReadOnlyTransactionMode(t *testing.T) {
 		return check(ctx, shared.Unscoped())
 	}))
 
-	// The first snapshot also precedes the callback on the shared path.
 	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted}
 	err = ro.WithinSharedOptions(ctx, opts, func(ctx context.Context, shared *stdsql.Shared[struct{}]) error {
 		_, err := shared.Scoped(scope).Exec(ctx, "SET transaction_isolation = 'repeatable read'")
@@ -55,8 +54,6 @@ func TestReadOnlyTransactionMode(t *testing.T) {
 	})
 	require.Equal(t, "25001", tabula.SQLState(err))
 
-	// Raw driver calls reach PostgreSQL directly. Setup must have acquired
-	// the first snapshot even when there are no timeouts or managed variables.
 	err = ro.WithinRawOptions(ctx, scope, &sql.TxOptions{ReadOnly: true}, func(ctx context.Context, s *stdsql.RawSession[struct{}]) error {
 		_, err := s.Tx().ExecContext(ctx, "SET TRANSACTION READ WRITE")
 		return err
@@ -125,7 +122,6 @@ func TestRunnerScopeSavepointAndRetry(t *testing.T) {
 	}, stdsql.RunnerOptions{})
 	require.NoError(t, err)
 
-	// Scope vars + Savepoint rollback keeps outer transaction intact.
 	require.NoError(t, runner.Within(ctx, "t-1", func(ctx context.Context, s *stdsql.Session[tenant]) error {
 		for _, q := range []string{
 			"SET ROLE postgres",
@@ -145,7 +141,6 @@ func TestRunnerScopeSavepointAndRetry(t *testing.T) {
 		first := note{Tenant: "t-1", Body: "kept"}
 		require.NoError(t, r.Insert(ctx, &first))
 
-		// Roll back a nested savepoint.
 		spErr := s.Savepoint(ctx, "inner", func(ctx context.Context) error {
 			second := note{Tenant: "t-1", Body: "discarded"}
 			require.NoError(t, r.Insert(ctx, &second))
@@ -160,7 +155,6 @@ func TestRunnerScopeSavepointAndRetry(t *testing.T) {
 		return nil
 	}))
 
-	// WithinReadOnly rejects derived writes immediately and maps PG 25006 to ErrReadOnly.
 	err = runner.WithinReadOnly(ctx, "t-1", func(ctx context.Context, s *stdsql.Session[tenant]) error {
 		require.True(t, s.ReadOnly())
 		row := note{Tenant: "t-1", Body: "nope"}
@@ -171,7 +165,6 @@ func TestRunnerScopeSavepointAndRetry(t *testing.T) {
 	require.ErrorIs(t, err, tabula.ErrReadOnly)
 	require.Equal(t, "25006", tabula.SQLState(err))
 
-	// WithinIsolation works with Serializable + WithinRetryWith helper.
 	require.NoError(t, runner.WithinRetryWith(ctx, "t-1", tabula.RetryConfig{MaxAttempts: 3}, stdsql.RunOptions[tenant]{
 		TxOptions: &sql.TxOptions{Isolation: sql.LevelSerializable},
 	}, func(ctx context.Context, s *stdsql.Session[tenant]) error {

@@ -46,7 +46,6 @@ func TestScalarConditionalAndArithmetic(t *testing.T) {
 		text := plan.Input("text", pg.Text())
 		scalarCheck(f, "nullif_immutable_array_volatile_rhs", pg.Text(), plan.Cast(pg.Text(), plan.NullIf(plan.ArrayExpr(text.Expr()), plan.ArrayExpr(plan.Cast(pg.Text(), plan.GenRandomUUID())))), new(`{x}`), plan.BindValue(text, "x"))
 		scalarCheck(f, "nullif_stable_array_volatile_rhs", pg.Text(), plan.Cast(pg.Text(), plan.NullIf(plan.ArrayExpr(plan.Concat(text.Expr())), plan.ArrayExpr(plan.Cast(pg.Text(), plan.GenRandomUUID())))), new(`{x}`), plan.BindValue(text, "x"))
-		// The native equality in NULLIF cannot be replaced by search_path.
 		baseRun := f.run
 		f.run = func(ctx context.Context, body callback) error {
 			return baseRun(ctx, func(ctx context.Context, s session) error {
@@ -69,7 +68,6 @@ func TestScalarNullIfVolatileRows(t *testing.T) {
 	scalarDrivers(t, func(f *scalarFixture) {
 		uuid := plan.NullIf(plan.GenRandomUUID(), plan.TypedNull(pg.UUID[string]()))
 		p := scalarPlan(f, pg.UUID[string](), uuid)
-		// Insert via the same declared physical source, then test repeated rows.
 		var table string
 		for _, d := range f.reg.Defined() {
 			table = d.Name
@@ -88,7 +86,6 @@ func TestScalarNullIfVolatileRows(t *testing.T) {
 			}
 			return nil
 		}))
-		// Aggregate expressions stay in their original SELECT binding level.
 		big := plan.Input("count", pg.Int8())
 		out := q.DefineView(f.reg, q.ViewSpec[scalarValue[int64]]{Name: "groups"})
 		id := plan.FieldOf(f.src.Rel(), "id", pg.Int8())

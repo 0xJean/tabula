@@ -1,4 +1,3 @@
-// Package mappedreads provides mapped single-row plans for inventory tests.
 package mappedreads
 
 import (
@@ -52,7 +51,6 @@ var joined, _ = plan.TryDefineRead(out, "joined", plan.Select(projection).From(s
 	Orders: orders, Pages: plan.RowPages{Offset: true, MaxLimit: 3, MaxOffset: 6}, ExactCount: true,
 }))
 
-// Definitions returns both owning descriptors for snapshot verification.
 func Definitions() ([]q.Definition, []q.ViewDefinition) {
 	return registry.Defined(), registry.DefinedViews()
 }

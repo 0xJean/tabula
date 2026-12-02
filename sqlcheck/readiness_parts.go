@@ -53,9 +53,6 @@ func proofReadinessItems(keys []tabula.KeyRequirement, comparisons []tabula.Comp
 	return items, nil
 }
 
-// Qualified type names are resolved by catalog identity, independent of the
-// checking connection's USAGE on the routine or argument type's schema.
-// PostgreSQL handles unqualified SQL type spellings such as "double precision".
 type readinessType struct {
 	Spelling, Schema, Name string
 	Array                  bool
@@ -139,8 +136,6 @@ func readinessArgs(signature string, tokens []pgstmt.Span) ([]readinessType, err
 		typ := readinessType{Spelling: signature[arg[0].Start:arg[len(arg)-1].End]}
 		if schema, name, ok := readinessQualifiedName(arg); ok {
 			typ.Schema, typ.Name = schema, name
-			// A schema-qualified catalog type name optionally takes array suffixes.
-			// Dimensions do not change a PostgreSQL array type's identity.
 			for rest := arg[3:]; len(rest) > 0; rest = rest[2:] {
 				if len(rest) < 2 || rest[0].Text != "[" || rest[1].Text != "]" {
 					return nil, bad

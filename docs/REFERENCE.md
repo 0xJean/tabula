@@ -20,37 +20,18 @@ This reference belongs to the same revision as the code. Start with the [integra
 ```text
 package tabula // import "github.com/0xJean/tabula"
 
-Package tabula declares PostgreSQL tables, statements and typed query plans
-using only the Go standard library. Define derives single-table operations
-from a row struct's `db` tags. Typed plans can join explicitly named tables,
-group results, and register ordered pages. A Registry records the SQL shapes and
-their grants for snapshots, catalog checks, PREPARE and EXPLAIN.
-
-Host applications inject their own scope type S (e.g. a tenant scope or
-struct{}), value converters, and error classification via RegistryConfig so this
-package stays decoupled from any application domain or error taxonomy.
 
 CONSTANTS
 
 const (
-	// ErrNotFound means One or First found no matching result row.
-	// It also matches database/sql.ErrNoRows with errors.Is.
 	ErrNotFound notFoundError = "tabula: no matching result row"
 
-	// ErrMultipleRows means an exact read found a second result row.
 	ErrMultipleRows staticError = "tabula: more than one matching result row"
 
-	// ErrCallbackContext means a live runner handle received a context that
-	// does not belong to its callback when RequireCallbackContext is enabled.
 	ErrCallbackContext staticError = "context does not belong to this session callback"
 
-	// ErrCommit marks an error returned by a runner's top-level Commit call.
-	// A lost acknowledgement can leave the outcome unknown. The underlying
-	// driver error and SQLSTATE remain available to determine a known rejection.
 	ErrCommit staticError = "transaction commit failed (outcome may be unknown)"
 
-	// Write-guard and optimistic concurrency sentinel errors (used when
-	// ErrorPolicy leaves the corresponding slot nil).
 	ErrConflict           staticError = "row conflict or lost update"
 	ErrOnce               staticError = "insert-only column changed on update"
 	ErrNotDeleted         staticError = "soft delete needs the deleted column set"
@@ -63,20 +44,12 @@ const (
 	ErrSessionClosed      staticError = "session is closed"
 	ErrCapabilityDenied   staticError = "operation denied by registry capability policy"
 
-	// ErrOperationDenied means the table declaration forbids an operation or column,
-	// including legacy Rows methods on a source declared with DefinePlanSource.
 	ErrOperationDenied staticError = "operation denied by table write mode"
 
-	// ErrUnscopedRequiresReadOnly reports that UnscopedReadOnly denied access
-	// because the transaction is read-write and no shared reader role applies.
-	// It also matches ErrReadOnly.
 	ErrUnscopedRequiresReadOnly readOnlyPolicyError = "UnscopedReadOnly requires a read-only transaction"
 
-	// ErrSessionBusy reports an overlapping operation on a transaction.
-	// Finish the active statement or row iteration before using the transaction again.
 	ErrSessionBusy staticError = "another operation is using the transaction"
 
-	// PostgreSQL error-class sentinels returned by default error classification.
 	ErrUnique                staticError = "unique constraint violation"
 	ErrForeignKey            staticError = "foreign key constraint violation"
 	ErrCheck                 staticError = "check constraint violation"
@@ -88,223 +61,52 @@ const (
 	ErrCanceled              staticError = "statement canceled"
 )
 const ErrLegacySQL legacySQLDenial = "tabula: this operation requires a registered statement"
-    ErrLegacySQL means the operation needs hand-written SQL or a shape that has
-    not been registered. It also matches ErrCapabilityDenied.
-
 const ErrOperationRequired staticError = "tabula: session requires atomic operation support"
-    ErrOperationRequired reports that a plan requires an operation savepoint but
-    its session does not provide OperationSession. No raw SQL fallback is used.
-
 const ErrStatementAuthority staticError = "tabula: statement authority or session does not match"
-    ErrStatementAuthority reports an unregistered call, a different registry's
-    credential, or a call delivered to a different session.
-
 const ErrUnobservedWrite staticError = "tabula: write failed after result consumption stopped"
-    ErrUnobservedWrite marks a write failure discovered while draining results
-    after an iterator's consumer has stopped. The operation is rolled back
-    and the enclosing transaction must fail, because the iterator cannot yield
-    again. The wrapped database error retains its SQLSTATE and constraint
-    diagnostics.
-
 
 FUNCTIONS
 
 func BindCallbackContext(ctx context.Context) (context.Context, func(context.Context) error)
-    BindCallbackContext marks a new runner callback and returns a check for its
-    context and descendants. The check returns ErrCallbackContext for unrelated
-    or detached contexts. It retains only the private identity.
-
 func ClassifyError(ctx context.Context, err error) (ErrorClass, error)
-    ClassifyError inspects ctx and err (by context cancellation or PostgreSQL
-    SQLSTATE) and returns its ErrorClass plus the matching tabula sentinel error
-    (nil for ClassOther).
-
 func ConstraintName(err error) string
-    ConstraintName returns the structured PostgreSQL constraint name from the
-    diagnostic selected by SQLState. It returns "" for a missing name or state.
-    It recognizes ConstraintName() string and the exported driver diagnostic
-    fields Constraint and ConstraintName. The database error text is untouched.
-
 func GuardNoSessionEscape(query string) error
-    GuardNoSessionEscape rejects role and session-authorization changes,
-    RESET ALL, DISCARD ALL, transaction-ending commands (COMMIT, END, ABORT,
-    non-savepoint ROLLBACK, PREPARE TRANSACTION), updates to pg_settings,
-    and calls to set_config. It checks each statement and rejects anonymous
-    DO blocks and Unicode-escaped identifiers. Ordinary quoted identifiers,
-    literals and comments follow PostgreSQL token boundaries.
-
-    Pass it directly to stdsql.ScopePolicy.GuardQuery or
-    pgxdriver.ScopePolicy.GuardQuery.
-
 func GuardReadOnly(query string) error
-    GuardReadOnly admits a single SELECT or WITH statement and applies
-    GuardNoSessionEscape. Adapters must also use a read-only PostgreSQL
-    connection to enforce write restrictions inside CTEs and functions.
-
 func GuardReadOnlyTransaction(query string) error
-    GuardReadOnlyTransaction keeps transaction control with the runner.
-    It returns an error matching both ErrReadOnly and ErrForbiddenStatement
-    for transaction-ending commands, SET TRANSACTION, updates to pg_settings,
-    and changes to transaction_read_only or default_transaction_read_only.
-    Calls to set_config require a literal unprotected key. Savepoints remain
-    available. Use it with an established PostgreSQL READ ONLY transaction to
-    enforce access inside functions and other indirect SQL.
-
 func GuardSingleStatement(query string) error
-    GuardSingleStatement admits one SELECT, VALUES, TABLE, INSERT, UPDATE,
-    DELETE, MERGE or WITH in UTF-8 SQL, optionally terminated by a semicolon.
-    It rejects incomplete lexical boundaries and ordinary string quote escapes
-    whose interpretation depends on connection settings. Use bind parameters or
-    explicit E strings for those values. PostgreSQL validates the grammar and
-    authorizes data and function access.
-
 func InTransaction(ctx context.Context) bool
-    InTransaction reports whether ctx carries an active transaction marker from
-    MarkTransaction (and has not been detached with WithoutTransaction).
-
 func IsCheckViolation(err error) bool
-    IsCheckViolation reports PostgreSQL check_violation (SQLSTATE 23514).
-
 func IsDeadlock(err error) bool
-    IsDeadlock reports PostgreSQL deadlock_detected (SQLSTATE 40P01).
-
 func IsForeignKeyViolation(err error) bool
-    IsForeignKeyViolation reports PostgreSQL foreign_key_violation (SQLSTATE
-    23503).
-
 func IsNotNullViolation(err error) bool
-    IsNotNullViolation reports PostgreSQL not_null_violation (SQLSTATE 23502).
-
 func IsNumericOutOfRange(err error) bool
-    IsNumericOutOfRange reports SQLSTATE 22003.
-
 func IsQueryCanceled(err error) bool
-    IsQueryCanceled reports PostgreSQL query_canceled (SQLSTATE 57014).
-
 func IsRejectedValue(err error) bool
-    IsRejectedValue reports a value refused by column definitions: string data
-    right truncation (22001), numeric value out of range (22003), not_null
-    violation (23502), check violation (23514), or invalid text representation
-    (22P02).
-
 func IsRetryable(err error) bool
-    IsRetryable reports whether err is a PostgreSQL serialization failure
-    (SQLSTATE 40001 / ErrSerialization) or deadlock (SQLSTATE 40P01 /
-    ErrDeadlock).
-
 func IsSerializationFailure(err error) bool
-    IsSerializationFailure reports PostgreSQL serialization_failure (SQLSTATE
-    40001).
-
 func IsUniqueViolation(err error) bool
-    IsUniqueViolation reports PostgreSQL unique_violation (SQLSTATE 23505).
-
 func JSON(p any) any
-    JSON addresses a json/jsonb column held as any Go value (text in and out).
-    NULL reads as the zero value; a nil pointer value writes NULL.
-
 func LoadSQLFiles(fsys fs.FS, dir string) (*SQLFiles, error)
-    LoadSQLFiles reads every `.sql` file under dir in fsys (recursively, keyed
-    by slash-separated paths relative to dir). Empty or missing directories
-    return an error.
-
 func MarkTransaction(ctx context.Context) context.Context
-    MarkTransaction marks ctx as running inside an active runner transaction so
-    nested runner entries (across both stdsql and pgxdriver) fail closed with
-    ErrNested before BEGIN.
-
 func NewSessionGuard(cfg SessionGuardConfig) (func(string) error, error)
-    NewSessionGuard compiles an application GuardQuery for trusted adapter SQL.
-    RESET ALL, DISCARD ALL, and transaction-ending commands (COMMIT, END,
-    ABORT, non-savepoint ROLLBACK, PREPARE TRANSACTION) are rejected whenever
-    the guard protects role, session-authorization, or variable state. Any
-    active restriction rejects anonymous DO blocks, Unicode-escaped identifiers
-    and UPDATE of pg_settings, which PostgreSQL applies as SET. A zero config
-    permits all statements.
-
 func RegisterType[S, V any](r *Registry[S], wrap func(*V) any)
-    RegisterType registers a converter wrapping a pointer to a value of type T.
-    Call during initialization before Define.
-
 func RegisterTypeFamily[T, S any](r *Registry[S], pgTypes ...string)
-    RegisterTypeFamily registers the PostgreSQL type names compatible with
-    Go type T on r for DefineSQL, DefineSQLExec, DefineSQLReturning and
-    DefineSQLList verification. Call during initialization before DefineSQL*.
-    Registering T also covers *T unless *T is registered separately.
-
 func RegisterZero[S, V any](r *Registry[S])
-    RegisterZero registers scalar type V for the ",zero" db tag option (NULL
-    scans as V's zero value; writes bind V directly).
-
 func Retry(ctx context.Context, cfg RetryConfig, fn func(context.Context) error) error
-    Retry invokes fn up to cfg.MaxAttempts times while fn returns a retryable
-    error and ctx has not been canceled.
-
 func SQLAction(query string) string
-    SQLAction infers a low-cardinality verb label from query for inline SQL
-    telemetry ("select", "insert", "update", "delete", "merge", "values",
-    "table", "with", or "sql").
-
 func SQLFingerprint(query string) string
-    SQLFingerprint returns a stable 12-character hex fingerprint of normalized
-    PostgreSQL text. Literal values, numeric constants and numbered parameters
-    are replaced by "?" so argument values never enter the fingerprint.
-
 func SQLState(err error) string
-    SQLState returns the five-character PostgreSQL SQLSTATE carried by err
-    (compatible with both lib/pq and pgx errors implementing SQLState() string),
-    or "" when the code is absent or contains anything other than five ASCII
-    digits and uppercase letters.
-
 func TagSQL(query, key string) string
-    TagSQL prefixes query with a sanitized `/* tabula:<key> */ ` comment.
-
 func TryDefine[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
-    TryDefine validates spec and returns a compiled table without registering
-    it.
-
 func TryDefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error)
-    TryDefinePlanSource returns a registered source ready for typed plans. An
-    invalid spec returns an error and leaves the registry untouched. WriteMode,
-    ReadOnly, AllowDelete and UpdateColumns constrain the plans.
-
 func TryDefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLQuery[Row, Args, S], error)
-    TryDefineSQL validates and atomically registers a read-only named-parameter
-    SQL query on r, publishing nothing on error.
-
 func TryDefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) (*SQLExec[Args, S], error)
-    TryDefineSQLExec validates and atomically registers a non-returning write or
-    transaction-level advisory lock on r, publishing nothing on error.
-
 func TryDefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) (*SQLList[Row, Args, S], error)
-    TryDefineSQLList validates and atomically registers a named-parameter list
-    query on r, publishing nothing on error.
-
 func TryDefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLReturning[Row, Args, S], error)
-    TryDefineSQLReturning validates and atomically registers a returning write
-    statement on r, publishing nothing on error.
-
 func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], error)
-    TryDefineView validates spec without recording it in r.
-
 func WithStatementMeta(ctx context.Context, meta StatementMeta) context.Context
-    WithStatementMeta attaches descriptor statement metadata to ctx for a
-    session-level Observer to consume.
-
 func WithoutTransaction(ctx context.Context) context.Context
-    WithoutTransaction clears the transaction marker and callback ownership
-    while preserving deadlines, cancellation, tracing spans and request
-    metadata.
-
-    Use this only when intentionally opening an independent transaction
-    inside a runner callback (for example, an out-of-band audit record that
-    must commit even if the outer transaction rolls back). Warning: opening a
-    detached transaction checks out a second pooled connection while the outer
-    transaction still holds one, which can deadlock a saturated connection pool.
-
 func Zero[V any](p *V) any
-    Zero addresses a nullable scalar column as a plain value of type V.
-
 
 TYPES
 
@@ -312,168 +114,101 @@ type AuthorizedSQL struct {
 	Query, Key string
 	Args       []any
 	Effects    ShapeEffects
-	// SecretArgs uses the same bind order as Args.
 	SecretArgs []bool
 
 	// Has unexported fields.
 }
-    AuthorizedSQL is the driver view of a successfully verified call. Its fields
-    describe this call only. Editing the view cannot authorize SQL.
 
 func (q AuthorizedSQL) ObservationContext(ctx context.Context) context.Context
-    ObservationContext attaches the registered key and redaction policy before
-    a driver starts observing the call. It preserves the descriptor's logger,
-    scope label and treatment of empty results.
 
 type AuthorizedSession interface {
 	ExecAuthorized(context.Context, AuthorizedStatement) (int64, error)
 	ScanAuthorized(context.Context, AuthorizedStatement, ...any) error
 	EachAuthorized(context.Context, AuthorizedStatement, func(func(...any) error) error) error
 }
-    AuthorizedSession is the driver channel used for registered queries.
-    Every entry verifies its AuthorizedStatement against the receiving session
-    and applies the usual method, transaction and database guards.
 
 type AuthorizedStatement struct {
 	// Has unexported fields.
 }
-    AuthorizedStatement is an opaque call bound to one registered shape, one
-    session instance and its ordered parameters. Applications cannot construct
-    it from SQL text, a snapshot or a verification credential.
 
 func (c AuthorizedStatement) Method() CallMethod
-    Method identifies the intended driver operation. The driver verifies it with
-    Open before using the SQL or arguments.
 
 type BoundSQLExec[Args, S any] struct {
 	// Has unexported fields.
 }
-    BoundSQLExec executes a registered SQLExec on one authorized session.
 
 func (b *BoundSQLExec[Args, S]) Exec(ctx context.Context, args Args) (int64, error)
-    Exec executes the statement and returns the affected row count.
 
 func (b *BoundSQLExec[Args, S]) WithLogger(logger *slog.Logger) *BoundSQLExec[Args, S]
-    WithLogger returns a handle with a per-binding logger override.
 
 type BoundSQLList[Row, Args, S any] struct {
 	// Has unexported fields.
 }
-    BoundSQLList executes a registered SQLList on one authorized session.
 
 func (b *BoundSQLList[Row, Args, S]) All(ctx context.Context, args Args, order QueryOrder) ([]Row, error)
-    All reads all matching rows in the selected order without pagination or
-    COUNT(*).
 
 func (b *BoundSQLList[Row, Args, S]) Count(ctx context.Context, args Args) (int64, error)
-    Count returns the exact number of matching rows before pagination.
 
 func (b *BoundSQLList[Row, Args, S]) Each(ctx context.Context, args Args, order QueryOrder, fn func(Row) error) error
-    Each streams all matching rows in the selected order to fn.
 
 func (b *BoundSQLList[Row, Args, S]) Iter(ctx context.Context, args Args, order QueryOrder) iter.Seq2[Row, error]
-    Iter streams all matching rows in the selected order via range-over-func.
-    Breaking the range closes the cursor cleanly.
 
 func (b *BoundSQLList[Row, Args, S]) List(ctx context.Context, args Args, page QueryPage) ([]Row, int64, error)
-    List reads one offset-paginated page plus optional exact total count.
-    CountMode must be CountExact (default) or CountNone (total = -1).
 
 func (b *BoundSQLList[Row, Args, S]) ListKeyset(ctx context.Context, args Args, page QueryKeyset) (KeysetPage[Row], error)
-    ListKeyset reads one cursor-paginated page without OFFSET, fetching Limit+1
-    rows to set HasMore and populating Next from the last returned row.
 
 func (b *BoundSQLList[Row, Args, S]) WithLogger(logger *slog.Logger) *BoundSQLList[Row, Args, S]
-    WithLogger returns a handle with a per-binding logger override.
 
 type BoundSQLQuery[Row, Args, S any] struct {
 	// Has unexported fields.
 }
-    BoundSQLQuery executes a registered SQLQuery on one authorized session.
 
 func (b *BoundSQLQuery[Row, Args, S]) All(ctx context.Context, args Args) ([]Row, error)
-    All decodes and returns all matching rows.
 
 func (b *BoundSQLQuery[Row, Args, S]) Each(ctx context.Context, args Args, fn func(Row) error) error
-    Each streams every matching row to fn, stopping on the first error returned
-    by fn.
 
 func (b *BoundSQLQuery[Row, Args, S]) First(ctx context.Context, args Args) (Row, bool, error)
-    First returns the first matching row and true, or (zero, false, nil) on 0
-    rows.
 
 func (b *BoundSQLQuery[Row, Args, S]) Iter(ctx context.Context, args Args) iter.Seq2[Row, error]
-    Iter streams matching rows via range-over-func. Breaking the range closes
-    the cursor.
 
 func (b *BoundSQLQuery[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (Row, bool, error)
-    MaybeOne returns the single matching row and true, (zero, false, nil) on 0
-    rows, or ErrMultipleRows on >1 rows.
 
 func (b *BoundSQLQuery[Row, Args, S]) One(ctx context.Context, args Args) (Row, error)
-    One returns the single matching row, ErrNotFound on 0 rows, or
-    ErrMultipleRows on >1 rows.
 
 func (b *BoundSQLQuery[Row, Args, S]) WithLogger(logger *slog.Logger) *BoundSQLQuery[Row, Args, S]
-    WithLogger returns a handle with a per-binding logger override.
 
 type BoundSQLReturning[Row, Args, S any] struct {
 	// Has unexported fields.
 }
-    BoundSQLReturning executes a registered SQLReturning on one authorized
-    session.
 
 func (b *BoundSQLReturning[Row, Args, S]) All(ctx context.Context, args Args) ([]Row, error)
-    All executes the write and decodes every returned row.
 
 func (b *BoundSQLReturning[Row, Args, S]) Each(ctx context.Context, args Args, fn func(Row) error) error
-    Each executes the write and streams every returned row to fn.
 
 func (b *BoundSQLReturning[Row, Args, S]) Iter(ctx context.Context, args Args) iter.Seq2[Row, error]
-    Iter executes the write and streams returned rows via range-over-func.
 
 func (b *BoundSQLReturning[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (Row, bool, error)
-    MaybeOne executes the write and returns the single returned row and true,
-    (zero, false, nil) on 0 rows, or ErrMultipleRows on >1 rows.
 
 func (b *BoundSQLReturning[Row, Args, S]) One(ctx context.Context, args Args) (Row, error)
-    One executes the write and returns the single returned row, ErrNotFound on 0
-    rows, or ErrMultipleRows on >1 rows.
 
 func (b *BoundSQLReturning[Row, Args, S]) WithLogger(logger *slog.Logger) *BoundSQLReturning[Row, Args, S]
-    WithLogger returns a handle with a per-binding logger override.
 
 type CallMethod uint8
-    CallMethod is the driver operation authorized for one execution.
 
 const (
-	// CallExec executes an affected-row mutation without a result shape.
 	CallExec CallMethod = iota + 1
-	// CallScan decodes a single read result.
 	CallScan
-	// CallEach visits results of a read.
 	CallEach
-	// CallReturning decodes a single row produced by a write.
 	CallReturning
-	// CallReturningEach streams rows produced by a write.
 	CallReturningEach
 )
 type Capability uint32
-    Capability is a bitmask of operations that RegistryConfig.Deny forbids on
-    tables and bindings belonging to a Registry.
 
 const (
-	// DenyDelete rejects TableSpec.AllowDelete at Define/TryDefine time.
 	DenyDelete Capability = 1 << iota
-	// DenyUpsert rejects Table.DefineUpsert / TryDefineUpsert.
 	DenyUpsert
-	// DenyUnscopedWrites rejects derived writes, hand-written Rows.Exec and
-	// binary COPY on unscoped sessions at runtime.
 	DenyUnscopedWrites
-	// DenyCopy rejects binary COPY operations checked via Rows.CheckCopy.
 	DenyCopy
-	// DenyLegacySQL requires registered descriptor calls and forbids SQL
-	// fragments, raw session methods and raw transaction access.
 	DenyLegacySQL
 )
 type Column[T any] struct {
@@ -482,60 +217,36 @@ type Column[T any] struct {
 
 	// Has unexported fields.
 }
-    Column is an escape-hatch column of a row type T (TableSpec.Columns): its
-    name and the address of the value that holds it, for a column the db tags do
-    not declare (a legacy conversion, a generated column, or an array wrapper).
 
 func Col[T any](name string, addr func(*T) any) Column[T]
-    Col declares an escape-hatch column. A field with a db tag cannot also be
-    declared here: tag it db:"-" first.
 
 func (c Column[T]) Once() Column[T]
-    Once marks a column as written on insert only.
 
 func (c Column[T]) Secret() Column[T]
-    Secret marks a column's values as redacted in statement logs even when
-    LogConfig.Values is ValuesAllowed.
 
 type ComparisonRequirement struct {
 	Relation, Column         string
 	WithRelation, WithColumn string `json:",omitempty"`
 }
-    ComparisonRequirement requires native comparison semantics and a
-    deterministic collation for a physical column used by a result order. When
-    WithRelation and WithColumn are set, both columns also require compatible
-    implicit collations within one expression.
 
 type ConflictRequirement struct {
 	Relation, Constraint string
 	Columns              []string
 	DoUpdate             bool
 }
-    ConflictRequirement records the target of a native conflict-inference
-    clause. Constraint and Columns are alternative targets. The original SQL
-    and its EXPLAIN arbiter indexes supply the inference evidence, including a
-    partial index predicate. DoUpdate requires a nondeferrable unique arbiter.
 
 type CountMode int
-    CountMode controls how a paginated list obtains the total row count.
 
 const (
-	// CountExact runs SELECT count(*) with the active filters (default).
 	CountExact CountMode = iota
-	// CountNone skips the count query and returns -1 for total.
 	CountNone
 )
 type DefaultRequirement struct {
-	Relation string
-	Columns  []string // explicitly selected DEFAULT columns
-	// IncludesOmitted adds all physical columns absent from InsertColumns.
-	// Only INSERT declarations set it; an empty InsertColumns means DEFAULT VALUES.
+	Relation        string
+	Columns         []string
 	IncludesOmitted bool     `json:",omitzero"`
 	InsertColumns   []string `json:",omitempty"`
 }
-    DefaultRequirement records columns whose database defaults are used by a
-    write. Verification distinguishes identity generation from sequence defaults
-    and does not infer arbitrary default-function privileges from SQL text.
 
 type DefinedColumn struct {
 	Name     string
@@ -545,7 +256,6 @@ type DefinedColumn struct {
 	Once     bool
 	Secret   bool
 }
-    DefinedColumn is one column's metadata for schema and privilege checks.
 
 type DefinedPrivilege struct {
 	Table, Privilege string
@@ -553,31 +263,17 @@ type DefinedPrivilege struct {
 	Sequence         string
 	Function         string
 }
-    DefinedPrivilege is one privilege a defined table or view needs:
-      - SELECT / INSERT / UPDATE on table columns
-      - DELETE on a table
-      - USAGE on a serial key's sequence
-      - EXECUTE on a PostgreSQL function signature (e.g. "public.fn(uuid,
-        text)")
 
 type Definition struct {
-	Name       string
-	Columns    []DefinedColumn
-	Statements map[string]string
-	// Privileges lists grants required by the descriptor itself. A plan
-	// source declares an empty slice, with each plan's grants in StatementShapes.
-	Privileges []DefinedPrivilege
-	// StatementQueries records the owner of each registered SQL or plan variant.
-	StatementQueries map[string]string `json:",omitempty"`
-	// StatementShapes holds verification metadata for each typed or StructSQL variant.
-	StatementShapes map[string]StatementShape `json:",omitempty"`
+	Name             string
+	Columns          []DefinedColumn
+	Statements       map[string]string
+	Privileges       []DefinedPrivilege
+	StatementQueries map[string]string         `json:",omitempty"`
+	StatementShapes  map[string]StatementShape `json:",omitempty"`
 }
-    Definition is one defined table or SQL declaration as Registry.Defined lists
-    it.
 
 type ErrorClass string
-    ErrorClass is the fixed error classification string used in structured logs
-    and error inspection.
 
 const (
 	ClassUnique                ErrorClass = "unique"
@@ -592,22 +288,17 @@ const (
 	ClassOther                 ErrorClass = "other"
 )
 type ErrorPolicy struct {
-	Classify func(ctx context.Context, err error) error
-	// Sanitize supplies reviewed error text for structured logs. The default
-	// logs the error class. Trace detail is configured separately with RawErrorDiagnostics.
+	Classify    func(ctx context.Context, err error) error
 	Sanitize    func(err error) string
 	Conflict    error
 	OnceChanged error
 	NotDeleted  error
 	RowCount    error
 }
-    ErrorPolicy maps execution and write-guard failures into the host's own
-    error categories. Nil fields fall back to the package's default sentinels.
 
 type JSONValue struct {
 	// Has unexported fields.
 }
-    JSONValue holds a pointer to any Go value of a json/jsonb column.
 
 func (v *JSONValue) Scan(src any) error
 
@@ -617,19 +308,12 @@ type KeyRequirement struct {
 	Relation string
 	Columns  []string
 }
-    KeyRequirement records a complete immediate primary key used to prove a
-    result order. Relation is a quoted, qualified scanned relation, including
-    its descendants. Catalog verification rejects ordinary inheritance and
-    accepts a valid parent-wide primary key on a partitioned relation.
 
 type KeysetPage[T any] struct {
 	Items   []T
 	HasMore bool
 	Next    []any
 }
-    KeysetPage is one cursor-paginated slice plus whether another page exists.
-    When HasMore is true, Next carries the cursor values extracted from the last
-    returned item in tuple order for the subsequent After call.
 
 type LogConfig struct {
 	Logger        *slog.Logger
@@ -637,174 +321,91 @@ type LogConfig struct {
 	LevelVar      *LogLevelVar
 	SlowThreshold time.Duration
 	Values        LogValues
-	// Sample applies to LogAll only (0 < Sample < 1 samples that fraction;
-	// 0 or >= 1 logs all statements). Errors and slow statements are never sampled.
-	Sample float64
-	// SQL includes the statement SQL as "tabula.sql" when Level is LogAll.
-	SQL bool
-	// Now supplies the clock for statement duration, defaulting to time.Now.
-	// Active logging or a Metrics hook enables timing.
-	Now func() time.Time
+	Sample        float64
+	SQL           bool
+	Now           func() time.Time
 }
-    LogConfig configures opt-in structured logging via log/slog on a Registry.
-    Logging requires a registry or binding logger and a level other than LogOff.
 
 type LogLevel int32
-    LogLevel controls which statement executions are emitted to the configured
-    slog.Logger.
 
 const (
-	// LogOff disables statement logging completely (default).
 	LogOff LogLevel = iota
-	// LogErrors logs failed statements only.
 	LogErrors
-	// LogSlow logs failed statements and statements slower than SlowThreshold.
 	LogSlow
-	// LogAll logs every statement (for debugging; not for production traffic).
 	LogAll
 )
 type LogLevelVar struct {
 	// Has unexported fields.
 }
-    LogLevelVar is an atomic runtime switch for LogLevel that can be shared
-    across one or more registries or adjusted without restarting.
 
 func NewLogLevelVar(level LogLevel) *LogLevelVar
-    NewLogLevelVar creates a LogLevelVar initialized to level.
 
 func (l *LogLevelVar) Level() LogLevel
-    Level returns the current LogLevel.
 
 func (l *LogLevelVar) Set(level LogLevel)
-    Set atomically updates the active LogLevel.
 
 type LogValues int
-    LogValues controls whether bound argument values appear in statement logs.
 
 const (
-	// ValuesNever omits all bound argument values from log output (default).
 	ValuesNever LogValues = iota
-	// ValuesRedacted logs only each argument's Go type and length.
 	ValuesRedacted
-	// ValuesAllowed logs bound argument values except secret columns and
-	// statements marked with Secret(), which are always replaced by "[redacted]".
 	ValuesAllowed
 )
 type Metrics interface {
 	Observe(ctx context.Context, info TraceInfo, duration time.Duration, rows int64, errClass ErrorClass)
 }
-    Metrics observes latency, row count, and error class for each
-    statement execution. Passed explicitly via RegistryConfig.Metrics or
-    RunnerOptions.Metrics; nil disables metrics.
 
 type NoArgs struct{}
-    NoArgs is an empty parameter struct for DefineSQL, DefineSQLExec,
-    DefineSQLReturning and DefineSQLList declarations that take no named
-    parameters.
 
 type ObserveMask uint8
-    ObserveMask identifies which observability signals a runner session handles
-    itself so that a Registry skips duplicate emissions for those signals.
 
 const (
 	ObserveTrace ObserveMask = 1 << iota
 	ObserveMetrics
 	ObserveLog
-	// ObserveTag indicates the session tags statements with SQL comments and
-	// needs StatementMeta propagated on the context even without other hooks.
 	ObserveTag
 )
 type Observer struct {
 	// Has unexported fields.
 }
-    Observer implements session-level tracing, metrics, structured logging and
-    optional SQL comment tagging for both descriptor statements and hand-written
-    inline SQL.
 
 func NewObserver(cfg ObserverConfig) *Observer
-    NewObserver constructs a session-level Observer from cfg. Returns nil when
-    no observability signal or statement tagging is configured.
 
 func (o *Observer) Signals() ObserveMask
-    Signals reports which observability signals this Observer owns.
 
 func (o *Observer) Start(ctx context.Context, scopeLabel, query string, args []any) (context.Context, func(rows int64, err error))
-    Start begins observing one session-level statement execution and returns the
-    updated context plus a finish callback that records row count and error.
 
 func (o *Observer) TagSQL(ctx context.Context, query string) string
-    TagSQL returns query prefixed with `/* tabula:<key> */ ` when TagStatements
-    is enabled. Key comes from descriptor metadata when present or from the
-    normalized inline SQL fingerprint otherwise.
 
 type ObserverConfig struct {
-	// RawErrorDiagnostics passes original errors to the statement tracer. Driver
-	// messages can contain bound values. The default traces the class and SQLSTATE.
 	RawErrorDiagnostics bool
 	Role                string
 	Tracer              Tracer
 	Metrics             Metrics
 	Log                 LogConfig
-	// Sanitize supplies reviewed log text for errors. The default is the error class.
-	Sanitize      func(error) string
-	TagStatements bool
+	Sanitize            func(error) string
+	TagStatements       bool
 }
-    ObserverConfig configures a session-level Observer shared by driver runners.
 
 type OperationSession[S any] interface {
 	WithinOperation(context.Context, func(context.Context, Session[S]) error) error
 }
-    OperationSession provides a savepoint-scoped operation within an existing
-    transaction. The callback receives a sealed child session and its context.
-    An error or panic rolls back the operation; cleanup failures must prevent
-    the enclosing transaction from committing. Cancellation first observed after
-    a successful callback is a completion failure and must also prevent commit.
-    The parent cannot execute concurrently with the child, and the child is
-    closed when the operation ends. A callback error matching ErrUnobservedWrite
-    must also prevent the enclosing transaction from committing, after the
-    operation has been rolled back.
-
-    Plans requiring atomic batches or rollback on a result-decoding failure
-    test for this optional capability before I/O. Ordinary Session and
-    AuthorizedSession implementations keep their existing method sets.
 
 type PGType[V any] struct {
 	// Has unexported fields.
 }
-    PGType pairs a Go value type with an exact PostgreSQL catalog type. Its zero
-    value cannot be used to declare a column or parameter.
 
 func ArrayOf[V any](element PGType[V]) PGType[[]V]
-    ArrayOf declares a PostgreSQL array of the given element type. Inputs use
-    RegistryConfig.ArrayArg, or the driver's native slice binding when it is
-    nil. The array codec is responsible for encoding its elements.
 
 func ArrayOfNullable[V any](element PGType[V]) PGType[[]*V]
-    ArrayOfNullable declares a one-dimensional array with nullable elements.
-    A nil slice binds SQL NULL, an empty slice binds an empty array and a nil
-    element binds a SQL NULL within the array.
 
 func CatalogType[V any](schema, name string, encode func(V) any) PGType[V]
-    CatalogType declares a schema-qualified PostgreSQL type. Supply its encoding
-    for a bound input, or nil when the driver already accepts V. Both names are
-    exact catalog identifiers. No portion is interpreted as a SQL expression.
 
 func Varchar(n int) PGType[string]
-    Varchar declares PostgreSQL character varying with a column length in
-    characters. Verification checks the column modifier. The parameter uses
-    unbounded varchar so comparisons preserve the entire value and PostgreSQL
-    applies its native length rules on assignment.
 
 func (t PGType[V]) PlanType(seal planrt.Seal) planrt.PGTypeInfo
-    PlanType exposes catalog metadata to github.com/0xJean/tabula/plan.
 
 func (t PGType[V]) WithEncoder(encode func(V) (any, error)) PGType[V]
-    WithEncoder returns this catalog type with a replacement input encoder.
-    Encoders run once when a value is bound. The encoder owns the stability of
-    custom values it returns. Field decoding continues to use the descriptor's
-    scanner. Joined scope columns sharing a parameter must reuse the same
-    encoder declaration unless RegistryConfig.ScopeID supplies the session's
-    scope argument.
 
 type QueryKeyset struct {
 	Sort      string
@@ -812,17 +413,11 @@ type QueryKeyset struct {
 	Limit     int
 	After     []any
 }
-    QueryKeyset requests a cursor-paginated result from BoundSQLList.ListKeyset.
-    A fixed sort direction governs both the row order and the After comparison.
-    Direction selects the order for sorts declared with SortDefault.
 
 type QueryOrder struct {
 	Sort      string
 	Direction SortDirection
 }
-    QueryOrder selects sorting for unpaged BoundSQLList.All, Each, and Iter.
-    Direction applies to sort terms declared with SortDefault. Fixed terms keep
-    their direction.
 
 type QueryOrderSpec struct {
 	Default          string
@@ -830,8 +425,6 @@ type QueryOrderSpec struct {
 	Sorts            []QuerySort
 	TieBreaker       []QuerySortTerm
 }
-    QueryOrderSpec declares the whitelisted sort choices and optional
-    tie-breaker terms of a list query.
 
 type QueryPage struct {
 	Sort      string
@@ -840,38 +433,18 @@ type QueryPage struct {
 	Offset    int
 	Count     CountMode
 }
-    QueryPage requests an offset-paginated result from BoundSQLList.List.
-    Offset must be nonnegative and within any positive SQLListSpec.MaxOffset.
-    Direction applies to sort terms declared with SortDefault. Fixed terms keep
-    their direction.
 
 type QueryScope struct {
 	// Has unexported fields.
 }
-    QueryScope declares how a named-parameter SQL query applies row scope on a
-    scoped Registry. On a scoped Registry (S != struct{}), leaving Scope unset
-    fails closed at registration time.
 
 func ScopeByRLS() QueryScope
-    ScopeByRLS declares that row scope is enforced by PostgreSQL RLS policies
-    (or CTE/base predicates) rather than an outer scope column predicate.
 
 func ScopeColumns(cols ...string) QueryScope
-    ScopeColumns injects outer WHERE predicates (<col> = $n) using the bound
-    session's scope value on scoped sessions, omitting them on validated
-    unscoped sessions in DefineSQLList. All listed columns share one parameter
-    slot. Applies to driving and inner-joined tables; outer-joined tables must
-    correlate in ON, use a composite foreign key or rely on PostgreSQL RLS.
 
 func ScopeGlobal() QueryScope
-    ScopeGlobal declares a query over global lookup tables that have no row
-    scope.
 
 func ScopeParam(name string) QueryScope
-    ScopeParam binds the current session's scope S automatically to the named
-    parameter @<name> in DefineSQL, DefineSQLExec, DefineSQLReturning or
-    DefineSQLList. The parameter must appear in the SQL and must not also be
-    declared on Args. Unscoped sessions fail closed at execution time.
 
 type QuerySort struct {
 	Key       string
@@ -879,331 +452,165 @@ type QuerySort struct {
 	Column    string
 	Direction SortDirection
 }
-    QuerySort declares one whitelisted caller sort key on QueryOrderSpec.
-    Expr is a static SQL expression and cannot contain parameter placeholders.
 
 type QuerySortTerm struct {
 	Expr      string
 	Column    string
 	Direction SortDirection
 }
-    QuerySortTerm pairs a parameter-free SQL ordering expression with its
-    matching Row column.
 
 type Registry[S any] struct {
 	// Has unexported fields.
 }
-    Registry owns registered value converters, error policy, logging, tracing,
-    metrics, and the list of defined tables and views. Applications normally
-    declare one package-level Registry and may construct isolated registries in
-    tests.
 
 func NewRegistry[S any](cfg RegistryConfig[S]) *Registry[S]
-    NewRegistry creates a Registry preloaded with built-in scalar zero
-    converters (string, bool, int, int32, int64, float64, time.Time). Invalid
-    or duplicate DefaultTypes or TypeFamilies declarations, or an invalid
-    SessionGuard configuration, cause a panic.
 
 func (r *Registry[S]) Defined() []Definition
-    Defined lists every table defined in r in definition order. The returned
-    definitions are deep copies.
 
 func (r *Registry[S]) DefinedViews() []ViewDefinition
-    DefinedViews returns snapshots of all registered views and SQL declarations
-    in definition order.
 
 func (r *Registry[S]) LogLevel() LogLevel
-    LogLevel returns this Registry's active statement logging level.
 
 func (r *Registry[S]) Resolve(ft reflect.Type, jsonOption, zeroOption bool) (func(any) any, error)
-    Resolve returns the converter of a pointer to a value of type ft in r:
-     1. json option: json text in and out;
-     2. zero option: registered scalar, NULL read as the zero value;
-     3. registry types (registered via RegisterType / ScopeWrap);
-     4. types whose pointer implements sql.Scanner and driver.Valuer;
-     5. database/sql native primitives (bool, ints, floats, string, []byte,
-        time.Time).
 
 func (r *Registry[S]) SQLAuthority() SQLAuthority
-    SQLAuthority returns this registry's verification credential. Pass it to a
-    driver that executes authorized statements for this registry.
 
 func (r *Registry[S]) Seal(key SessionKey) error
-    Seal atomically attaches key to a Registry created with RequireSealed:
-    true and a zero SessionKey. It fails on an open registry, a zero key, or any
-    registry that already has a key (including a repeat call with the same key).
 
 func (r *Registry[S]) SetLogLevel(level LogLevel)
-    SetLogLevel atomically updates this Registry's statement logging level.
 
 type RegistryConfig[S any] struct {
-	// Prefix labels panic and declaration error messages (defaults to "tabula").
-	Prefix string
-	// ScopeID extracts the raw SQL bind argument from a scope value S.
-	// When omitted, the scope value itself identifies the row scope.
-	ScopeID func(S) any
-	// ScopeWrap wraps a *S pointer into a sql.Scanner / driver.Valuer.
-	// Optional when S already implements sql.Scanner and driver.Valuer.
-	ScopeWrap func(*S) any
-	// ScopeLog formats a scope value S into the "tabula.scope" log attribute.
-	// When nil, "tabula.scope" is omitted from log entries.
-	ScopeLog func(S) string
-	// ArrayArg wraps a Go slice for PostgreSQL "= ANY($n)" parameters
-	// (e.g. pqdriver.Array). When nil, slices are passed as-is (native pgx).
-	ArrayArg func(any) any
-	// ArrayColumn resolves a db:"...,array" column's Go slice type into a
-	// converter (e.g. pqdriver.ArrayColumn).
-	ArrayColumn func(reflect.Type) (func(any) any, error)
-	// Errors maps driver and write-guard failures for Rows created from this
-	// registry.
-	Errors ErrorPolicy
-	// Log configures opt-in structured statement logging via log/slog.
-	Log LogConfig
-	// Tracer optionally wraps every statement execution in a tracing span.
-	Tracer Tracer
-	// RawErrorDiagnostics passes original errors to the statement tracer. Driver
-	// messages can contain bound values. The default traces the class and SQLSTATE.
+	Prefix              string
+	ScopeID             func(S) any
+	ScopeWrap           func(*S) any
+	ScopeLog            func(S) string
+	ArrayArg            func(any) any
+	ArrayColumn         func(reflect.Type) (func(any) any, error)
+	Errors              ErrorPolicy
+	Log                 LogConfig
+	Tracer              Tracer
 	RawErrorDiagnostics bool
-	// Metrics optionally records latency, row count, and error class per statement.
-	Metrics Metrics
-	// SessionKey binds the registry at construction so Bind accepts only sessions
-	// carrying a matching SessionProof signed for that exact session instance.
-	SessionKey SessionKey
-	// RequireSealed creates a fail-closed registry that rejects every Bind until
-	// startup code seals it once with Registry.Seal(key). Ignored when SessionKey
-	// is already non-zero.
-	RequireSealed bool
-	// Deny forbids selected table capabilities (such as DenyDelete, DenyUpsert,
-	// DenyUnscopedWrites, DenyCopy) across all descriptors in this registry.
-	Deny Capability
-	// DefaultTypes supplies the PostgreSQL type and input codec for exact Go
-	// types used in table layouts. ColumnType overrides the registry default.
-	DefaultTypes []TypeDefault
-	// TypeFamilies declares Go-type to PostgreSQL compatible type sets for
-	// DefineSQL, DefineSQLExec, DefineSQLReturning and DefineSQLList verification.
-	// Construct entries with TypeFamilyOf or register later with RegisterTypeFamily.
-	TypeFamilies []TypeFamily
-	// SessionGuard optionally enforces additional session-state restrictions
-	// (such as protected VariablePrefixes or ForbidVariableReads) at DefineSQL*
-	// registration time in addition to the built-in GuardNoSessionEscape check.
-	SessionGuard SessionGuardConfig
+	Metrics             Metrics
+	SessionKey          SessionKey
+	RequireSealed       bool
+	Deny                Capability
+	DefaultTypes        []TypeDefault
+	TypeFamilies        []TypeFamily
+	SessionGuard        SessionGuardConfig
 }
-    RegistryConfig configures one isolated Registry for scope type S.
 
 type RelationScope struct {
 	// Has unexported fields.
 }
-    RelationScope identifies the enforcement declared for a physical relation.
 
 func ByRLS() RelationScope
-    ByRLS delegates scoping to PostgreSQL row-level security. A compiled shape
-    records the physical relation for role-bound ENABLE and FORCE checks.
 
 func ByScopeColumn() RelationScope
-    ByScopeColumn binds the session scope to the descriptor's tagged scope
-    column.
 
 func Global() RelationScope
-    Global declares a physical relation whose rows do not depend on session
-    scope.
 
 type ResultLineage struct {
 	Relation, Column, CastType string
 }
-    ResultLineage records evidence for a result's logical SQL type. Relation and
-    Column identify an exact physical origin; CastType identifies an explicit
-    outer result conversion. These alternatives require independent agreement
-    with the server description/catalog or the original result expression.
-    A declaration alone, or a matching wire base OID, cannot prove a domain.
 
 type RetryConfig struct {
-	// MaxAttempts is the total number of attempts including the initial run
-	// (defaults to 3 when <= 0).
 	MaxAttempts int
-	// BaseDelay is the initial exponential backoff delay (defaults to 25ms when <= 0).
-	BaseDelay time.Duration
-	// MaxDelay caps the backoff delay (defaults to 500ms when <= 0).
-	MaxDelay time.Duration
-	// ShouldRetry overrides retry eligibility (defaults to IsRetryable).
+	BaseDelay   time.Duration
+	MaxDelay    time.Duration
 	ShouldRetry func(error) bool
-	// Sleep overrides the delay wait (useful for deterministic unit tests).
-	Sleep func(context.Context, time.Duration) error
+	Sleep       func(context.Context, time.Duration) error
 }
-    RetryConfig controls explicit retries for transient PostgreSQL transaction
-    conflicts (serialization failure 40001 and deadlock 40P01).
 
 type RoutineRequirement struct {
 	Signature, ResultType                 string
 	ReturnsSet, ReadOnly, SecurityDefiner bool
 }
-    RoutineRequirement describes one exact, non-variadic pg_proc entry.
-    Signature and ResultType use schema-qualified catalog names. ReadOnly
-    requires STABLE or IMMUTABLE. SecurityDefiner must match the function.
 
 type Rows[T, K, S any] struct {
 	sessionBinding[S]
 
 	// Has unexported fields.
 }
-    Rows is a Table bound to one Session. Bind it once per transaction:
-    it remembers the once columns of rows it locked, and Save / SaveReturning
-    refuse a locked row whose once columns changed.
 
 func (r *Rows[T, K, S]) All(ctx context.Context) ([]T, error)
-    All reads all undeleted rows in the session's row scope in default Order.
 
 func (r *Rows[T, K, S]) Args(row T) []any
-    Args returns bound values matching Table.Insert().
 
 func (r *Rows[T, K, S]) CheckCopy() error
-    CheckCopy validates session provenance, write mode, DenyCopy and
-    DenyUnscopedWrites before bulk COPY protocols (such as pgxdriver.CopyFrom)
-    take any empty-input shortcut or touch the driver.
 
 func (r *Rows[T, K, S]) CheckWrite(row *T) error
-    CheckWrite validates session provenance, permission to insert,
-    unscoped-write policy and row scope for the supplied row. Driver adapters
-    use it when sending rows through a bulk protocol such as COPY.
 
 func (r *Rows[T, K, S]) Count(ctx context.Context) (int64, error)
-    Count returns the exact number of undeleted rows in the session's row scope.
 
 func (r *Rows[T, K, S]) CountEstimate(ctx context.Context) (int64, error)
-    CountEstimate returns PostgreSQL's pg_class.reltuples row-count estimate for
-    the whole physical table without scanning rows.
 
 func (r *Rows[T, K, S]) Delete(ctx context.Context, key K) error
-    Delete physically deletes the row identified by key within the session
-    scope. Requires TableSpec.AllowDelete = true. Returns the conflict error
-    when zero rows matched (missing or already deleted).
 
 func (r *Rows[T, K, S]) Exists(ctx context.Context) (bool, error)
-    Exists reports whether any undeleted row exists in the session's row scope.
 
 func (r *Rows[T, K, S]) Get(ctx context.Context, key K) (*T, error)
-    Get reads the undeleted row key without a lock; nil when missing.
 
 func (r *Rows[T, K, S]) GetMany(ctx context.Context, keys []K) ([]T, error)
-    GetMany reads all undeleted rows whose key is in keys within the session
-    scope. An empty keys slice returns nil, nil without issuing SQL.
 
 func (r *Rows[T, K, S]) Insert(ctx context.Context, row *T) error
-    Insert writes row. With a serial key, the default mode reads the generated
-    key back into row. WriteInsertOnly leaves the key field untouched.
 
 func (r *Rows[T, K, S]) InsertMany(ctx context.Context, rows []T) error
-    InsertMany inserts all rows using multi-row INSERT ... VALUES (...), (...).
-    An empty slice returns nil without issuing SQL. Large batches are chunked
-    automatically to stay within PostgreSQL's 65,535 bind parameter limit.
-    All rows in a scoped call must share the session's scope.
 
 func (r *Rows[T, K, S]) InsertReturning(ctx context.Context, row *T, columns ...string) error
-    InsertReturning writes row and scans the named columns (or all table columns
-    when columns is empty) back into row via RETURNING.
 
 func (r *Rows[T, K, S]) Iter(ctx context.Context) iter.Seq2[T, error]
-    Iter streams all undeleted rows in the session's row scope in default Order.
-    Breaking the range closes the cursor cleanly.
 
 func (r *Rows[T, K, S]) Lock(ctx context.Context, key K) (*T, error)
-    Lock reads the undeleted row key FOR UPDATE; nil when missing.
 
 func (r *Rows[T, K, S]) LockMany(ctx context.Context, keys []K) ([]T, error)
-    LockMany reads and locks (FOR UPDATE) all undeleted rows whose key is
-    in keys in deterministic ascending key order to avoid deadlocks across
-    concurrent transactions. Once columns of every locked row are remembered.
 
 func (r *Rows[T, K, S]) Save(ctx context.Context, row T) error
-    Save writes every updatable column of the undeleted row at the previous
-    version (when versioned); no row updated returns the conflict error.
 
 func (r *Rows[T, K, S]) SaveReturning(ctx context.Context, row *T, columns ...string) error
-    SaveReturning writes every updatable column of the undeleted row (honoring
-    optimistic version CAS and once-column protection) and scans the named
-    columns (or all columns when empty) back into row via RETURNING. No row
-    matched returns the conflict error.
 
 func (r *Rows[T, K, S]) SoftDelete(ctx context.Context, row T) error
-    SoftDelete is a Save of a row whose deleted column is marked deleted
-    (non-nil *time.Time, true bool, or configured DeletedValue).
 
 func (r *Rows[T, K, S]) Upsert(ctx context.Context, plan *UpsertPlan[T, K, S], row *T) (bool, error)
-    Upsert executes a pre-declared UpsertPlan for row. Returns (true, nil) when
-    a row was inserted or updated, and (false, nil) when DO NOTHING or a DO
-    UPDATE WHERE guard skipped the write. Any Returning columns are scanned into
-    row.
 
 func (r *Rows[T, K, S]) UpsertMany(ctx context.Context, plan *UpsertPlan[T, K, S], rows []T) (int64, error)
-    UpsertMany returns the number of inserted or updated rows, excluding
-    conflicts skipped by DO NOTHING or WHERE. The batch only returns a count:
-    it omits the plan's RETURNING list and leaves the input slice untouched.
-    On error the count covers successful chunks in the current transaction.
 
 func (r *Rows[T, K, S]) WithLogger(logger *slog.Logger) *Rows[T, K, S]
-    WithLogger returns a Rows handle sharing the same Table and Session with a
-    per-binding logger override.
 
 type SQLAuthority struct {
 	// Has unexported fields.
 }
-    SQLAuthority verifies registered statements for a driver on behalf of one
-    registry. It cannot sign SQL or change which statements that registry owns.
 
 func (a SQLAuthority) DeniesLegacySQL() bool
-    DeniesLegacySQL reports whether this credential requires registered SQL on
-    its runner or Direct pool. A zero credential leaves ordinary SQL available.
 
 func (a SQLAuthority) IsZero() bool
-    IsZero reports whether this is the unset credential.
 
 func (a SQLAuthority) Open(owner any, method CallMethod, call AuthorizedStatement) (AuthorizedSQL, error)
-    Open validates a compiled call for the receiving session. Drivers pass their
-    own session pointer. The returned parameters are in PostgreSQL bind order.
 
 type SQLExec[Args, S any] struct {
 	// Has unexported fields.
 }
-    SQLExec is a compiled, registered row-count-only named-parameter SQL
-    mutation (or explicit transaction-level advisory lock) binding parameters
-    from Args.
 
 func DefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) *SQLExec[Args, S]
-    DefineSQLExec validates and registers a non-returning write statement
-    (INSERT, UPDATE, DELETE, MERGE, or modifying CTE without top-level
-    RETURNING) or an explicit AdvisoryLock transaction-level advisory lock call
-    on r. Panics on declaration mistakes at initialization.
 
 func (q *SQLExec[Args, S]) Bind(s Session[S]) *BoundSQLExec[Args, S]
-    Bind attaches this statement to an authorized session from the owning
-    Registry.
 
 func (q *SQLExec[Args, S]) Definition() Definition
-    Definition returns a deep copy of the registered Definition for sqlcheck.
 
 func (q *SQLExec[Args, S]) Name() string
-    Name returns the registered declaration name.
 
 func (q *SQLExec[Args, S]) SQL() string
-    SQL returns the compiled positional PostgreSQL SQL ($1..$n).
 
 type SQLFiles struct {
 	// Has unexported fields.
 }
-    SQLFiles holds preloaded `.sql` files from an fs.FS (typically embed.FS) so
-    long joins can live in dedicated files and fail at start-up when missing.
 
 func MustSQLFiles(fsys fs.FS, dir string) *SQLFiles
-    MustSQLFiles calls LoadSQLFiles and panics on error at package
-    initialization.
 
 func (f *SQLFiles) Get(name string) string
-    Get returns the SQL text for name (relative to dir) and panics if missing.
 
 func (f *SQLFiles) Lookup(name string) (string, bool)
-    Lookup returns the SQL text for name (relative to dir) if present.
 
 func (f *SQLFiles) Names() []string
-    Names returns all loaded relative file names in sorted order.
 
 type SQLFilter struct {
 	Name   string
@@ -1211,34 +618,18 @@ type SQLFilter struct {
 	When   string
 	Secret bool
 }
-    SQLFilter declares one named, optional WHERE fragment of a SQLList.
-    Parameters use @name placeholders bound from Args. When optionally names
-    the Args field (by db tag name or exported Go field name) that toggles
-    this filter (bool == true, pointer != nil, slice len > 0, string != "").
-    When omitted, a filter referencing exactly one pointer Args parameter is
-    enabled automatically whenever that pointer is non-nil.
 
 type SQLList[Row, Args, S any] struct {
 	// Has unexported fields.
 }
-    SQLList is a compiled, registered named-parameter dynamic list query that
-    executes exclusively through AuthorizedSession (SQLAuthority).
 
 func DefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) *SQLList[Row, Args, S]
-    DefineSQLList validates spec against r, registers its finite verification
-    variants in Definition.Statements and Definition.StatementShapes,
-    and returns a compiled SQLList handle. Panics on declaration mistakes at
-    initialization.
 
 func (l *SQLList[Row, Args, S]) Bind(s Session[S]) *BoundSQLList[Row, Args, S]
-    Bind attaches this list query to an authorized session from the owning
-    Registry.
 
 func (l *SQLList[Row, Args, S]) Definition() Definition
-    Definition returns a deep copy of the registered Definition for sqlcheck.
 
 func (l *SQLList[Row, Args, S]) Name() string
-    Name returns the registered declaration name.
 
 type SQLListSpec struct {
 	Name      string
@@ -1250,87 +641,46 @@ type SQLListSpec struct {
 	Filters   []SQLFilter
 	Order     QueryOrderSpec
 	MaxLimit  int
-	// MaxOffset is the largest permitted QueryPage.Offset, inclusive. Zero allows any nonnegative offset.
 	MaxOffset int
 	Keyset    bool
 	Observe   []StatementOption
 }
-    SQLListSpec declares a dynamic named-parameter list query using
-    explicit Select, optional Where, optional Tail (GROUP BY / HAVING),
-    optional optimized CountBase, optional Filters, whitelisted Order choices,
-    and pagination bounds.
 
 type SQLQuery[Row, Args, S any] struct {
 	// Has unexported fields.
 }
-    SQLQuery is a compiled, registered read-only named-parameter SQL query
-    scanning results into Row and binding parameters from Args.
 
 func DefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) *SQLQuery[Row, Args, S]
-    DefineSQL validates and registers a read-only named-parameter SQL query on
-    r. It accepts SELECT, WITH ... SELECT, VALUES, and row-locking SELECT ...
-    FOR UPDATE/SHARE (automatically marking EffectRowLock), and rejects writes
-    and modifying CTEs. Panics on declaration mistakes at initialization.
 
 func (q *SQLQuery[Row, Args, S]) Bind(s Session[S]) *BoundSQLQuery[Row, Args, S]
-    Bind attaches this query to an authorized session from the owning Registry.
 
 func (q *SQLQuery[Row, Args, S]) Definition() Definition
-    Definition returns a deep copy of the registered Definition for sqlcheck.
 
 func (q *SQLQuery[Row, Args, S]) Name() string
-    Name returns the registered declaration name.
 
 func (q *SQLQuery[Row, Args, S]) SQL() string
-    SQL returns the compiled positional PostgreSQL SQL ($1..$n).
 
 type SQLReturning[Row, Args, S any] struct {
 	// Has unexported fields.
 }
-    SQLReturning is a compiled, registered row-returning named-parameter SQL
-    write (INSERT/UPDATE/DELETE/MERGE ... RETURNING ... or a modifying CTE
-    returning rows) scanning results into Row and binding parameters from Args.
 
 func DefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) *SQLReturning[Row, Args, S]
-    DefineSQLReturning validates and registers a returning write statement on r.
-    Panics on declaration mistakes at initialization.
 
 func (q *SQLReturning[Row, Args, S]) Bind(s Session[S]) *BoundSQLReturning[Row, Args, S]
-    Bind attaches this statement to an authorized session from the owning
-    Registry.
 
 func (q *SQLReturning[Row, Args, S]) Definition() Definition
-    Definition returns a deep copy of the registered Definition for sqlcheck.
 
 func (q *SQLReturning[Row, Args, S]) Name() string
-    Name returns the registered declaration name.
 
 func (q *SQLReturning[Row, Args, S]) SQL() string
-    SQL returns the compiled positional PostgreSQL SQL ($1..$n).
 
 type SQLSpec struct {
-	// Name uniquely identifies this statement in the Registry and snapshots.
-	Name string
-	// SQL is one PostgreSQL statement using @name placeholders (no positional $1).
-	SQL string
-	// Scope declares how row scope applies on a scoped Registry. On a scoped
-	// Registry (S != struct{}), leaving Scope unset fails closed at Define time.
-	// Use ScopeByRLS(), ScopeGlobal(), or ScopeParam("param_name").
-	Scope QueryScope
-	// AdvisoryLock opts a transaction-level advisory lock SELECT
-	// (pg_advisory_xact_lock*, pg_try_advisory_xact_lock*) into DefineSQLExec
-	// or marks a DefineSQL lock check with EffectAdvisoryLock (rejected on Direct).
+	Name         string
+	SQL          string
+	Scope        QueryScope
 	AdvisoryLock bool
-	// Observe configures per-statement logging redaction options (Quiet, Secret).
-	Observe []StatementOption
+	Observe      []StatementOption
 }
-    SQLSpec declares a named-parameter SQL statement compiled against a
-    Registry. Parameters use @name placeholders bound from fields of Args with
-    matching `db:"name[,json|zero|array|secret]"` tags. Result Row structs
-    (directly or via anonymous struct embedding) also accept table lifecycle
-    options (`key`, `scope`, `deleted`, `version`, `once`, `serial`) as
-    read-scan no-ops so table structs declared for Define can be shared directly
-    with DefineSQL*.
 
 type Session[S any] interface {
 	Scope() S
@@ -1340,12 +690,6 @@ type Session[S any] interface {
 	Returning(ctx context.Context, query string, args []any, dest ...any) error
 	Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error
 }
-    Session executes SQL under a single fixed scope. Transaction adapters
-    and Direct pools implement this interface. Each must close its cursor
-    and stop on the first callback error. A session may implement ReadOnly()
-    bool to decline derived writes and locking reads before any SQL is sent.
-    S is the host application's row-scope value (for example a tenant, org,
-    or workspace ID, or struct{} for applications without row-level scoping).
 
 type SessionGuardConfig struct {
 	VariablePrefixes           []string
@@ -1354,65 +698,34 @@ type SessionGuardConfig struct {
 	ForbidSetConfig            bool
 	ForbidVariableReads        bool
 }
-    SessionGuardConfig selects prohibited session operations. The constructor
-    copies GUC name prefixes such as "scope.", "session." and "local." and
-    matches them case-insensitively. Dynamic set_config keys are rejected
-    whenever a namespace is protected. ForbidVariableReads additionally
-    rejects reading the protected namespaces: current_setting with a
-    protected or non-literal key, SHOW of a protected name or SHOW ALL,
-    and reads of the pg_settings view. A result column may be named pg_settings.
-    ForbidVariableReads requires at least one VariablePrefixes entry.
 
 type SessionKey struct {
 	// Has unexported fields.
 }
-    SessionKey is an opaque, unforgeable signing authority created by trusted
-    application startup code (NewSessionKey). Registries configured with
-    SessionKey or RequireSealed accept only sessions carrying a matching
-    SessionProof signed for that exact session pointer instance.
 
 func NewSessionKey() SessionKey
-    NewSessionKey allocates a fresh, distinct SessionKey.
 
 func (k SessionKey) IsZero() bool
-    IsZero reports whether k is the unset zero SessionKey.
 
 func (k SessionKey) Sign(owner any) SessionProof
-    Sign issues a SessionProof binding k to owner. owner must be a non-nil
-    pointer to a nonzero-size value; otherwise (or when k is zero) Sign returns
-    the zero SessionProof.
 
 type SessionProof struct {
 	// Has unexported fields.
 }
-    SessionProof records that a specific concrete session pointer was issued by
-    the holder of a SessionKey. Its fields are unexported and bound to both the
-    key token and the concrete owner pointer, so copying a proof onto another
-    struct or wrapping a session fails verification.
 
 type ShapeAccess struct{ Relation, Command string }
-    ShapeAccess identifies one physical relation and command for policy checks.
 
 type ShapeColumn struct {
 	Relation, Name, Type string
-	// TypeMod is the expected pg_attribute.atttypmod when the declaration
-	// specifies a modifier. Nil requests verification of the type OID alone.
-	TypeMod *int32 `json:",omitempty"`
+	TypeMod              *int32 `json:",omitempty"`
 }
-    ShapeColumn records the declared PostgreSQL type of a referenced physical
-    column for catalog verification. Relation is its quoted, qualified table.
 
 type ShapeEffects uint8
-    ShapeEffects describes what a compiled statement can do on its session.
 
 const (
-	// EffectRead marks a statement that observes rows.
 	EffectRead ShapeEffects = 1 << iota
-	// EffectWrite marks a statement that can modify data, including through a routine.
 	EffectWrite
-	// EffectRowLock marks a row-locking read that needs a writable transaction.
 	EffectRowLock
-	// EffectAdvisoryLock marks an operation whose advisory lock needs a transaction.
 	EffectAdvisoryLock
 )
 type ShapeField struct {
@@ -1420,37 +733,20 @@ type ShapeField struct {
 	Nullable     bool
 	AllowedTypes []string `json:",omitempty"`
 }
-    ShapeField describes a result column in projection order. When AllowedTypes
-    is non-empty, sqlcheck accepts any PostgreSQL type whose exact or unwrapped
-    domain base OID matches one of the listed type names.
 
 type ShapeInput struct {
-	Name, Type string
-	Scope      bool
-	// Secret requests redaction of this bind value by observers.
+	Name, Type   string
+	Scope        bool
 	Secret       bool
 	AllowedTypes []string `json:",omitempty"`
 }
-    ShapeInput identifies a numbered parameter. Scope marks a parameter supplied
-    by the session. Values are kept outside all snapshots. When AllowedTypes
-    is non-empty, sqlcheck accepts any PostgreSQL parameter type whose exact or
-    unwrapped domain base OID matches one of the listed names.
 
 type SoftDelete struct {
-	// DeletedValue is the sentinel value written to mark a row deleted
-	// (must be string/~string or an integer matching the ",deleted" field type).
 	DeletedValue any
-	// AliveValue, when non-nil, sets the live-row predicate to "<col> = <AliveValue>".
-	// When nil, the live-row predicate is "<col> <> <DeletedValue>".
-	AliveValue any
+	AliveValue   any
 }
-    SoftDelete configures status-value soft deletion on a ",deleted" column.
-    Leave TableSpec.SoftDelete nil for *time.Time (deleted_at IS NULL) or bool
-    (is_deleted = FALSE).
 
 type SortDirection uint8
-    SortDirection selects the order of a list query. SortDefault uses the
-    primary term's fixed direction when set, then the QueryOrderSpec's default.
 
 const (
 	SortDefault SortDirection = iota
@@ -1460,24 +756,12 @@ const (
 type StatementGuard struct {
 	// Has unexported fields.
 }
-    StatementGuard is the compiled, immutable policy for driver sessions and
-    offline inventories. Its zero value leaves SQL unrestricted.
 
 func (g StatementGuard) Check(method, query string) error
-    Check applies the guard to a Scan, Each, Exec or Returning call. A rejection
-    matches ErrForbiddenStatement. The read methods reject SELECT INTO and
-    data-modifying CTEs. Access inside functions still depends on database
-    grants.
 
 func (g StatementGuard) CheckAuthorized(authority SQLAuthority, owner any, method CallMethod, call AuthorizedStatement) error
-    CheckAuthorized verifies the registry, receiving session and method before
-    applying the policy to a registered call. Opt-in exceptions inspect the
-    immutable compiled effects, never an application-editable AuthorizedSQL.
-    Drivers also Open the call and enforce transaction, context and session
-    guards.
 
 func (g StatementGuard) Enabled() bool
-    Enabled reports whether the guard enforces statement boundaries.
 
 type StatementMeta struct {
 	Key        string
@@ -1490,250 +774,135 @@ type StatementMeta struct {
 	Logger     *slog.Logger
 	NoRowsOK   bool
 }
-    StatementMeta carries descriptor statement metadata from a Table or SQL
-    binding down to a session-level Observer via context.
 
 func StatementMetaFrom(ctx context.Context) (StatementMeta, bool)
-    StatementMetaFrom extracts descriptor statement metadata previously attached
-    with WithStatementMeta.
 
 type StatementOption func(*stmtMeta)
-    StatementOption configures per-statement logging behavior at registration
-    time.
 
 func Quiet() StatementOption
-    Quiet suppresses non-error logging for a registered statement (never logged
-    under LogSlow or LogAll; errors are still logged).
 
 func Secret() StatementOption
-    Secret forces every bound argument of a registered statement to be redacted
-    as "[redacted]" even when LogConfig.Values is ValuesAllowed.
 
 type StatementPolicy struct {
-	Read, Write []string
-	// RequireReturning requires an outer RETURNING clause for the Returning method.
-	RequireReturning bool
-	// AllowAuthorizedWriteCTE admits a signed modifying CTE with an outer read
-	// result. The write list must include with and every native write command.
-	// Direct SQL and unsigned calls retain the ordinary command policy.
-	AllowAuthorizedWriteCTE bool
-	// AllowAuthorizedWriteRoutine admits exact signed write routine calls under
-	// Returning even though their SQL starts with SELECT. It grants no database
-	// privilege and does not change read-only or session-escape checks.
+	Read, Write                 []string
+	RequireReturning            bool
+	AllowAuthorizedWriteCTE     bool
 	AllowAuthorizedWriteRoutine bool
 }
-    StatementPolicy lists the PostgreSQL commands accepted by session methods.
-    Read applies to Scan and Each (select, table, values). Write applies to
-    Exec and Returning (insert, update, delete, merge). Include with in the
-    corresponding list to permit a WITH prefix on an otherwise allowed command.
-    Command names are case-insensitive. With an active policy, an empty list
-    permits no methods on that side. With no flags or command lists, both sides
-    are unrestricted.
 
 func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error)
-    Compile validates the allowlists and takes a copy of their contents.
-    A configured policy implies singleStatement. With only singleStatement
-    enabled, the guard checks statement boundaries without restricting the
-    method.
 
 type StatementShape struct {
-	Inputs          []ShapeInput
-	Result          []ShapeField
-	Effects         ShapeEffects
-	Privileges      []DefinedPrivilege
-	Access          []ShapeAccess
-	PhysicalColumns []ShapeColumn
-	ForceRLS        []string
-	SchemaUsage     []string
-	AnyColumnSelect []string
-	AnyColumnUpdate []string
-	// Routines records the catalog contracts of called PostgreSQL functions.
-	Routines []RoutineRequirement
-	// Keys records the catalog primary-key premises of deterministic results.
-	Keys []KeyRequirement `json:",omitempty"`
-	// Comparisons records native ordering and deterministic collation premises.
-	Comparisons []ComparisonRequirement `json:",omitempty"`
-	// UniqueMatches proves at most one matching write-source row.
-	UniqueMatches []UniqueMatchRequirement `json:",omitempty"`
-	// Defaults records columns whose catalog defaults supply write values.
-	Defaults []DefaultRequirement `json:",omitempty"`
-	// Conflicts records premises checked against actual EXPLAIN arbiters.
-	Conflicts []ConflictRequirement `json:",omitempty"`
-	// ReturningRelations identifies physical targets with a RETURNING clause.
-	ReturningRelations []string `json:",omitempty"`
-	// ResultLineage supplies logical type evidence in Result order. An empty
-	// entry supplies no additional evidence beyond the server description.
-	ResultLineage []ResultLineage `json:",omitempty"`
-	// UnscopedOnly marks a shape that omits a declared column-scope predicate.
-	// It can be bound only to an unscoped session.
-	UnscopedOnly bool
-	// StructSQL marks a named-parameter SQL declaration registered via DefineSQL,
-	// DefineSQLExec, DefineSQLReturning or DefineSQLList.
-	StructSQL bool `json:",omitempty"`
+	Inputs             []ShapeInput
+	Result             []ShapeField
+	Effects            ShapeEffects
+	Privileges         []DefinedPrivilege
+	Access             []ShapeAccess
+	PhysicalColumns    []ShapeColumn
+	ForceRLS           []string
+	SchemaUsage        []string
+	AnyColumnSelect    []string
+	AnyColumnUpdate    []string
+	Routines           []RoutineRequirement
+	Keys               []KeyRequirement         `json:",omitempty"`
+	Comparisons        []ComparisonRequirement  `json:",omitempty"`
+	UniqueMatches      []UniqueMatchRequirement `json:",omitempty"`
+	Defaults           []DefaultRequirement     `json:",omitempty"`
+	Conflicts          []ConflictRequirement    `json:",omitempty"`
+	ReturningRelations []string                 `json:",omitempty"`
+	ResultLineage      []ResultLineage          `json:",omitempty"`
+	UnscopedOnly       bool
+	StructSQL          bool `json:",omitempty"`
 }
-    StatementShape describes the inputs, results, effects and minimum grants for
-    one SQL string in Definition.Statements under the same key.
 
 func (s StatementShape) Clone() StatementShape
-    Clone returns a deep copy of s.
 
 type Table[T, K, S any] struct {
 	descriptor[T, S]
 
 	// Has unexported fields.
 }
-    Table is the compiled handle for a TableSpec. Its column bindings, SQL and
-    access modes are fixed by Define.
 
 func Define[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S]
-    Define validates spec, derives its fixed statements and column privileges,
-    and records the table in r. Use DefinePlanSource for typed plans alone.
 
 func DefinePlanSource[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S]
-    DefinePlanSource registers a physical table for typed plans. The source
-    contributes its column and key metadata. Each plan declares its own SQL and
-    privileges. Calls through Table.Bind return ErrOperationDenied. It panics on
-    invalid declarations.
 
 func (t *Table[T, K, S]) AllowsDelete() bool
-    AllowsDelete reports whether the table permits physical deletes.
 
 func (t *Table[T, K, S]) Bind(s Session[S]) *Rows[T, K, S]
-    Bind binds the table's fixed CRUD and lifecycle operations to a session.
-    A table registered with DefinePlanSource returns ErrOperationDenied from
-    these operations. Bind its typed plans directly to the session.
 
 func (t *Table[T, K, S]) Cols() string
-    Cols is the comma-separated column list in struct field order.
 
 func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) *UpsertPlan[T, K, S]
-    DefineUpsert validates spec against t, registers its SQL statement under key
-    in the Registry (so sqlcheck verifies it), and returns an executable plan.
-    Panics on declaration errors at package initialization.
 
 func (d *Table) Definition() Definition
-    Definition returns a deep copy of the current registry entry.
 
 func (t *Table[T, K, S]) Insert() string
-    Insert is the INSERT base without RETURNING. WriteUpdateOnly returns an
-    empty string.
 
 func (t *Table[T, K, S]) InsertColumns() []string
-    InsertColumns returns the columns bound from each input row for INSERT and
-    COPY, in bind order.
 
 func (d *Table) Name() string
-    Name returns the name supplied at definition time.
 
 func (t *Table[T, K, S]) PlanTable(seal planrt.Seal) *planrt.Table[T, S]
-    PlanTable exposes internal table metadata and sealed execution hooks to
-    github.com/0xJean/tabula/plan. External packages cannot construct a Seal.
 
 func (t *Table[T, K, S]) ReadOnly() bool
-    ReadOnly reports whether the declaration permits only reads.
 
 func (t *Table[T, K, S]) Requires(table, privilege string, columns ...string) *Table[T, K, S]
-    Requires registers an additional privilege required by this descriptor.
 
 func (t *Table[T, K, S]) RequiresFunction(signature string) *Table[T, K, S]
-    RequiresFunction registers an additional privilege required by this
-    descriptor.
 
 func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) (*UpsertPlan[T, K, S], error)
-    TryDefineUpsert validates spec and builds an UpsertPlan without recording it
-    in the Registry.
 
 type TableSpec[T, K any] struct {
-	// RelationScope declares how a typed query may access this physical table.
-	// A tagged scope column implies ByScopeColumn when this field is zero.
-	// An untagged table needs an explicit ByRLS or Global declaration for typed use.
 	RelationScope RelationScope
 	Name, Order   string
 	Columns       []Column[T]
 	SoftDelete    *SoftDelete
-	// ReadOnly restricts this table to read operations only: no INSERT/UPDATE/DELETE
-	// statements or write privileges are derived, and write methods return ErrReadOnly.
-	ReadOnly bool
-	// AllowDelete opts this table into physical DELETE statements (Delete)
-	// and derives the table-level DELETE privilege for sqlcheck. Cannot combine with ReadOnly.
-	AllowDelete bool
-	// WriteMode restricts derived SQL, privileges and bound operations. An explicit
-	// mode excludes ReadOnly and AllowDelete.
-	WriteMode WriteMode
-	// UpdateColumns limits WriteUpdateOnly to these columns, in descriptor order.
-	// Nil selects every updatable column. A version column must be included.
+	ReadOnly      bool
+	AllowDelete   bool
+	WriteMode     WriteMode
 	UpdateColumns []string
 }
-    TableSpec declares one table of rows T keyed by K: the qualified name, the
-    default order of All/Iter, optional SoftDelete config, and the row type's
-    db tags, read once by Define. Tag options: key, serial, scope, deleted,
-    version, once, json, zero, array, secret.
 
 type TraceInfo struct {
-	Key    string
-	Table  string
-	Action string
-	Scope  string
-	Role   string
-	// RawErrorDiagnostics permits the tracer to record the original error text.
+	Key                 string
+	Table               string
+	Action              string
+	Scope               string
+	Role                string
 	RawErrorDiagnostics bool
 }
-    TraceInfo identifies one statement execution for Tracer and Metrics hooks.
-    Statement keys double as span names and metric labels.
 
 type Tracer interface {
 	Start(ctx context.Context, info TraceInfo) (context.Context, func(rows int64, err error))
 }
-    Tracer starts and ends a span around each statement execution. Passed
-    explicitly via RegistryConfig.Tracer or RunnerOptions.Tracer; nil disables
-    tracing. Finish receives a diagnostic with the error class and SQLSTATE by
-    default. With RawErrorDiagnostics enabled it receives the original error.
 
 type TypeDefault struct {
 	// Has unexported fields.
 }
-    TypeDefault declares a registry's exact PostgreSQL type for a Go value type.
-    Construct it with TypeMapping.
 
 func TypeMapping[V any](kind PGType[V]) TypeDefault
-    TypeMapping retains the catalog identity and input codec of kind as a
-    registry default for V. A nullable *V field can use the same declaration.
 
 func (d TypeDefault) PlanDefault(seal planrt.Seal) planrt.DefaultType
-    PlanDefault exposes registry default type metadata to
-    github.com/0xJean/tabula/plan.
 
 type TypeFamily struct {
 	// Has unexported fields.
 }
-    TypeFamily pairs a Go value type with the PostgreSQL catalog type names
-    considered compatible during DefineSQL, DefineSQLExec, DefineSQLReturning
-    and DefineSQLList verification. Construct it with TypeFamilyOf.
 
 func TypeFamilyOf[T any](pgTypes ...string) TypeFamily
-    TypeFamilyOf declares the PostgreSQL type names compatible with Go type T
-    (for example "uuid", "numeric", or "public.item_status"). Pointer fields *T
-    automatically inherit T's family unless overridden separately.
 
 type UniqueMatchRequirement struct {
 	Relation string
 	Columns  []string
 }
-    UniqueMatchRequirement records a physical write-source uniqueness premise.
-    Columns must contain a complete immediate, valid unique index key whose
-    columns are NOT NULL. A table name or an application assertion is not
-    evidence of uniqueness.
 
 type UpsertPlan[T, K, S any] struct {
 	// Has unexported fields.
 }
-    UpsertPlan is a validated, registered upsert statement bound to one Table.
 
 func (u *UpsertPlan[T, K, S]) Key() string
-    Key returns the registered statement key.
 
 func (u *UpsertPlan[T, K, S]) SQL() string
-    SQL returns the derived INSERT ... ON CONFLICT statement.
 
 type UpsertSpec struct {
 	Conflict  []string
@@ -1741,77 +910,43 @@ type UpsertSpec struct {
 	Where     string
 	Returning []string
 }
-    UpsertSpec declares a controlled PostgreSQL INSERT ... ON CONFLICT
-    statement. Conflict columns identify the unique index or constraint target.
-    Update lists the columns updated on conflict (key, scope, and once columns
-    are forbidden); leaving Update empty produces ON CONFLICT (...) DO NOTHING.
-    WriteInsertOnly accepts an empty spec for targetless ON CONFLICT DO NOTHING.
-    An explicit conflict target or RETURNING list would require SELECT on its
-    columns.
 
 type View[T, S any] struct {
 	descriptor[T, S]
 	// Has unexported fields.
 }
-    View is a compiled named row projection registered on a Registry for typed
-    query plans (tabula/plan) and schema verification (sqlcheck).
 
 func DefineView[T, S any](r *Registry[S], spec ViewSpec[T]) *View[T, S]
-    DefineView validates spec against r (panicking on declaration mistakes at
-    package initialization) and records it in r.DefinedViews().
 
 func (v *View[T, S]) Cols() string
-    Cols returns the comma-separated select column list in struct field order.
 
 func (d *View) Definition() Definition
-    Definition returns a deep copy of the current registry entry.
 
 func (d *View) Name() string
-    Name returns the name supplied at definition time.
 
 func (v *View[T, S]) PlanView(seal planrt.Seal) *planrt.Owner[T, S]
-    PlanView exposes internal view metadata and sealed execution hooks to
-    github.com/0xJean/tabula/plan. External packages cannot construct a Seal.
 
 func (v *View[T, S]) Requires(table, privilege string, columns ...string) *View[T, S]
-    Requires registers an additional privilege required by this descriptor.
 
 func (v *View[T, S]) RequiresFunction(signature string) *View[T, S]
-    RequiresFunction registers an additional privilege required by this
-    descriptor.
 
 type ViewDefinition = Definition
-    ViewDefinition describes a registered query projection or SQL declaration.
 
 type ViewSpec[T any] struct {
 	Name    string
 	Columns []Column[T]
 }
-    ViewSpec declares a read-only row projection T (such as a JOIN result,
-    summary, PostgreSQL view, or typed-plan output shape) without requiring
-    a key, scope, deleted, or version column. It reuses the Registry's db-tag
-    codecs (UUID, JSON, Zero, Array, custom Scanner/Valuer) and supports nested
-    struct column prefixes (e.g. `Job JobRow` tagged `db:"j_"` maps j_id,
-    j_code, ...).
 
 type WriteMode uint8
-    WriteMode selects the operations a table derives and accepts on bound Rows.
-    A PostgreSQL role enforces access for SQL issued through other handles.
 
 const (
-	// WriteDefault uses TableSpec.ReadOnly and TableSpec.AllowDelete.
 	WriteDefault WriteMode = iota
-	// WriteUpdateOnly permits derived reads, locks and updates.
 	WriteUpdateOnly
-	// WriteInsertOnly permits inserts, COPY and targetless ON CONFLICT DO NOTHING.
-	// Inserts leave a generated serial key in PostgreSQL and never read it back.
 	WriteInsertOnly
 )
 type ZeroValue[V any] struct {
 	// Has unexported fields.
 }
-    ZeroValue holds a nullable column as a plain Go value: NULL reads as the
-    zero value and the value is bound as itself.
 
 func (v *ZeroValue[V]) Scan(src any) error
 
@@ -1824,48 +959,25 @@ func (v *ZeroValue[V]) Value() (driver.Value, error)
 ```text
 package oteltabula // import "github.com/0xJean/tabula/oteltabula"
 
-Package oteltabula bridges tabula.Tracer and tabula.Metrics to the OpenTelemetry
-Go API (go.opentelemetry.io/otel). It lives in its own Go module so core tabula
-packages keep their zero-third-party-dependency boundary.
 
 CONSTANTS
 
 const InstrumentationName = "github.com/0xJean/tabula/oteltabula"
-    InstrumentationName is the default OpenTelemetry instrumentation scope name.
-
 
 FUNCTIONS
 
 func NewMetrics(mp metric.MeterProvider, opts ...Option) (tabula.Metrics, error)
-    NewMetrics returns a tabula.Metrics backed by mp (defaulting to
-    otel.GetMeterProvider when mp is nil). It records tabula.statement.duration
-    (seconds) and tabula.statement.count ({statement}) with bounded-cardinality
-    attributes (db.system, tabula.table, tabula.action, tabula.role,
-    tabula.error_class, plus any static WithAttributes). Per-tenant scope and
-    inline statement keys are emitted on trace spans only.
-
 func NewTracer(tp trace.TracerProvider, opts ...Option) tabula.Tracer
-    NewTracer returns a tabula.Tracer backed by tp (defaulting to
-    otel.GetTracerProvider when tp is nil). Attach it to RunnerOptions.Tracer
-    or RegistryConfig.Tracer. Failures record the error class and SQLSTATE.
-    With RawErrorDiagnostics enabled, exception messages and status descriptions
-    also contain the original error text, which may include bound values.
-
 
 TYPES
 
 type Option func(*config)
-    Option customizes a Tracer or Metrics adapter created by this package.
 
 func WithAttributes(attrs ...attribute.KeyValue) Option
-    WithAttributes appends static attributes (for example db.namespace or
-    server.address) to every emitted span and metric observation.
 
 func WithInstrumentationName(name string) Option
-    WithInstrumentationName overrides the OpenTelemetry scope name.
 
 func WithInstrumentationVersion(version string) Option
-    WithInstrumentationVersion attaches an instrumentation scope version.
 
 ```
 
@@ -1874,105 +986,35 @@ func WithInstrumentationVersion(version string) Option
 ```text
 package pgtype // import "github.com/0xJean/tabula/pgtype"
 
-Package pgtype declares PostgreSQL catalog types for typed Tabula fields,
-expressions and parameters. Each constructor returns a tabula.PGType.
 
 FUNCTIONS
 
 func ArrayOf[V any](element tabula.PGType[V]) tabula.PGType[[]V]
-    ArrayOf declares a one-dimensional PostgreSQL array of the given element
-    type. Its driver array adapter handles the elements.
-
 func ArrayOfNullable[V any](element tabula.PGType[V]) tabula.PGType[[]*V]
-    ArrayOfNullable declares a one-dimensional array of nullable scalar values.
-    A nil element round-trips independently of an empty or SQL NULL array.
-
 func BPChar() tabula.PGType[string]
-    BPChar declares PostgreSQL's blank-padded character catalog type.
-
 func Bool() tabula.PGType[bool]
-    Bool declares a PostgreSQL boolean.
-
 func Bytea() tabula.PGType[[]byte]
-    Bytea declares a PostgreSQL byte string. A nil slice binds SQL NULL and a
-    non-nil empty slice binds an empty byte string.
-
 func CIDR() tabula.PGType[netip.Prefix]
-    CIDR declares a PostgreSQL cidr network. PostgreSQL requires zero host bits.
-    An invalid prefix binds SQL NULL.
-
 func Date() tabula.PGType[time.Time]
-    Date declares a PostgreSQL date using the year, month and day in the Go
-    value's location.
-
 func Float4() tabula.PGType[float32]
-    Float4 declares a PostgreSQL real.
-
 func Float8() tabula.PGType[float64]
-    Float8 declares a PostgreSQL double precision value.
-
 func Inet() tabula.PGType[netip.Addr]
-    Inet declares an inet host address. An invalid address binds SQL NULL.
-
 func InetPrefix() tabula.PGType[netip.Prefix]
-    InetPrefix declares an inet address with its network prefix length.
-    An invalid prefix binds SQL NULL.
-
 func Int2() tabula.PGType[int16]
-    Int2 declares a PostgreSQL smallint.
-
 func Int4() tabula.PGType[int32]
-    Int4 declares a PostgreSQL integer.
-
 func Int8() tabula.PGType[int64]
-    Int8 declares a PostgreSQL bigint.
-
 func Interval() tabula.PGType[string]
-    Interval declares a PostgreSQL interval using text. The value can contain
-    calendar months, days and fractional seconds.
-
 func JSON[V any]() tabula.PGType[V]
-    JSON declares a PostgreSQL json value. Bindings marshal structured values
-    and strings using encoding/json. A json.RawMessage is a serialized document.
-    Nil pointers, maps, slices and interfaces bind SQL NULL. A raw document
-    containing null binds JSON null.
-
 func JSONB[V any]() tabula.PGType[V]
-    JSONB declares a PostgreSQL jsonb value with the same input rules as JSON.
-
 func Numeric[V any]() tabula.PGType[V]
-    Numeric declares a PostgreSQL numeric. Numeric[string] binds decimal text
-    with its original precision and scale. Driver values and custom encoders can
-    supply other exact representations.
-
 func OID() tabula.PGType[uint32]
-    OID declares a PostgreSQL object identifier.
-
 func Text() tabula.PGType[string]
-    Text declares PostgreSQL text.
-
 func Time() tabula.PGType[string]
-    Time declares PostgreSQL time without time zone using time-of-day text.
-
 func Timestamp() tabula.PGType[time.Time]
-    Timestamp declares a PostgreSQL timestamp without time zone using the civil
-    date and clock fields in the Go value's location.
-
 func Timestamptz() tabula.PGType[time.Time]
-    Timestamptz declares a PostgreSQL timestamp with time zone for an instant.
-
 func Timetz() tabula.PGType[string]
-    Timetz declares PostgreSQL time with time zone using time-of-day text with
-    an explicit UTC offset.
-
 func UUID[V any]() tabula.PGType[V]
-    UUID declares a PostgreSQL uuid. Use UUID[string] for UUID text or supply a
-    Go representation supported by the driver or a custom input encoder.
-
 func Varchar(length ...int) tabula.PGType[string]
-    Varchar declares PostgreSQL character varying. Supply one length to verify
-    the column's character limit. A parameter always uses base varchar.
-
 ```
 
 ## pgxdriver
@@ -1980,9 +1022,6 @@ func Varchar(length ...int) tabula.PGType[string]
 ```text
 package pgxdriver // import "github.com/0xJean/tabula/pgxdriver"
 
-Package pgxdriver integrates github.com/jackc/pgx/v5 with tabula: PostgreSQL
-array column converters, role-bound transaction Runners, guarded Sessions,
-savepoints, binary COPY, and read-only Direct pools.
 
 CONSTANTS
 
@@ -1991,32 +1030,14 @@ const (
 	UnscopedReadOnly  = txcore.UnscopedReadOnly
 	UnscopedReadWrite = txcore.UnscopedReadWrite
 )
-    Unscoped mode constants.
-
 
 FUNCTIONS
 
 func ArrayColumn(ft reflect.Type) (func(any) any, error)
-    ArrayColumn selects pgx's native one-dimensional array codec. Its type
-    map handles built-in and named Go slices, including pointer elements that
-    distinguish a SQL NULL from the scalar's zero value.
-
 func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Table[T, K, S], rows []T) (int64, error)
-    CopyFrom bulk-inserts rows into tbl using PostgreSQL's binary COPY protocol
-    via pgx.Tx.CopyFrom.
-
 func SQLVerifier(pool *pgxpool.Pool) sqlcheck.Verifier
-    SQLVerifier supplies non-executing PostgreSQL statement descriptions to
-    sqlcheck. It may be used independently of the application's runtime driver.
-    Each verification uses one read-only transaction and always rolls it back.
-
 func SetLocalConfig(ctx context.Context, tx pgx.Tx, key, value string) error
-    SetLocalConfig sets a PostgreSQL transaction-local GUC via set_config(...,
-    true).
-
 func SetLocalRole(ctx context.Context, tx pgx.Tx, role string) error
-    SetLocalRole switches the PostgreSQL role for the duration of tx.
-
 
 TYPES
 
@@ -2025,126 +1046,73 @@ type DirectConfig struct {
 	SessionKey   tabula.SessionKey
 	Observer     *tabula.Observer
 }
-    DirectConfig configures A4 session signing and B1/B3 observability on a
-    read-only DirectPool created by DirectWithConfig.
 
 type DirectOption func(*pgxpool.Config)
-    DirectOption customizes the pgxpool.Config used by Direct or
-    DirectWithConfig before the pool is created. Direct always enforces
-    default_transaction_read_only=on after applying options.
 
 type DirectPool[S any] struct {
 	// Has unexported fields.
 }
-    DirectPool owns a pool of read-only pgx connections.
 
 func Direct[S any](ctx context.Context, dsn string, policy ScopePolicy[S], opts ...DirectOption) (*DirectPool[S], error)
-    Direct opens a dedicated pool with read-only mode in the startup parameters
-    of every physical connection.
 
 func DirectWithConfig[S any](ctx context.Context, dsn string, policy ScopePolicy[S], dcfg DirectConfig, opts ...DirectOption) (*DirectPool[S], error)
-    DirectWithConfig is Direct with A4 SessionKey signing and optional B1/B3
-    session observability while preserving native DirectOption hooks and
-    default_transaction_read_only=on.
 
 func (p *DirectPool[S]) Close() error
-    Close releases the underlying connection pool.
 
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S]
-    Session binds scope without opening a transaction or checking out a
-    connection.
 
 func (p *DirectPool[S]) Stat() *pgxpool.Stat
-    Stat returns the current pgxpool statistics.
 
 type RawSession[S any] struct {
 	*txcore.RawSession[S]
 	// Has unexported fields.
 }
-    RawSession wraps a *Session[S] with explicit raw pgx.Tx escape access. It is
-    constructed only when RunnerOptions.ExposeTx is true via Runner.WithinRaw.
 
 func (s *RawSession[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) error
-    Savepoint runs fn inside a nested pgx transaction (PostgreSQL SAVEPOINT).
 
 func (s *RawSession[S]) Session() *Session[S]
-    Session returns the underlying guarded *Session[S].
 
 func (s *RawSession[S]) Tx() pgx.Tx
-    Tx returns the underlying pgx.Tx. Only available on *RawSession[S].
 
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
-    WithinOperation delegates to the guarded session handle.
 
 type RunOptions[S any] = txcore.RunOptions[pgx.TxOptions, *Session[S]]
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from pgxdriver.
 
 type Runner[S any] struct {
 	*txcore.Runner[S, pgx.TxOptions, *Session[S], *RawSession[S]]
 }
-    Runner opens role-bound, guarded PostgreSQL transactions on a *pgxpool.Pool
-    and binds them to Session[S] handles.
 
 func NewRunner[S any](pool *pgxpool.Pool, policy ScopePolicy[S], opts RunnerOptions) (*Runner[S], error)
-    NewRunner validates policy and opts and creates a guarded Runner backed by
-    pool.
 
 func (r *Runner[S]) WithinRaw(ctx context.Context, scope S, fn func(context.Context, *RawSession[S]) error) error
-    WithinRaw runs fn with a *RawSession[S] exposing Tx() pgx.Tx.
 
 func (r *Runner[S]) WithinRawTxOptions(ctx context.Context, scope S, txOpts pgx.TxOptions, fn func(context.Context, *RawSession[S]) error) error
-    WithinRawTxOptions runs fn with a *RawSession[S] under explicit
-    pgx.TxOptions.
 
 func (r *Runner[S]) WithinSharedOptions(ctx context.Context, txOpts pgx.TxOptions, fn func(context.Context, *Shared[S]) error) error
-    WithinSharedOptions is WithinShared with explicit pgx.TxOptions.
 
 func (r *Runner[S]) WithinTxOptions(ctx context.Context, scope S, txOpts pgx.TxOptions, fn func(context.Context, *Session[S]) error) error
-    WithinTxOptions runs fn inside a transaction started with txOpts.
 
 type RunnerOptions = txcore.RunnerOptions
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from pgxdriver.
 
 type ScopePolicy[S any] = txcore.ScopePolicy[S]
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from pgxdriver.
 
 func NoScopePolicy() ScopePolicy[struct{}]
-    NoScopePolicy returns an empty ScopePolicy for applications that do not use
-    row-level scoping.
 
 type Session[S any] struct {
 	*txcore.Session[S]
 }
-    Session implements tabula.Session[S] over one pgx.Tx without exposing the
-    raw transaction.
 
 func NewSession[S any](tx pgx.Tx, scope S, policy ScopePolicy[S]) *Session[S]
-    NewSession wraps an existing pgx.Tx with scope and policy as an unsealed
-    migration handle. Keyed registries require a Runner or keyed DirectPool.
 
 func (s *Session[S]) Savepoint(ctx context.Context, fn func(context.Context, *Session[S]) error) error
-    Savepoint runs fn inside a nested pgx transaction (PostgreSQL SAVEPOINT).
-    The child *Session[S] receives a fresh instance-bound SessionProof and is
-    closed when Savepoint returns.
 
 func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
-    WithinOperation delegates to the embedded txcore.Session with nil-receiver
-    safety.
 
 type Shared[S any] = txcore.Shared[S, *Session[S]]
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from pgxdriver.
 
 type Timeouts = txcore.Timeouts
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from pgxdriver.
 
 type UnscopedMode = txcore.UnscopedMode
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from pgxdriver.
 
 ```
 
@@ -2153,83 +1121,39 @@ type UnscopedMode = txcore.UnscopedMode
 ```text
 package plan // import "github.com/0xJean/tabula/plan"
 
-Package plan provides Tabula's typed PostgreSQL query, expression, join, CTE,
-window, locking, routine and write plan builders.
-
-Use package tabula's Table CRUD methods for primary-key operations and
-tabula.DefineSQL / DefineSQLExec / DefineSQLReturning / DefineSQLList for
-everyday application SQL. Import github.com/0xJean/tabula/plan when you need
-programmatic query composition, finite filter/order/pagination families,
-keyset continuation proofs, or column-level privilege verification generated
-from a typed AST.
-
-Compiled plans register their SQL and StatementShape metadata on the
-owning tabula.Table or tabula.View and execute exclusively through tabula's
-AuthorizedSession channel with the same SQLAuthority and StatementGuard
-guarantees.
 
 FUNCTIONS
 
 func ArrayOf[V any](element tabula.PGType[V]) tabula.PGType[[]V]
-    ArrayOf declares a PostgreSQL array of element.
-
 func ArrayOfNullable[V any](element tabula.PGType[V]) tabula.PGType[[]*V]
-    ArrayOfNullable declares a one-dimensional array with nullable elements.
-
 func Bool() tabula.PGType[bool]
-    Bool declares PostgreSQL boolean.
-
 func Int4() tabula.PGType[int32]
-    Int4 declares PostgreSQL integer.
-
 func Int8() tabula.PGType[int64]
-    Int8 declares PostgreSQL bigint.
-
 func Text() tabula.PGType[string]
-    Text declares PostgreSQL text.
-
 func Timestamptz() tabula.PGType[time.Time]
-    Timestamptz declares PostgreSQL timestamp with time zone.
-
 func Varchar(n int) tabula.PGType[string]
-    Varchar declares PostgreSQL character varying with a column length in
-    characters.
-
 
 TYPES
 
 type AdvisoryLock struct {
 	// Has unexported fields.
 }
-    AdvisoryLock declares a transaction-level PostgreSQL advisory operation.
-    The bigint and two-integer key spaces are independent in PostgreSQL.
 
 func AdvisoryXactLock(mode AdvisoryMode, wait LockWait, key Expr[int64]) AdvisoryLock
-    AdvisoryXactLock uses a single bigint key. Wait blocks, Try returns false on
-    contention. Both modes hold an acquired lock until transaction end.
 
 func AdvisoryXactLockPair(mode AdvisoryMode, wait LockWait, first, second Expr[int32]) AdvisoryLock
-    AdvisoryXactLockPair uses the separate PostgreSQL (integer, integer)
-    overload.
 
 type AdvisoryLockPlan[T, S any] struct {
 	// Has unexported fields.
 }
-    AdvisoryLockPlan acquires a registered advisory lock through an authorized
-    transaction session. Its View owns the statement in the registry.
 
 func DefineAdvisoryLock[T, S any](view *tabula.View[T, S], key string, lock AdvisoryLock) *AdvisoryLockPlan[T, S]
-    DefineAdvisoryLock registers a transaction lock independently of any table
-    access. The output view has one boolean column indicating acquisition.
 
 func TryDefineAdvisoryLock[T, S any](view *tabula.View[T, S], key string, lock AdvisoryLock) (*AdvisoryLockPlan[T, S], error)
-    TryDefineAdvisoryLock registers the complete operation or returns an error.
 
 func (p *AdvisoryLockPlan[T, S]) Bind(s tabula.Session[S]) *BoundAdvisoryLockPlan[T, S]
-    Bind attaches the advisory lock plan to a session from its registry.
 
 type AdvisoryMode uint8
-    AdvisoryMode selects an exclusive or shared transaction-level advisory lock.
 
 const (
 	Exclusive AdvisoryMode = iota + 1
@@ -2238,202 +1162,123 @@ const (
 type Binding struct {
 	// Has unexported fields.
 }
-    Binding supplies the canonical value of one Slot. It can be reused across
-    statements and sessions. Byte and array inputs snapshot their slice
-    containers. Custom encoders own the stability of other returned values.
 
 func BindValue[V any](slot Slot[V], value V) Binding
-    BindValue pairs an input with a value of its declared Go type, running its
-    encoder once. An encoding error is reported before a statement uses it.
 
 type BoundAdvisoryLockPlan[T, S any] struct {
 	// Has unexported fields.
 }
-    BoundAdvisoryLockPlan executes a transaction-level advisory lock on one
-    session.
 
 func (b *BoundAdvisoryLockPlan[T, S]) Acquire(ctx context.Context, args ...Binding) (bool, error)
-    Acquire reports whether this transaction holds the requested lock. Wait
-    returns true on success. Try returns false while another transaction holds a
-    conflicting lock. Direct rejects both modes.
 
 type BoundExistsPlan[S any] struct {
 	// Has unexported fields.
 }
-    BoundExistsPlan executes the existence probe on one authorized session.
 
 func (b *BoundExistsPlan[S]) Exists(ctx context.Context, filters []string, values ...Binding) (bool, error)
-    Exists reports whether a visible row matches the selected filters. Supply
-    only the bindings used by those filters.
 
 type BoundReadPlan[T, S any] struct {
 	rowExecution[T, S]
 
 	// Has unexported fields.
 }
-    BoundReadPlan executes registered read shapes on one authorized session.
 
 func (b *BoundReadPlan[T, S]) Count(ctx context.Context, filters []string, values ...Binding) (int64, error)
-    Count returns the exact filtered unpaged result cardinality. Bind only
-    inputs retained by the summary. It requires WithList with ExactCount.
 
 func (b *BoundReadPlan[T, S]) Exists(ctx context.Context, filters []string, values ...Binding) (bool, error)
-    Exists reports whether a visible row satisfies the selected list filters.
-    It requires WithList with WithExists.
 
 func (b *BoundReadPlan[T, S]) Find(ctx context.Context, values ...Binding) ([]T, error)
-    Find executes the fixed SELECT and returns all decoded rows.
 
 func (b *BoundReadPlan[T, S]) First(ctx context.Context, values ...Binding) (T, error)
-    First returns the first result under the declared first-row policy.
 
 func (b *BoundReadPlan[T, S]) FirstFor(ctx context.Context, choice RowChoice, values ...Binding) (T, error)
-    FirstFor returns the first row matching the list choice under the first-row
-    policy.
 
 func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values ...Binding) ([]T, int64, error)
-    List returns a page and exact unpaged cardinality, or no partial result
-    on failure. Both shapes validate before I/O and independently adapt the
-    original bindings. Choose a transaction snapshot when both reads must see
-    one state.
 
 func (b *BoundReadPlan[T, S]) MaybeFirst(ctx context.Context, values ...Binding) (T, bool, error)
-    MaybeFirst returns the first result and true, or zero, false, nil when
-    empty.
 
 func (b *BoundReadPlan[T, S]) MaybeFirstFor(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error)
-    MaybeFirstFor returns the first row matching the list choice, or zero,
-    false, nil.
 
 func (b *BoundReadPlan[T, S]) MaybeOne(ctx context.Context, values ...Binding) (T, bool, error)
-    MaybeOne returns the only result row and true, or zero, false, nil when
-    empty.
 
 func (b *BoundReadPlan[T, S]) MaybeOneFor(ctx context.Context, choice RowChoice, values ...Binding) (T, bool, error)
-    MaybeOneFor returns the only row matching the list choice, or zero, false,
-    nil.
 
 func (b *BoundReadPlan[T, S]) One(ctx context.Context, values ...Binding) (T, error)
-    One returns the only result row of the fixed SELECT.
 
 func (b *BoundReadPlan[T, S]) OneFor(ctx context.Context, choice RowChoice, values ...Binding) (T, error)
-    OneFor returns the only row matching the selected list filters and order.
 
 func (b *BoundReadPlan[T, S]) Page(ctx context.Context, choice RowChoice, values ...Binding) ([]T, error)
-    Page executes one registered list data shape. Find retains the fixed read.
 
 type BoundReturningPlan[T, S any] struct {
 	rowExecution[T, S]
 	// Has unexported fields.
 }
-    BoundReturningPlan executes one registered write result using an operation
-    savepoint. It requires tabula.OperationSession before any database I/O.
 
 func (b *BoundReturningPlan[T, S]) All(ctx context.Context, values ...Binding) ([]T, error)
-    All decodes every returned row or returns no partial result on failure. The
-    operation rolls back on database, cancellation or client decoding errors.
 
 func (b *BoundReturningPlan[T, S]) AllBatch(ctx context.Context, rows [][]Binding, values ...Binding) ([]T, error)
-    AllBatch returns every batch result with all-or-error rollback.
 
 func (b *BoundReturningPlan[T, S]) AllFor(ctx context.Context, choice WriteChoice, values ...Binding) ([]T, error)
-    AllFor executes the selected set/filter write and returns all decoded rows.
 
 func (b *BoundReturningPlan[T, S]) Iter(ctx context.Context, values ...Binding) iter.Seq2[T, error]
-    Iter streams the write result. Early break stops decoding and yielding,
-    then drains the statement to observe completion or failure.
 
 func (b *BoundReturningPlan[T, S]) IterFor(ctx context.Context, choice WriteChoice, values ...Binding) iter.Seq2[T, error]
-    IterFor streams the selected set/filter write result with operation cleanup.
 
 type BoundRoutinePlan[T, S any] struct {
 	// Has unexported fields.
 }
-    BoundRoutinePlan executes a registered function on one session.
 
 func (b *BoundRoutinePlan[T, S]) All(ctx context.Context, args ...Binding) ([]T, error)
-    All decodes every value of a RoutineSet call, including an empty result.
 
 func (b *BoundRoutinePlan[T, S]) One(ctx context.Context, args ...Binding) (T, error)
-    One decodes the single value of a RoutineOne call into the registered view.
 
 type BoundWritePlan[S any] struct {
 	// Has unexported fields.
 }
-    BoundWritePlan executes a registered write on one session.
 
 func (b *BoundWritePlan[S]) Exec(ctx context.Context, values ...Binding) (int64, error)
-    Exec executes a fixed write statement and reports the outer command's
-    affected count. Declared batches use ExecBatch; named set families use
-    ExecFor.
 
 func (b *BoundWritePlan[S]) ExecBatch(ctx context.Context, rows [][]Binding, values ...Binding) (int64, error)
-    ExecBatch validates every original row before I/O, chooses only declared
-    row-count forms, and rolls all chunks back on any execution failure. Values
-    supplies common inputs outside the VALUES template, such as conflict inputs.
-    An empty batch performs no I/O and does not require OperationSession.
 
 func (b *BoundWritePlan[S]) ExecFor(ctx context.Context, choice WriteChoice, values ...Binding) (int64, error)
-    ExecFor executes a write selecting a named assignment set and/or optional
-    WHERE filters. Reports the outer command's affected row count.
 
 type CaseArm[V any] struct {
 	// Has unexported fields.
 }
-    CaseArm pairs a boolean condition with a result. Construct arms with When.
 
 func When[V any](condition Pred, value Expr[V]) CaseArm[V]
-    When declares one typed CASE arm.
 
 type CaseExpr[V any] struct {
 	// Has unexported fields.
 }
-    CaseExpr is a CASE declaration awaiting its explicit fallback.
 
 func Case[V any](first CaseArm[V], rest ...CaseArm[V]) CaseExpr[V]
-    Case starts a conditional expression with at least one arm.
 
 func (c CaseExpr[V]) Else(value Expr[V]) Expr[V]
-    Else supplies the fallback.
 
 func (c CaseExpr[V]) ElseNull() Expr[V]
-    ElseNull supplies a typed SQL NULL fallback.
 
 type ColumnMapping struct {
 	// Has unexported fields.
 }
-    ColumnMapping overrides one table column's type. Construct it with
-    ColumnType.
 
 func ColumnType[V any](name string, kind tabula.PGType[V]) ColumnMapping
-    ColumnType declares the exact PostgreSQL type and input codec of a column.
-    Its Go type must match the field or the element of a pointer field.
 
 type CommonTable struct {
 	// Has unexported fields.
 }
-    CommonTable is an immutable named query declaration. Attach it using With.
 
 func CTE(name string, query ReadSelect, mode Materialization) CommonTable
-    CTE declares a read common table without registering a separate statement.
 
 func EffectCTE(name string, query WriteStatement) CommonTable
-    EffectCTE declares an effect-only modifying common table. It executes even
-    when unreferenced and cannot be used as a FROM source.
 
 func RecursiveCTE(name string, seed ReadSelect, combine RecursiveUnion, step func(QuerySource) ReadSelect) CommonTable
-    RecursiveCTE declares a bounded-by-query recursive relation.
 
 func WriteCTE(name string, query ResultStatement) CommonTable
-    WriteCTE declares a modifying common table whose RETURNING schema may be
-    referenced by later common tables and the outer statement. Reuse preserves
-    the same effect identity; independent writes to one physical table fail.
 
 func (c CommonTable) As(alias string) QuerySource
-    As exposes the common table's exact exported fields under a new occurrence.
 
 type ComparisonOp uint8
-    ComparisonOp is a closed native comparison used by ANY and ALL subqueries.
 
 const (
 	CompareEqual ComparisonOp = iota + 1
@@ -2446,42 +1291,26 @@ const (
 type ConflictTarget struct {
 	// Has unexported fields.
 }
-    ConflictTarget identifies inferred columns or a named catalog constraint.
-    Partial inference predicates use Lit constants and standard Pred
-    combinators.
 
 func ConflictColumns(first RowColumn, rest ...RowColumn) ConflictTarget
-    ConflictColumns selects an immediate unique index inferred by PostgreSQL.
-    Readiness checks its actual EXPLAIN arbiter and catalog properties.
 
 func ConflictConstraint(name string) ConflictTarget
-    ConflictConstraint selects a named constraint on the insertion target.
-    The name is an identifier, never SQL text.
 
 func (t ConflictTarget) WhereIndex(predicate Pred) ConflictTarget
-    WhereIndex adds a fixed schema predicate for partial-index inference.
-    It accepts only non-secret target columns, Lit constants, comparisons,
-    IsNull/IsNotNull/IsTrue/IsFalse, And, Or and Not. Runtime Inputs fail.
 
 type CursorValue struct {
 	// Has unexported fields.
 }
-    CursorValue is one typed field value at a keyset boundary.
 
 func At[V any](field Field[V], value V) CursorValue
-    At supplies one cursor component using the field's input codec.
 
 func AtExpr[V any](expr Expr[V], value V) CursorValue
-    AtExpr supplies one cursor component using the expression's declared codec.
 
 func NullAt[V any](field Field[V]) CursorValue
-    NullAt supplies a SQL NULL boundary for a nullable order field.
 
 func NullAtExpr[V any](expr Expr[V]) CursorValue
-    NullAtExpr supplies a SQL NULL boundary for a nullable order expression.
 
 type DatePart uint8
-    DatePart is a closed EXTRACT or date_trunc unit.
 
 const (
 	Microseconds DatePart = iota + 1
@@ -2509,43 +1338,28 @@ const (
 type DeleteStatement struct {
 	// Has unexported fields.
 }
-    DeleteStatement declares a physical DELETE on a descriptor permitting it.
 
 func DeleteFrom[T, S any](src RowSource[T, S]) DeleteStatement
-    DeleteFrom starts a physical deletion. It requires AllowDelete and a fixed
-    predicate or AllRows; the descriptor's live-row filter remains in force.
 
 func (q DeleteStatement) AllRows() DeleteStatement
-    AllRows explicitly permits deleting every authorized live row.
 
 func (q DeleteStatement) AllowUnscoped() DeleteStatement
-    AllowUnscoped registers both the column-scoped and unscoped forms.
 
 func (q DeleteStatement) Budget(n int) DeleteStatement
-    Budget overrides the default shape registration budget (256).
 
 func (q DeleteStatement) Optional(preds ...RowPredicate) DeleteStatement
-    Optional registers named optional WHERE predicates selectable via
-    WriteChoice.Filters.
 
 func (q DeleteStatement) UnscopedOnly() DeleteStatement
-    UnscopedOnly declares a deletion usable only on an unscoped session.
 
 func (q DeleteStatement) Using(source ReadSource, on Pred) DeleteStatement
-    Using adds an explicitly matched DELETE source. Matching uniqueness is
-    required when returned expressions depend on that source.
 
 func (q DeleteStatement) Version(version RowVersion) DeleteStatement
-    Version adds the descriptor's optimistic version check to a physical DELETE.
 
 func (q DeleteStatement) Where(first Pred, rest ...Pred) DeleteStatement
-    Where appends fixed predicates to the DELETE.
 
 func (q DeleteStatement) With(tables ...CommonTable) DeleteStatement
-    With attaches common tables to the outer DELETE.
 
 type EncodeFormat uint8
-    EncodeFormat selects one of PostgreSQL's built-in byte encodings.
 
 const (
 	Hex EncodeFormat = iota + 1
@@ -2555,359 +1369,228 @@ const (
 type ExistsPlan[S any] struct {
 	// Has unexported fields.
 }
-    ExistsPlan owns an independent boolean probe on a physical row source.
-    Each selected filter and scope has one registered statement.
 
 func DefineExists[T, S any](src RowSource[T, S], name string, filter RowFilter) *ExistsPlan[S]
-    DefineExists registers a SELECT EXISTS for the source's visible rows.
-    It panics on a declaration error.
 
 func TryDefineExists[T, S any](src RowSource[T, S], name string, filter RowFilter) (*ExistsPlan[S], error)
-    TryDefineExists registers every allowed existence probe on the source table.
-    A rejected declaration publishes no shapes.
 
 func (p *ExistsPlan[S]) Bind(s tabula.Session[S]) *BoundExistsPlan[S]
-    Bind attaches the probe to a session issued for the source registry.
 
 type Exported[V any] struct {
 	// Has unexported fields.
 }
-    Exported identifies one intermediate output without a registered View.
 
 func Export[V any](name string, value Expr[V]) Exported[V]
-    Export names an intermediate output and retains its type, codec and origin.
 
 func UnnestColumn[A, V any](name string, array Expr[A], element tabula.PGType[V]) Exported[V]
-    UnnestColumn declares one array and its exact scalar element mapping.
 
 func UnnestOrdinality(name string) Exported[int64]
-    UnnestOrdinality declares the non-null int8 position within one expansion.
 
 func (f Exported[V]) From(source QuerySource) Expr[V]
-    From references this export on a result occurrence that actually supplies
-    it.
 
 func (f Exported[V]) Project() Projection
-    Project selects this exact exported identity into an intermediate result.
 
 type Expr[V any] struct {
 	// Has unexported fields.
 }
-    Expr is a typed expression assembled from descriptor fields and inputs.
 
 func AggregateOrder[V any](aggregate Expr[V], first RowTerm, rest ...RowTerm) Expr[V]
-    AggregateOrder declares input order for string, array or JSON aggregation.
 
 func ArrayAgg[V any](element Expr[V]) Expr[[]V]
-    ArrayAgg collects non-NULL scalar elements using the declared array codec.
 
 func ArrayAggAs[R, V any](result tabula.PGType[R], element Expr[V]) Expr[R]
-    ArrayAggAs collects scalar elements into the exact declared array type.
 
 func ArrayCat[V any](a, b Expr[[]V]) Expr[[]V]
-    ArrayCat concatenates arrays with matching element types.
 
 func ArrayExpr[V any](first Expr[V], rest ...Expr[V]) Expr[[]V]
-    ArrayExpr constructs a nonempty one-dimensional array.
 
 func ArrayExprAs[R, V any](result tabula.PGType[R], first Expr[V], rest ...Expr[V]) Expr[R]
-    ArrayExprAs constructs an array with an explicit result mapping.
 
 func ArrayRemove[A, V any](array Expr[A], element Expr[V]) Expr[A]
-    ArrayRemove removes every matching element using null-aware equality.
 
 func ArraySubquery[V any](query ValueSelect[V]) Expr[[]V]
-    ArraySubquery builds an ordered one-dimensional array.
 
 func ArraySubqueryAs[R, V any](result tabula.PGType[R], query ValueSelect[V]) Expr[R]
-    ArraySubqueryAs supplies an exact array mapping, including nullable
-    elements.
 
 func AvgOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R]
-    AvgOf averages a numeric or interval expression with its exact PostgreSQL
-    result type.
 
 func BTrim[V ~string](value Expr[V], characters ...Expr[string]) Expr[string]
-    BTrim trims spaces, or the supplied set of characters, from both ends.
 
 func BoolAnd(value Pred) Expr[bool]
-    BoolAnd reports whether every non-NULL input is true.
 
 func BoolOr(value Pred) Expr[bool]
-    BoolOr reports whether any non-NULL input is true.
 
 func ByteaCat(a, b Expr[[]byte]) Expr[[]byte]
-    ByteaCat concatenates byte strings, preserving SQL NULL.
 
 func Cardinality[A any](array Expr[A]) Expr[int32]
-    Cardinality returns the total element count of an array.
 
 func Cast[To, From any](target tabula.PGType[To], value Expr[From]) Expr[To]
-    Cast selects a closed PostgreSQL conversion. It never changes the Go input
-    codec. Explicit targets must be unconstrained: use pgtype.Varchar() rather
-    than pgtype.Varchar(n), so a cast cannot silently truncate a bound value.
 
 func Coalesce[V any](first Expr[V], rest ...Expr[V]) Expr[V]
-    Coalesce returns the first non-NULL operand.
 
 func Concat(first Scalar, rest ...Scalar) Expr[string]
-    Concat converts reviewed built-in values to text and skips SQL NULL values.
 
 func ConvertTo[V ~string](value Expr[V], encoding Expr[string]) Expr[[]byte]
-    ConvertTo encodes text using a bound PostgreSQL encoding name.
 
 func CountAll() Expr[int64]
-    CountAll counts all rows, including those with NULL values.
 
 func CountDistinct[V any](value Expr[V]) Expr[int64]
-    CountDistinct counts distinct non-NULL values using their native equality.
 
 func CountOf[V any](f Expr[V]) Expr[int64]
-    CountOf counts non-null values of the input expression.
 
 func CumeDist() Expr[float64]
-    CumeDist returns the fraction of partition rows preceding or peer to a row.
 
 func CurrentDate() Expr[time.Time]
-    CurrentDate returns CURRENT_DATE in the session time zone.
 
 func CurrentTimestamp() Expr[time.Time]
-    CurrentTimestamp returns CURRENT_TIMESTAMP, stable within the transaction.
 
 func DateTrunc[V any](unit DatePart, value Expr[V]) Expr[V]
-    DateTrunc truncates timestamp, timestamptz or interval, preserving its type.
 
 func DateTruncAt(unit DatePart, value Expr[time.Time], zone Expr[string]) Expr[time.Time]
-    DateTruncAt truncates timestamptz in an explicit, bound time zone.
 
 func DenseRank() Expr[int64]
-    DenseRank ranks peer groups without gaps, starting at one.
 
 func DistinctInputs[V any](aggregate Expr[V]) Expr[V]
-    DistinctInputs removes duplicate argument tuples before aggregation.
 
 func Divide[V any](a, b Expr[V]) Expr[V]
-    Divide divides operands with native PostgreSQL semantics.
 
 func DivideAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
-    DivideAs selects a checked native division overload and exact result type.
 
 func Encode(value Expr[[]byte], format EncodeFormat) Expr[string]
-    Encode renders bytea in the selected closed format.
 
 func Excluded[V any](field Field[V]) Expr[V]
-    Excluded reads the proposed value of a target column after BEFORE INSERT
-    triggers. It is legal only inside that exact target's ON CONFLICT update
-    arm.
 
 func Extract[R, V any](result tabula.PGType[R], unit DatePart, value Expr[V]) Expr[R]
-    Extract returns the selected numeric field.
 
 func FilterWhere[V any](aggregate Expr[V], condition Pred) Expr[V]
-    FilterWhere applies SQL FILTER to one aggregate.
 
 func FirstValue[V any](value Expr[V]) Expr[V]
-    FirstValue reads the first frame row, or NULL for an empty frame.
 
 func GenRandomUUID() Expr[string]
-    GenRandomUUID generates a non-null UUID as string.
 
 func GenRandomUUIDAs[V any](result tabula.PGType[V]) Expr[V]
-    GenRandomUUIDAs generates a UUID using an explicitly declared result
-    mapping.
 
 func Greatest[V any](first Expr[V], rest ...Expr[V]) Expr[V]
-    Greatest returns the greatest non-NULL operand using native ordering.
 
 func HashTextExtended[T, S any](value Expr[T], seed Expr[S]) Expr[int64]
-    HashTextExtended returns PostgreSQL's native seeded text hash as int8.
 
 func Host[V any](value Expr[V]) Expr[string]
-    Host returns the address of an exact PostgreSQL inet value as text.
 
 func JSONAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R]
-    JSONAgg collects typed values into a declared json or jsonb result codec.
 
 func JSONBAgg[R, V any](result tabula.PGType[R], value Expr[V]) Expr[R]
-    JSONBAgg is JSONAgg restricted to a declared pg_catalog.jsonb result.
 
 func JSONBCat[A, B any](a Expr[A], b Expr[B]) Expr[json.RawMessage]
-    JSONBCat concatenates JSONB using ||.
 
 func JSONBDeleteAt[J any](document Expr[J], index Expr[int32]) Expr[json.RawMessage]
-    JSONBDeleteAt deletes a JSONB array element.
 
 func JSONBDeleteKey[J any, K ~string](document Expr[J], key Expr[K]) Expr[json.RawMessage]
-    JSONBDeleteKey deletes a top-level JSONB key.
 
 func JSONBDeleteKeys[J any](document Expr[J], keys Expr[[]string]) Expr[json.RawMessage]
-    JSONBDeleteKeys deletes the supplied top-level JSONB keys.
 
 func JSONBDeletePath[J any](document Expr[J], path Expr[[]string]) Expr[json.RawMessage]
-    JSONBDeletePath deletes the value at a text-array path.
 
 func JSONBuildObject[R any](result tabula.PGType[R], pairs ...JSONMember) Expr[R]
-    JSONBuildObject selects json_build_object or jsonb_build_object from result.
 
 func JSONGet[J any, K ~string](document Expr[J], key Expr[K]) Expr[json.RawMessage]
-    JSONGet extracts an object member as json/jsonb.
 
 func JSONGetAt[J any](document Expr[J], index Expr[int32]) Expr[json.RawMessage]
-    JSONGetAt extracts an array element as json/jsonb.
 
 func JSONGetPath[J any](document Expr[J], path Expr[[]string]) Expr[json.RawMessage]
-    JSONGetPath traverses a text-array path, returning nullable json/jsonb.
 
 func JSONGetText[J any, K ~string](document Expr[J], key Expr[K]) Expr[string]
-    JSONGetText extracts an object member as text.
 
 func JSONGetTextAt[J any](document Expr[J], index Expr[int32]) Expr[string]
-    JSONGetTextAt extracts an array element as text.
 
 func JSONGetTextPath[J any](document Expr[J], path Expr[[]string]) Expr[string]
-    JSONGetTextPath traverses a text-array path, returning nullable text.
 
 func JSONTypeOf[J any](document Expr[J]) Expr[string]
-    JSONTypeOf returns the native JSON value kind.
 
 func Lag[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V]
-    Lag reads value at the explicit int4 offset before this row, or fallback.
 
 func LastValue[V any](value Expr[V]) Expr[V]
-    LastValue reads the last frame row, or NULL for an empty frame.
 
 func Lead[V any](value Expr[V], offset Expr[int32], fallback Expr[V]) Expr[V]
-    Lead reads value at the explicit int4 offset after this row, or fallback.
 
 func Least[V any](first Expr[V], rest ...Expr[V]) Expr[V]
-    Least returns the least non-NULL operand using native ordering.
 
 func Length[V ~string](value Expr[V]) Expr[int32]
-    Length counts characters and returns PostgreSQL int4.
 
 func Lit[V any](kind tabula.PGType[V], value V) Expr[V]
-    Lit declares a fixed schema constant for ON CONFLICT partial-index inference
-    (ConflictTarget.WhereIndex). Only reviewed native int2/int4/int8, bool,
-    and text/varchar values without custom encoders are accepted. Using Lit in a
-    runtime query or write expression fails at declaration time.
 
 func Lower[V ~string](value Expr[V]) Expr[string]
-    Lower converts text to lower case under its collation.
 
 func MaxOf[V any](f Expr[V]) Expr[V]
-    MaxOf computes the maximum of an expression, with the same NULL contract as
-    MinOf.
 
 func MinOf[V any](f Expr[V]) Expr[V]
-    MinOf computes the minimum of an expression. Empty or all-NULL input yields
-    NULL.
 
 func Minus[V any](a, b Expr[V]) Expr[V]
-    Minus subtracts operands only when PostgreSQL returns their declared type.
 
 func MinusAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
-    MinusAs selects a checked native subtraction overload and exact result type.
 
 func NTile(buckets Expr[int32]) Expr[int32]
-    NTile divides the partition into the supplied positive int4 bucket count.
 
 func Now() Expr[time.Time]
-    Now returns the PostgreSQL transaction start instant.
 
 func NthValue[V any](value Expr[V], position Expr[int32]) Expr[V]
-    NthValue reads the one-based int4 position in the frame, or NULL if absent.
 
 func NullIf[V any](a, b Expr[V]) Expr[V]
-    NullIf returns SQL NULL when its operands compare equal, or the first value.
 
 func Outer[V any](value Expr[V]) Expr[V]
-    Outer moves all references in value exactly one lexical query level outward.
 
 func Over[V any](function Expr[V], spec WindowSpec) Expr[V]
-    Over applies a window to a ranking/value function or an ordinary aggregate.
 
 func PercentRank() Expr[float64]
-    PercentRank returns (rank-1)/(partition size-1), or zero for a singleton.
 
 func Plus[V any](a, b Expr[V]) Expr[V]
-    Plus adds operands only when PostgreSQL returns their declared type.
 
 func PlusAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
-    PlusAs selects a checked native addition overload and its exact result type.
 
 func Rank() Expr[int64]
-    Rank ranks peer groups with gaps, starting at one.
 
 func RegexpReplace[V ~string](value Expr[V], pattern, replacement Expr[string], flags ...Expr[string]) Expr[string]
-    RegexpReplace replaces matches using the PostgreSQL 14 3- or 4-arg overload.
 
 func ResultOf[V any](source QuerySource, field OutputField[V]) Expr[V]
-    ResultOf references a projected output handle on an intermediate source.
 
 func RowNumber() Expr[int64]
-    RowNumber numbers rows from one within each partition.
 
 func SHA256(value Expr[[]byte]) Expr[[]byte]
-    SHA256 hashes bytea using PostgreSQL's core sha256(bytea) function.
 
 func ScalarSubquery[V any](query ValueSelect[V]) Expr[V]
-    ScalarSubquery returns the sole value or SQL NULL for an empty result.
 
 func StringAgg[A, B ~string](value Expr[A], delimiter Expr[B]) Expr[string]
-    StringAgg concatenates non-NULL text values with the bound text delimiter.
 
 func Substr[V ~string](value Expr[V], start Expr[int32], count ...Expr[int32]) Expr[string]
-    Substr selects characters with one-based int4 positions and an optional
-    count.
 
 func SumOf[V, R any](f Expr[V], result tabula.PGType[R]) Expr[R]
-    SumOf sums a numeric or interval expression with its exact PostgreSQL result
-    type.
 
 func TextCat[A, B ~string](a Expr[A], b Expr[B]) Expr[string]
-    TextCat concatenates two text operands strictly.
 
 func Times[V any](a, b Expr[V]) Expr[V]
-    Times multiplies operands only when PostgreSQL returns their declared type.
 
 func TimesAs[R, A, B any](result tabula.PGType[R], a Expr[A], b Expr[B]) Expr[R]
-    TimesAs selects a checked native multiplication overload and exact result
-    type.
 
 func Timezone[V any](zone Expr[string], value Expr[V]) Expr[V]
-    Timezone converts timestamp to timestamptz and vice versa, or preserves
-    timetz.
 
 func ToChar[V any](value Expr[V], format Expr[string]) Expr[string]
-    ToChar formats a native temporal or numeric value.
 
 func Trim[V ~string](value Expr[V]) Expr[string]
-    Trim removes spaces from both ends using pg_catalog.btrim(text).
 
 func TypedNull[V any](kind tabula.PGType[V]) Expr[V]
-    TypedNull declares a SQL NULL with an exact catalog type, without an input.
 
 func Upper[V ~string](value Expr[V]) Expr[string]
-    Upper converts text to upper case under its collation.
 
 type Field[V any] struct {
 	// Has unexported fields.
 }
-    Field is a typed column on exactly one relation occurrence.
 
 func FieldOf[R, V any](r Rel[R], name string, kind tabula.PGType[V]) Field[V]
-    FieldOf resolves a descriptor column at definition time. The Go value type
-    must match. A pointer field may be read as its nullable element type.
 
 func (f Field[V]) Column() RowColumn
-    Column retains the field's occurrence and type in a heterogeneous column
-    list.
 
 func (f Field[V]) Expr() Expr[V]
-    Expr references this column on its declaring occurrence.
 
 type FirstMode uint8
-    FirstMode declares how a read plan may select its first result.
 
 const (
 	FirstDisabled FirstMode = iota
@@ -2917,34 +1600,24 @@ const (
 type Formal[V any] struct {
 	// Has unexported fields.
 }
-    Formal is a typed argument position owned by one declared routine.
 
 func FormalOf[R, V any](r *Routine[R], name string, kind tabula.PGType[V]) Formal[V]
-    FormalOf resolves a named parameter on this exact signature.
 
 type FrameBound struct {
 	// Has unexported fields.
 }
-    FrameBound is a sealed window-frame endpoint.
 
 func CurrentRow() FrameBound
-    CurrentRow selects the current row, or its peer boundary for RANGE/GROUPS.
 
 func Following[V any](offset Expr[V]) FrameBound
-    Following declares a typed nonnegative frame distance after the current row.
 
 func Preceding[V any](offset Expr[V]) FrameBound
-    Preceding declares a typed nonnegative frame distance before the current
-    row.
 
 func UnboundedFollowing() FrameBound
-    UnboundedFollowing ends at the last partition row.
 
 func UnboundedPreceding() FrameBound
-    UnboundedPreceding starts at the first partition row.
 
 type FrameExclusion uint8
-    FrameExclusion removes rows from the frame after determining its bounds.
 
 const (
 	ExcludeNoOthers FrameExclusion = iota
@@ -2953,7 +1626,6 @@ const (
 	ExcludeTies
 )
 type FrameMode uint8
-    FrameMode selects the native window-frame unit.
 
 const (
 	FrameRows FrameMode = iota + 1
@@ -2963,90 +1635,52 @@ const (
 type GroupField interface {
 	// Has unexported methods.
 }
-    GroupField is a sealed grouping expression. Pass field.Expr(),
-    field.Column(), or a computed expression.
 
 type InsertStatement struct {
 	// Has unexported fields.
 }
-    InsertStatement declares a fixed INSERT without executing it. Values appends
-    one row; DefaultValues and FromSelect select the other native input forms.
 
 func InsertInto[T, S any](src RowSource[T, S]) InsertStatement
-    InsertInto starts a typed insertion into exactly this physical occurrence.
 
 func (q InsertStatement) Batch(first int, rest ...int) InsertStatement
-    Batch declares the finite VALUES row counts accepted by ExecBatch/AllBatch.
-    It requires one Values template and a size of 1 for every possible
-    remainder. All chunks execute within one operation savepoint.
 
 func (q InsertStatement) Columns(first RowColumn, rest ...RowColumn) InsertStatement
-    Columns names the ordered targets of FromSelect.
 
 func (q InsertStatement) DefaultValues() InsertStatement
-    DefaultValues requests PostgreSQL DEFAULT VALUES, including its native
-    generated/default/identity behavior. Column-scoped insertion supplies scope.
 
 func (q InsertStatement) DoNothing() InsertStatement
-    DoNothing ignores conflicts. With no OnConflict target it retains the
-    INSERT-only path, requiring no SELECT privilege on the target.
 
 func (q InsertStatement) DoUpdate(first RowAssignment, rest ...RowAssignment) InsertStatement
-    DoUpdate updates conflicts using one fixed ordered assignment list.
-    It requires an explicit immediate unique arbiter and preserves protected
-    fields.
 
 func (q InsertStatement) FromSelect(query ReadSelect) InsertStatement
-    FromSelect inserts the entire typed SELECT result. The declared SQL types,
-    codecs, nullability and arity must agree with Columns before registration.
 
 func (q InsertStatement) OnConflict(target ConflictTarget) InsertStatement
-    OnConflict selects an inference target. Follow it with DoNothing or
-    DoUpdate.
 
 func (q InsertStatement) UnscopedOnly() InsertStatement
-    UnscopedOnly declares an insertion usable only on an unscoped session.
-    A column-scoped target then requires an explicit assignment to its scope
-    column.
 
 func (q InsertStatement) UpdateWhere(first Pred, rest ...Pred) InsertStatement
-    UpdateWhere restricts the conflict update. A false/NULL condition leaves the
-    existing row untouched and produces no RETURNING row for that input.
 
 func (q InsertStatement) Values(values ...RowAssignment) InsertStatement
-    Values appends one fixed VALUES row. Every row names the same ordered target
-    columns. Repeated Slot identities within a row share one parameter.
 
 func (q InsertStatement) Version(version RowVersion) InsertStatement
-    Version applies an optimistic version premise to an ON CONFLICT update. The
-    insertion's initializer remains an explicit assignment or database default.
 
 func (q InsertStatement) With(tables ...CommonTable) InsertStatement
-    With attaches common tables to the outer INSERT.
 
 type JSONMember struct {
 	// Has unexported fields.
 }
-    JSONMember retains a text key and a heterogeneous value for JSONBuildObject.
 
 func JSONPair[K ~string, V any](key Expr[K], value Expr[V]) JSONMember
-    JSONPair declares an object member.
 
 type LockWait uint8
-    LockWait selects how an operation handles contention.
 
 const (
-	// Wait blocks until PostgreSQL grants the lock or the operation ends.
 	Wait LockWait = iota + 1
-	// SkipLocked excludes conflicting rows from a locking read.
 	SkipLocked
-	// NoWait raises PostgreSQL lock_not_available on a conflicting row.
 	NoWait
-	// Try returns false immediately on an advisory lock conflict.
 	Try
 )
 type Materialization uint8
-    Materialization selects PostgreSQL's explicit common-table strategy.
 
 const (
 	DefaultMaterialization Materialization = iota
@@ -3056,154 +1690,101 @@ const (
 type OutputField[V any] struct {
 	// Has unexported fields.
 }
-    OutputField is a named projection target on a registered View.
 
 func Output[T, S, V any](view *tabula.View[T, S], name string, kind tabula.PGType[V]) OutputField[V]
-    Output resolves a view column and checks its Go type at definition time.
 
 type Pred = Expr[bool]
-    Pred is an Expr[bool] and can be passed directly to Project. A nullable
-    predicate projects SQL UNKNOWN as NULL and follows three-valued logic in
-    WHERE.
 
 func AllQuery[V any](op ComparisonOp, value Expr[V], query ValueSelect[V]) Pred
-    AllQuery compares against every row. Empty input yields true.
 
 func And(first, second Pred, rest ...Pred) Pred
-    And combines two or more typed predicates in declaration order.
 
 func Any[V any](value Expr[V], array Expr[[]V]) Pred
-    Any tests equality with any element of a PostgreSQL array declared with
-    ArrayOf. An empty array yields false and a NULL array yields NULL.
 
 func AnyQuery[V any](op ComparisonOp, value Expr[V], query ValueSelect[V]) Pred
-    AnyQuery compares against any row. Empty input yields false.
 
 func ArrayContainedBy[A any](a, b Expr[A]) Pred
-    ArrayContainedBy tests containment with <@.
 
 func ArrayContains[A any](a, b Expr[A]) Pred
-    ArrayContains tests containment with @>.
 
 func ArrayOverlaps[A any](a, b Expr[A]) Pred
-    ArrayOverlaps tests overlap with &&.
 
 func Eq[V any](left, right Expr[V]) Pred
-    Eq compares two expressions of the same PostgreSQL type.
 
 func ExistsQuery(query ReadSelect) Pred
-    ExistsQuery reports whether the declared query has any result row.
 
 func Ge[V any](a, b Expr[V]) Pred
-    Ge compares two expressions using PostgreSQL greater-than-or-equal
-    semantics.
 
 func Gt[V any](a, b Expr[V]) Pred
-    Gt compares two expressions using PostgreSQL greater-than semantics.
 
 func ILike[V, P ~string](value Expr[V], pattern Expr[P]) Pred
-    ILike matches a string pattern case-insensitively using PostgreSQL's locale.
 
 func In[V any](value, first Expr[V], rest ...Expr[V]) Pred
-    In tests membership in a nonempty, fixed list of typed expressions. Use Any
-    with an array input when the list length varies between calls.
 
 func InQuery[V any](value Expr[V], query ValueSelect[V]) Pred
-    InQuery tests native equality against a one-column query, retaining SQL
-    NULL.
 
 func IsDistinct[V any](left, right Expr[V]) Pred
-    IsDistinct compares values using PostgreSQL's null-safe inequality.
 
 func IsFalse(v Expr[bool]) Pred
-    IsFalse tests a boolean expression for FALSE (never returns NULL).
 
 func IsNotDistinct[V any](left, right Expr[V]) Pred
-    IsNotDistinct compares values using PostgreSQL's null-safe equality.
 
 func IsNotNull[V any](v Expr[V]) Pred
-    IsNotNull tests non-NULL and always returns a non-null boolean.
 
 func IsNull[V any](v Expr[V]) Pred
-    IsNull tests SQL NULL and always returns a non-null boolean.
 
 func IsTrue(v Expr[bool]) Pred
-    IsTrue tests a boolean expression for TRUE (never returns NULL).
 
 func JSONContainedBy[A, B any](a Expr[A], b Expr[B]) Pred
-    JSONContainedBy tests JSONB containment with <@.
 
 func JSONContains[A, B any](a Expr[A], b Expr[B]) Pred
-    JSONContains tests JSONB containment with @>.
 
 func JSONHasKey[J any, K ~string](document Expr[J], key Expr[K]) Pred
-    JSONHasKey tests for a top-level JSONB key or string array element.
 
 func Le[V any](a, b Expr[V]) Pred
-    Le compares two expressions using PostgreSQL less-than-or-equal semantics.
 
 func Like[V, P ~string](value Expr[V], pattern Expr[P]) Pred
-    Like matches a PostgreSQL string pattern.
 
 func Lt[V any](a, b Expr[V]) Pred
-    Lt compares two expressions using PostgreSQL less-than semantics.
 
 func Ne[V any](a, b Expr[V]) Pred
-    Ne compares two expressions for inequality.
 
 func Not(p Pred) Pred
-    Not negates a PostgreSQL boolean, preserving SQL NULL.
 
 func NotEqualAll[V, A any](value Expr[V], array Expr[A]) Pred
-    NotEqualAll uses native <> ALL.
 
 func Or(first, second Pred, rest ...Pred) Pred
-    Or combines predicates in declaration order with SQL three-valued logic.
 
 func RegexpIMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpIMatch applies ~*.
 
 func RegexpMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpMatch applies ~.
 
 func RegexpNotIMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpNotIMatch applies !~*.
 
 func RegexpNotMatch[A, B ~string](value Expr[A], pattern Expr[B]) Pred
-    RegexpNotMatch applies !~.
 
 func StartsWith[A, B ~string](value Expr[A], prefix Expr[B]) Pred
-    StartsWith tests a text prefix, preserving SQL NULL.
 
 type Projection struct {
 	// Has unexported fields.
 }
-    Projection assigns a typed expression to one output column.
 
 func Project[V any](target OutputField[V], value Expr[V]) Projection
-    Project pairs an output target with an expression of the same Go value type.
-    Compilation also checks the PostgreSQL types, nullability and output order.
 
 type QuerySource struct {
 	// Has unexported fields.
 }
-    QuerySource is an occurrence of a typed query result.
 
 func Derived(alias string, query ReadSelect) QuerySource
-    Derived exposes a SELECT as a typed result occurrence.
 
 func Unnest(alias string, first UnnestInput, rest ...UnnestInput) QuerySource
-    Unnest expands parallel heterogeneous arrays using qualified native
-    overloads.
 
 func (q QuerySource) As(alias string) QuerySource
-    As creates a distinct occurrence of the same result schema.
 
 type ReadForms struct {
 	Exact bool
 	First FirstMode
 }
-    ReadForms registers a bounded read for exact or first-row selection.
 
 type ReadListSpec struct {
 	Optional   []RowPredicate
@@ -3214,144 +1795,90 @@ type ReadListSpec struct {
 	WithExists bool
 	Budget     int
 }
-    ReadListSpec adds a finite list family to an explicit read. Budget covers
-    every fixed, bounded and list shape, across all filters and scopes.
 
 type ReadPlan[T, S any] struct {
 	// Has unexported fields.
 }
-    ReadPlan owns a registered SELECT and its optional list, pagination, count,
-    existence, and bounded single-row forms.
 
 func DefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect, observe ...tabula.StatementOption) *ReadPlan[T, S]
-    DefineRead registers a typed SELECT. It panics on declaration errors.
 
 func DefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSelection, query ReadSelect, observe ...tabula.StatementOption) *ReadPlan[T, S]
-    DefineTableRead applies SELECT clauses to fields of a single mapped source.
-    The selection supplies the result fields and their decoders. Pass a query
-    starting with Select() and supply clauses such as Where, OrderBy and
-    WithList.
 
 func TryDefineRead[T, S any](out *tabula.View[T, S], name string, query ReadSelect, observe ...tabula.StatementOption) (*ReadPlan[T, S], error)
-    TryDefineRead registers the complete SELECT or returns a declaration error.
 
 func TryDefineTableRead[T, S any](src RowSource[T, S], name string, columns TableSelection, query ReadSelect, observe ...tabula.StatementOption) (*ReadPlan[T, S], error)
-    TryDefineTableRead registers the complete table-backed read or returns a
-    declaration error. The source and selection already define FROM and SELECT.
 
 func (p *ReadPlan[T, S]) Bind(s tabula.Session[S]) *BoundReadPlan[T, S]
-    Bind attaches the read plan to a session issued for its registry.
 
 func (p *ReadPlan[T, S]) Cursor(order string, terms ...CursorValue) (RowCursor, error)
-    Cursor checks manually encoded projected order values against this plan.
-    Include every term in declaration order, including nullable join keys.
 
 func (p *ReadPlan[T, S]) CursorFrom(order string, row T) (RowCursor, error)
-    CursorFrom obtains the boundary from the decoded projected values of row.
-    It uses the compiled descriptor indexes, including partial table selections.
 
 type ReadSelect struct {
 	// Has unexported fields.
 }
-    ReadSelect is an immutable declaration of one explicit SELECT. Each method
-    returns a new value. DefineRead freezes its SQL and verification metadata.
 
 func Except(a, b ReadSelect, rest ...ReadSelect) ReadSelect
-    Except removes matching rows from the first input and eliminates duplicates.
 
 func ExceptAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect
-    ExceptAll subtracts matching multiplicities, in declared arm order.
 
 func Intersect(a, b ReadSelect, rest ...ReadSelect) ReadSelect
-    Intersect returns distinct rows present in every input.
 
 func IntersectAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect
-    IntersectAll preserves the minimum multiplicity of matching rows.
 
 func Select(fields ...Projection) ReadSelect
-    Select projects expressions into a final output view or intermediate
-    exports.
 
 func Union(a, b ReadSelect, rest ...ReadSelect) ReadSelect
-    Union removes duplicates from the combined query results.
 
 func UnionAll(a, b ReadSelect, rest ...ReadSelect) ReadSelect
-    UnionAll preserves every input row and its multiplicity.
 
 func (q ReadSelect) AllowUnscoped() ReadSelect
-    AllowUnscoped also registers the form that omits column-scope predicates.
 
 func (q ReadSelect) CrossJoin(right ReadSource) ReadSelect
-    CrossJoin returns the product of the visible rows of both sides.
 
 func (q ReadSelect) CrossLateral(source QuerySource) ReadSelect
-    CrossLateral declares an explicit lateral product.
 
 func (q ReadSelect) Distinct() ReadSelect
-    Distinct removes duplicates of the complete projection.
 
 func (q ReadSelect) DistinctOn(first Scalar, rest ...Scalar) ReadSelect
-    DistinctOn selects one representative per expression tuple.
 
 func (q ReadSelect) From(source ReadSource) ReadSelect
-    From names the first physical or query-result occurrence.
 
 func (q ReadSelect) GroupBy(fields ...GroupField) ReadSelect
-    GroupBy groups rows by declared typed expressions.
 
 func (q ReadSelect) Having(terms ...Pred) ReadSelect
-    Having filters aggregate groups after grouping.
 
 func (q ReadSelect) InnerJoin(right ReadSource, on Pred) ReadSelect
-    InnerJoin adds matching rows from an explicitly named right occurrence.
 
 func (q ReadSelect) InnerLateral(source QuerySource, on Pred) ReadSelect
-    InnerLateral joins a result whose Outer references see preceding inputs
-    only.
 
 func (q ReadSelect) LeftJoin(right ReadSource, on Pred) ReadSelect
-    LeftJoin preserves left rows when the right occurrence has no visible match.
 
 func (q ReadSelect) LeftLateral(source QuerySource, on Pred) ReadSelect
-    LeftLateral preserves left rows and makes an empty right result nullable.
 
 func (q ReadSelect) Limit(input Slot[int64], ceiling int64) ReadSelect
-    Limit bounds rows with an int8 input and a nonnegative declared maximum.
 
 func (q ReadSelect) Lock(lock RowLock) ReadSelect
-    Lock applies a row lock to one eligible occurrence of an ungrouped read.
 
 func (q ReadSelect) Locks(first RowLock, rest ...RowLock) ReadSelect
-    Locks replaces the query's locks with this ordered list of distinct physical
-    occurrence targets. Each target keeps its own strength and wait mode.
 
 func (q ReadSelect) OrderBy(terms ...RowTerm) ReadSelect
-    OrderBy declares the typed ordering expressions of this result.
 
 func (q ReadSelect) Take(n int64) ReadSelect
-    Take bounds rows with an internal parameter. Negative bounds fail
-    definition.
 
 func (q ReadSelect) Where(terms ...Pred) ReadSelect
-    Where restricts rows before grouping. Multiple terms combine with AND.
 
 func (q ReadSelect) With(tables ...CommonTable) ReadSelect
-    With attaches common-table declarations in lexical dependency order.
 
 func (q ReadSelect) WithForms(forms ReadForms) ReadSelect
-    WithForms selects the permitted bounded single-row reads.
 
 func (q ReadSelect) WithList(spec ReadListSpec) ReadSelect
-    WithList adds separately selectable pages, optional filters, exact count and
-    existence checks.
 
 type ReadSource interface {
 	// Has unexported methods.
 }
-    ReadSource identifies a physical or query-result occurrence in a SELECT.
 
 type RecursiveUnion uint8
-    RecursiveUnion selects the supported recursive combination.
 
 const (
 	RecursiveUnionDistinct RecursiveUnion = iota + 1
@@ -3360,100 +1887,66 @@ const (
 type Rel[T any] struct {
 	// Has unexported fields.
 }
-    Rel identifies one occurrence of a physical table in a query. Two
-    occurrences are distinct even when they use the same descriptor and alias.
 
 func FromTable[T, K, S any](t *tabula.Table[T, K, S], alias string, scope tabula.RelationScope) Rel[T]
-    FromTable declares an occurrence of a registered, schema-qualified Table.
-    The requested strategy must match the descriptor's declared enforcement.
 
 type ResultStatement interface {
 	// Has unexported methods.
 }
-    ResultStatement is a sealed declaration of a statement producing rows.
 
 func WithReturning(query WriteStatement, fields ...Projection) ResultStatement
-    WithReturning adds one ordered result projection to a write. No read limit
-    or extra execution is introduced. Exported fields support intermediate CTEs.
 
 type ReturningPlan[T, S any] struct {
 	// Has unexported fields.
 }
-    ReturningPlan owns a complete write and its ordered result decoder.
-    It offers All, Iter, AllFor, IterFor, and AllBatch without rewriting the
-    mutation with a read-style LIMIT.
 
 func DefineReturning[T, S any](out *tabula.View[T, S], name string, query ResultStatement, observe ...tabula.StatementOption) *ReturningPlan[T, S]
-    DefineReturning registers a write result. A read-only SELECT is rejected,
-    even if supplied through the sealed ResultStatement interface.
 
 func DefineTableReturning[T, S any](source RowSource[T, S], name string, query WriteStatement,
 	selection TableSelection, observe ...tabula.StatementOption,
 ) *ReturningPlan[T, S]
-    DefineTableReturning decodes selected target fields into the mapped table's
-    row type. Unselected fields retain their Go zero values.
 
 func TryDefineReturning[T, S any](out *tabula.View[T, S], name string, query ResultStatement, observe ...tabula.StatementOption) (*ReturningPlan[T, S], error)
-    TryDefineReturning atomically registers all write-result forms.
 
 func TryDefineTableReturning[T, S any](source RowSource[T, S], name string, query WriteStatement,
 	selection TableSelection, observe ...tabula.StatementOption,
 ) (*ReturningPlan[T, S], error)
-    TryDefineTableReturning registers a partial mapped write result atomically.
 
 func (p *ReturningPlan[T, S]) Bind(session tabula.Session[S]) *BoundReturningPlan[T, S]
-    Bind attaches a returning plan to one authorized session.
 
 type Routine[V any] struct {
 	// Has unexported fields.
 }
-    Routine is an immutable, schema-qualified function signature.
 
 func DeclareRoutine[V any](spec RoutineSpec[V], params ...RoutineParameter) *Routine[V]
-    DeclareRoutine freezes a function signature at startup. Supply the
-    parameters in catalog order. Use AdvisoryXactLock for built-in advisory
-    operations.
 
 type RoutineArgument struct {
 	// Has unexported fields.
 }
-    RoutineArgument assigns a typed expression to a signature's formal.
 
 func Arg[V any](formal Formal[V], value Expr[V]) RoutineArgument
-    Arg pairs a formal with an expression of the same Go type. Registration
-    checks its PostgreSQL type and emits an explicit cast at the call site.
 
 type RoutineCardinality uint8
-    RoutineCardinality is the number of results a function can return.
 
 const (
-	// RoutineOne declares an ordinary function returning one value, possibly NULL.
 	RoutineOne RoutineCardinality = iota + 1
-	// RoutineSet declares a function returning SETOF its result type.
 	RoutineSet
 )
 type RoutineParameter struct {
 	// Has unexported fields.
 }
-    RoutineParameter declares one input in PostgreSQL signature order.
 
 func Parameter[V any](name string, kind tabula.PGType[V]) RoutineParameter
-    Parameter names a formal parameter and its exact PostgreSQL type.
 
 type RoutinePlan[T, S any] struct {
 	// Has unexported fields.
 }
-    RoutinePlan executes one registered function call using its declared result
-    cardinality and a one-column View's decoder.
 
 func DefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[V], args ...RoutineArgument) *RoutinePlan[T, S]
-    DefineRoutine registers a standalone call to a declared function.
 
 func TryDefineRoutine[T, S, V any](view *tabula.View[T, S], key string, r *Routine[V], args ...RoutineArgument) (*RoutinePlan[T, S], error)
-    TryDefineRoutine registers the complete call or returns a declaration error.
 
 func (p *RoutinePlan[T, S]) Bind(s tabula.Session[S]) *BoundRoutinePlan[T, S]
-    Bind attaches the function plan to a session from its registry.
 
 type RoutineSpec[V any] struct {
 	Schema, Name                        string
@@ -3461,23 +1954,14 @@ type RoutineSpec[V any] struct {
 	Cardinality                         RoutineCardinality
 	Nullable, ReadOnly, SecurityDefiner bool
 }
-    RoutineSpec declares a scalar or set-returning PostgreSQL function. ReadOnly
-    is an explicit assertion about the reviewed body. The default requires write
-    authorization. Nullable describes individual result values.
 
 type RowAssignment struct {
 	// Has unexported fields.
 }
-    RowAssignment assigns a typed expression to a field on the target
-    occurrence.
 
 func Assign[V any](field Field[V], value Expr[V]) RowAssignment
-    Assign sets a column to a compatible expression, evaluated on the old row.
 
 func DefaultOf[V any](field Field[V]) RowAssignment
-    DefaultOf assigns PostgreSQL DEFAULT to this exact column. It is
-    deliberately not an Expr and cannot escape into predicates or general SQL
-    expressions.
 
 type RowChoice struct {
 	Filters       []string
@@ -3486,18 +1970,14 @@ type RowChoice struct {
 	Limit, Offset int64
 	After         RowCursor
 }
-    RowChoice selects precompiled list alternatives.
 
 type RowColumn struct {
 	// Has unexported fields.
 }
-    RowColumn identifies a typed physical column in selections, conflict targets
-    or GROUP BY lists.
 
 type RowCursor struct {
 	// Has unexported fields.
 }
-    RowCursor is a boundary issued for one plan and order.
 
 type RowFilter struct {
 	Where         Pred
@@ -3506,20 +1986,14 @@ type RowFilter struct {
 	Budget        int
 	Observe       []tabula.StatementOption
 }
-    RowFilter declares the common WHERE terms and the registration budget.
 
 type RowLock struct {
 	// Has unexported fields.
 }
-    RowLock identifies a locking strength, a specific occurrence and a wait
-    mode.
 
 func ForRows[T any](strength RowLockStrength, target Rel[T], wait LockWait) RowLock
-    ForRows declares a lock on target. Wait, SkipLocked and NoWait are valid.
 
 type RowLockStrength uint8
-    RowLockStrength selects the PostgreSQL locking clause on a physical
-    relation.
 
 const (
 	ForUpdate RowLockStrength = iota + 1
@@ -3531,10 +2005,8 @@ type RowOrder struct {
 	Name  string
 	Terms []RowTerm
 }
-    RowOrder names one complete ordering, including its tie-breakers.
 
 type RowPage uint8
-    RowPage selects a registered page form.
 
 const (
 	Unpaged RowPage = iota
@@ -3546,189 +2018,122 @@ type RowPages struct {
 	Unpaged, Offset, Keyset bool
 	MaxLimit, MaxOffset     int64
 }
-    RowPages declares the allowed page forms and their inclusive bounds.
 
 type RowPredicate struct {
 	Name string
 	When Pred
 }
-    RowPredicate enables one named, independently optional WHERE term.
 
 type RowSet struct {
 	Name        string
 	Assignments []RowAssignment
 }
-    RowSet names a complete, ordered set of simultaneous assignments.
 
 type RowSource[T, S any] struct {
 	// Has unexported fields.
 }
-    RowSource ties a single occurrence to its descriptor's keys and live-row
-    policy.
 
 func (src RowSource[T, S]) Rel() Rel[T]
-    Rel returns this source's occurrence with its declared scope and live-row
-    policy. Repeated calls identify the same occurrence.
 
 type RowTerm struct {
 	// Has unexported fields.
 }
-    RowTerm orders one declared typed expression.
 
 func Asc[V any](f Field[V]) RowTerm
-    Asc orders a field from least to greatest.
 
 func AscExpr[V any](value Expr[V]) RowTerm
-    AscExpr orders a typed expression from least to greatest.
 
 func Desc[V any](f Field[V]) RowTerm
-    Desc orders a field from greatest to least.
 
 func DescExpr[V any](value Expr[V]) RowTerm
-    DescExpr orders a typed expression from greatest to least.
 
 func (t RowTerm) NullsFirst() RowTerm
-    NullsFirst places SQL NULL before non-NULL values, independently of
-    direction.
 
 func (t RowTerm) NullsLast() RowTerm
-    NullsLast places SQL NULL after non-NULL values, independently of direction.
 
 type RowVersion struct {
 	// Has unexported fields.
 }
-    RowVersion compares the existing version with a required input.
 
 func ExpectVersion[V any](field Field[V], expected Slot[V]) RowVersion
-    ExpectVersion declares a version check for every shape of a mutation.
-    Updates also increment each matching row's version.
 
 type Scalar interface {
 	// Has unexported methods.
 }
-    Scalar is a declared typed expression in a heterogeneous argument list.
-    Its PostgreSQL type, input codec and relation identity stay attached to it.
 
 type Slot[V any] struct {
 	// Has unexported fields.
 }
-    Slot is the identity of a typed input. Reusing it in a statement reuses the
-    parameter position. Two Input calls always allocate distinct inputs.
 
 func Input[V any](name string, kind tabula.PGType[V]) Slot[V]
-    Input declares one named input at definition time.
 
 func (s Slot[V]) Expr() Expr[V]
-    Expr references a bound value. Its value never enters the SQL text.
 
 type TableField[T, V any] struct {
 	// Has unexported fields.
 }
-    TableField identifies a typed column of one registered table across aliases.
 
 func MappedColumn[V, T, S any](layout *TableLayout[T, S], name string) TableField[T, V]
-    MappedColumn resolves a layout field once. V must match its declared value
-    type. A pointer field mapped through its element is referenced with that
-    element type and retains its SQL nullability.
 
 func (f TableField[T, V]) Input(name string) Slot[V]
-    Input creates a distinct input with the field's declared type, codec and
-    secret flag, including when its expression is used on another relation.
 
 func (f TableField[T, V]) On(rel Rel[T]) Field[V]
-    On selects this column on an occurrence of the same registered table.
 
 type TableLayout[T, S any] struct {
 	// Has unexported fields.
 }
-    TableLayout holds the column types and scan targets of one registered table.
-    Multiple aliases share the immutable layout and have distinct occurrences.
 
 func MapTable[T, K, S any](table *tabula.Table[T, K, S], overrides ...ColumnMapping) *TableLayout[T, S]
-    MapTable declares a layout for a registered physical table. It panics on
-    invalid declarations. Mapping or aliasing a table registers no statements.
 
 func TryMapTable[T, K, S any](table *tabula.Table[T, K, S], overrides ...ColumnMapping) (*TableLayout[T, S], error)
-    TryMapTable checks column overrides and resolves conventional types. Fields
-    without a mapping can be omitted from a projection. A scope or soft-delete
-    field used by the source must have a mapping.
 
 func (layout *TableLayout[T, S]) As(alias string) RowSource[T, S]
-    As creates a fresh occurrence using the table's declared scope and live-row
-    policy. Reuse the returned source for fields, projections and joins.
 
 type TableSelection struct {
 	// Has unexported fields.
 }
-    TableSelection is an ordered projection into a physical row struct.
-    Construct it with SelectAll or SelectColumns.
 
 func SelectAll() TableSelection
-    SelectAll projects every physical column in descriptor order.
 
 func SelectColumns(first RowColumn, rest ...RowColumn) TableSelection
-    SelectColumns projects distinct columns of one occurrence in the supplied
-    order. Each returned row has zero values for its unselected fields.
 
 type UnnestInput interface {
 	// Has unexported methods.
 }
-    UnnestInput is a sealed array-column or ordinality declaration.
 
 type UpdateStatement struct {
 	// Has unexported fields.
 }
-    UpdateStatement declares an UPDATE with explicit assignments and matching.
 
 func UpdateOf[T, S any](src RowSource[T, S]) UpdateStatement
-    UpdateOf starts a typed update. Where or AllRows is required.
 
 func (q UpdateStatement) AllRows() UpdateStatement
-    AllRows explicitly permits updating every authorized live row.
 
 func (q UpdateStatement) AllowUnscoped() UpdateStatement
-    AllowUnscoped registers both the column-scoped and unscoped forms.
 
 func (q UpdateStatement) Budget(n int) UpdateStatement
-    Budget overrides the default shape registration budget (256).
 
 func (q UpdateStatement) From(source ReadSource, on Pred) UpdateStatement
-    From adds an explicitly matched UPDATE source. Value-bearing matches require
-    an immediate non-null unique catalog key or a proven relational result key.
 
 func (q UpdateStatement) Optional(preds ...RowPredicate) UpdateStatement
-    Optional registers named optional WHERE predicates selectable via
-    WriteChoice.Filters.
 
 func (q UpdateStatement) Set(first RowAssignment, rest ...RowAssignment) UpdateStatement
-    Set declares the complete ordered UPDATE assignment list. Expressions
-    read the old row. Protected keys, once, scope and version fields cannot be
-    assigned.
 
 func (q UpdateStatement) Sets(first RowSet, rest ...RowSet) UpdateStatement
-    Sets registers finite named assignment sets selectable at runtime via
-    WriteChoice.Set in ExecFor, AllFor, or IterFor. Cannot be combined with Set.
 
 func (q UpdateStatement) UnscopedOnly() UpdateStatement
-    UnscopedOnly declares an update usable only on an unscoped session.
 
 func (q UpdateStatement) Version(version RowVersion) UpdateStatement
-    Version adds the descriptor's optimistic version check and automatic
-    increment.
 
 func (q UpdateStatement) Where(first Pred, rest ...Pred) UpdateStatement
-    Where appends fixed predicates to the UPDATE.
 
 func (q UpdateStatement) With(tables ...CommonTable) UpdateStatement
-    With attaches common tables to the outer UPDATE.
 
 type ValueSelect[V any] struct {
 	// Has unexported fields.
 }
-    ValueSelect is a one-column query with an implicit exported identity.
 
 func SelectValue[V any](value Expr[V]) ValueSelect[V]
-    SelectValue starts a scalar-result query.
 
 func (q ValueSelect[V]) CrossJoin(source ReadSource) ValueSelect[V]
 
@@ -3766,13 +2171,10 @@ type WindowFrame struct {
 	End     FrameBound
 	Exclude FrameExclusion
 }
-    WindowFrame declares an explicit BETWEEN frame.
 
 func RunningRows() WindowFrame
-    RunningRows includes the partition's rows through the current ordered row.
 
 func WholePartition() WindowFrame
-    WholePartition explicitly includes every row of the partition.
 
 type WindowSpec struct {
 	Name      string
@@ -3780,36 +2182,25 @@ type WindowSpec struct {
 	Order     []RowTerm
 	Frame     WindowFrame
 }
-    WindowSpec declares partitioning, peer order and an optional frame.
 
 type WriteChoice struct {
 	Set     string
 	Filters []string
 }
-    WriteChoice selects a named assignment set (for UpdateStatement.Sets)
-    and optional WHERE predicates (for UpdateStatement.Optional /
-    DeleteStatement.Optional).
 
 type WritePlan[S any] struct {
 	// Has unexported fields.
 }
-    WritePlan is a registered count-only write. Binding never changes its SQL.
 
 func DefineWrite[T, S any](owner RowSource[T, S], name string, query WriteStatement, observe ...tabula.StatementOption) *WritePlan[S]
-    DefineWrite registers a write owned by its outer physical target. It panics
-    on declaration errors; the Try partner publishes nothing on failure.
 
 func TryDefineWrite[T, S any](owner RowSource[T, S], name string, query WriteStatement, observe ...tabula.StatementOption) (*WritePlan[S], error)
-    TryDefineWrite atomically registers all declared scope, set, filter,
-    and batch forms.
 
 func (p *WritePlan[S]) Bind(session tabula.Session[S]) *BoundWritePlan[S]
-    Bind attaches the write to a session from the declaring registry.
 
 type WriteStatement interface {
 	// Has unexported methods.
 }
-    WriteStatement is a sealed declaration of a mutation.
 
 ```
 
@@ -3818,9 +2209,6 @@ type WriteStatement interface {
 ```text
 package postgresfixture // import "github.com/0xJean/tabula/postgresfixture"
 
-Package postgresfixture caches installed PostgreSQL test databases by content
-and gives each test a fresh clone. The application supplies installation and
-database lifecycle operations on its disposable PostgreSQL server.
 
 TYPES
 
@@ -3829,134 +2217,65 @@ type Backend interface {
 	Install(ctx context.Context, target string, plan Installation) error
 	Drop(ctx context.Context, admin *sql.Conn, target string) error
 }
-    Backend is supplied by the test suite. Clone and Drop use the supplied
-    maintenance connection in autocommit. Install must disconnect from its
-    target before returning so PostgreSQL can clone the installed database.
-    Fixture.Prune also calls Drop for cached templates and abandoned staging
-    databases, so Drop must accept a template (clearing IS_TEMPLATE if Clone set
-    it) and may release host resources tied to it.
 
 type Database struct {
 	// Has unexported fields.
 }
-    Database is an isolated per-test clone.
 
 func (d Database) Drop(ctx context.Context) error
-    Drop removes this clone through its host backend.
 
 func (d Database) Name() string
-    Name is the database name to use in the test connection string.
 
 type Fixture struct {
 	Admin   *sql.DB
 	Backend Backend
 }
-    Fixture uses an explicit maintenance database and host-defined backend.
 
 func (f Fixture) AcquireLoginRole(ctx context.Context, opts LoginRoleOptions) (*LoginRole, error)
-    AcquireLoginRole creates a fresh process login. Supply a direct or
-    session-pooled connection to the same maintenance database used by Prune.
-    The host grants CONNECT to the login when preparing each test database.
-    Losing the pinned server connection ends the lease.
 
 func (f Fixture) Clone(ctx context.Context, p Installation) (Database, error)
-    Clone installs a template once per digest and clones it for one test.
-    A shared advisory lock protects the template through the physical copy,
-    allowing concurrent copies. Publication is serialized on the staging name.
 
 func (f Fixture) CloneWithLease(ctx context.Context, p Installation, login *LoginRole) (Database, error)
-    CloneWithLease creates a clone that PruneClones can reclaim after login's
-    lease ends. Use a live login from the same maintenance database, close test
-    clients and call Database.Drop during normal cleanup. If publication and
-    cleanup both fail, the error comes with the database handle for a retry.
 
 func (f Fixture) Prepare(ctx context.Context, p Installation) error
-    Prepare installs and publishes the template for p, or refreshes its last-use
-    mark if it already exists. It requires no login lease and creates no test
-    clone. Call Prepare before acquiring a login whose member roles are created
-    by the installation.
 
 func (f Fixture) Prune(ctx context.Context, maxIdle time.Duration, keep ...Installation) ([]string, error)
-    Prune drops cached templates whose last use is older than maxIdle and
-    staging databases abandoned by interrupted builds, except the templates
-    of keep. Prepare and both clone methods refresh the last-use mark.
-    Prune takes the template lock exclusively before calling Backend.Drop.
-    Templates with missing or invalid last-use marks are kept. Prune returns
-    the names it dropped, including partial results if another drop failed.
-    It also reaps process logins and leased clones observed idle for maxIdle.
-    Its result contains only database names. PruneLoginRoles and PruneClones run
-    the corresponding sweeps independently.
 
 func (f Fixture) PruneClones(ctx context.Context, maxIdle time.Duration) ([]string, error)
-    PruneClones removes abandoned CloneWithLease databases owned by this
-    maintenance database. A live lease or any connection preserves the clone.
-    A positive maxIdle starts at the first observed idle sweep; zero requests
-    immediate cleanup. It returns names removed by this call and any errors.
 
 func (f Fixture) PruneLoginRoles(ctx context.Context, maxIdle time.Duration) ([]string, error)
-    PruneLoginRoles removes abandoned fixture logins from this maintenance
-    database's namespace, including logins with no surviving clone. A positive
-    maxIdle starts at the first prune that observes both the lease and all
-    client sessions gone. Zero reclaims them immediately. It returns the names
-    removed by this call and any cleanup errors. Fixture.Prune applies its own
-    maxIdle.
 
 type Installation struct {
 	Revision   string
 	Base       []byte
 	Migrations []Migration
 }
-    Installation describes an ordered install. Include base dumps, install
-    settings and installer revisions affecting the result in Base and Revision.
 
 func (p Installation) TemplateName() (string, error)
-    TemplateName hashes length-framed install inputs into a PostgreSQL
-    identifier.
 
 func (p Installation) Through(name string) (Installation, error)
-    Through returns the inclusive prefix ending at name, preserving install
-    order.
 
 type LoginRole struct {
 	// Has unexported fields.
 }
-    LoginRole owns a session advisory lock on a dedicated maintenance
-    connection. It can be used across multiple clones and test cases until
-    Release. The admin pool needs one slot per live login in addition to its
-    working slots.
 
 func (r *LoginRole) Name() string
-    Name returns the generated PostgreSQL login name.
 
 func (r *LoginRole) Password() string
-    Password returns the random login password. It returns an empty string after
-    Release has been called. Pass it directly to the test client's connection
-    settings and keep credentials out of logs and fixture files.
 
 func (r *LoginRole) Release(ctx context.Context) error
-    Release removes the login and its direct database CONNECT grants. Close
-    its business connections first. The first call retires the credentials and
-    disposes of the pinned backend even on error. A later Release or Prune can
-    retry cleanup. Releasing an already removed login succeeds.
 
 type LoginRoleOptions struct {
 	MemberOf        []string
 	Inherit         bool
 	ConnectionLimit *int
-	// Label optionally appends 1–25 ASCII lowercase letters, digits or
-	// underscores to the generated name. Empty preserves the unlabeled form.
-	Label string
+	Label           string
 }
-    LoginRoleOptions configures a temporary LOGIN on a disposable cluster.
-    MemberOf lists exact catalog names of existing roles. Inherit defaults
-    to false. ConnectionLimit defaults to unlimited (nil or -1); zero denies
-    ordinary connections. The login receives no administrative attributes.
 
 type Migration struct {
 	Name    string
 	Content []byte
 }
-    Migration carries the stable name and exact input bytes of one migration.
 
 ```
 
@@ -3965,24 +2284,13 @@ type Migration struct {
 ```text
 package pqdriver // import "github.com/0xJean/tabula/pqdriver"
 
-Package pqdriver provides lib/pq-backed array converters for Tabula.
 
 FUNCTIONS
 
 func Array(v any) any
-    Array wraps a Go slice for PostgreSQL "= ANY($n)" binding via lib/pq.
-
 func ArrayColumn(ft reflect.Type) (func(any) any, error)
-    ArrayColumn resolves one-dimensional bool, string, int16, int32, int64,
-    uint32, float32 and float64 slices, including slices of scalar pointers.
-    Named types and NULL elements retain their identities when scanned.
-
 func Int64Array[E ~int64](p *[]E) any
-    Int64Array addresses a bigint[] column, including named int64 elements.
-
 func TextArray[E ~string](p *[]E) any
-    TextArray addresses a text[] column, including named string elements.
-
 ```
 
 ## sqlcheck
@@ -3990,137 +2298,35 @@ func TextArray[E ~string](p *[]E) any
 ```text
 package sqlcheck // import "github.com/0xJean/tabula/sqlcheck"
 
-Package sqlcheck verifies PostgreSQL descriptors, handwritten SQL and role
-workloads. It checks schema alignment, snapshots database catalogs, compares
-direct grants, trials revocations, classifies policies and tests RLS behavior.
 
 VARIABLES
 
 var ErrDescribeRequired = errors.New("sqlcheck: non-executing result description is required")
-    ErrDescribeRequired reports that a statement's result cannot be checked
-    without a non-executing protocol description. In particular, LIMIT 0 is not
-    a safe substitute for describing a statement containing a modifying CTE.
-
 
 FUNCTIONS
 
 func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) ([]string, error)
-    CheckLoginRole audits exp.Role on db and returns sorted human-readable
-    violation lines. An empty slice indicates a compliant login role.
-
 func CheckPolicyCoverage(ctx context.Context, db *sql.DB, work RoleStatements) ([]string, error)
-    CheckPolicyCoverage reads pg_policy for each required command. It checks
-    permissive rules, ALL/PUBLIC and inherited memberships, and flags bypassing
-    roles on RLS tables. A top-level row-locking clause on a simple SELECT
-    also requires UPDATE coverage. Predicates are exercised separately by
-    RunRLSMatrix.
-
 func CheckRLS(ctx context.Context, db *sql.DB, exp RLSExpectation) ([]string, error)
-    CheckRLS audits PostgreSQL RLS configuration in exp.Schema against exp and
-    returns sorted human-readable failure lines.
-
 func CheckRolePrivileges(ctx context.Context, db *sql.DB, needs PrivilegeNeeds, role string) (missing, extra []string, err error)
-    CheckRolePrivileges compares a PostgreSQL role's actual grants on db against
-    needs, returning sorted missing and extra privilege descriptions.
-
 func CheckSchemaColumns(def tabula.Definition, installed map[string]ColumnInfo, families map[string][]string) []string
-    CheckSchemaColumns compares one descriptor Definition against the installed
-    PostgreSQL columns for its table or view and returns human-readable mismatch
-    lines.
-
 func ClassifyPolicies(policies []Policy, rules []PolicyRule) ([]PolicyClass, []string, error)
-    ClassifyPolicies requires exactly one rule per policy and reports every
-    registered identity that no longer satisfies its rule. It has no built-in
-    roles.
-
 func CollectPrivilegeNeeds(defs []tabula.Definition) (PrivilegeNeeds, []string)
-    CollectPrivilegeNeeds merges descriptor and typed-shape grants and reports
-    definitions with unspecified grants. A plan source explicitly declares
-    zero baseline grants, including when all its reads belong to views. Use
-    RoleStatements.Readiness for a role's selected shapes, including any-column,
-    schema and RLS requirements.
-
 func DefaultTypeFamilies() map[string][]string
-    DefaultTypeFamilies returns a fresh copy of the built-in Go-type to
-    PostgreSQL information_schema data_type family map. Callers may extend
-    the returned map with application-specific named types before calling
-    CheckSchemaColumns or VerifySchema.
-
 func FirstDifference(want, got string) string
-    FirstDifference returns up to 40 diff lines showing the first mismatches
-    between want and got.
-
 func ParseSnapshot(content string) ([]tabula.Definition, error)
-    ParseSnapshot parses a SQL snapshot previously rendered by RenderSnapshot
-    into named statements and their recorded query ownership. Standalone tools
-    such as tabula check can verify the snapshot against PostgreSQL without
-    importing the application's Go packages.
-
 func PrepareStatement(ctx context.Context, tx *sql.Tx, query, role string) error
-    PrepareStatement has the server PREPARE query inside tx, optionally as role,
-    then EXPLAIN EXECUTE it with NULL arguments. PREPARE checks names, types,
-    functions and parameter inference. EXPLAIN checks plan-time access without
-    executing the statement. Runtime function and sequence use needs execution
-    probes. Row-level security policies are not evaluated. Everything is undone
-    through a savepoint, so tx stays usable for the next statement.
-
 func RenderAllSnapshot(tables []tabula.Definition, views []tabula.ViewDefinition, headerLines ...string) string
-    RenderAllSnapshot renders both table Definitions and ViewDefinitions into
-    one deterministic SQL snapshot.
-
 func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string
-    RenderSnapshot formats every statement across defs deterministically
-    (sorted by table name, then statement key), prefixed by headerLines (each
-    written as a "-- " comment line). A header records the owning query of each
-    composed-query statement so role bindings survive a snapshot round trip.
-
 func RunRLSMatrix(ctx context.Context, db *sql.DB, m RLSMatrix) ([]string, error)
-    RunRLSMatrix executes application SQL against a disposable fixture and rolls
-    back each cell independently. Findings are sorted. Transaction setup and
-    rollback errors are returned separately from assertion failures.
-
 func VerifyRoleStatements(ctx context.Context, db *sql.DB, work RoleStatements) ([]string, error)
-    VerifyRoleStatements prepares and explains each role's SQL in a rolled-back
-    transaction. Findings identify the role and statement and are sorted.
-
 func VerifyRoleStatementsUsing(ctx context.Context, verifier Verifier, work RoleStatements) ([]string, error)
-    VerifyRoleStatementsUsing prepares, describes and explains each role's SQL
-    through a non-executing verification backend. Result-bearing writes require
-    Describe; they are never wrapped in a SELECT probe. Findings are sorted.
-
 func VerifySchema(ctx context.Context, db *sql.DB, defs []tabula.Definition, families map[string][]string) ([]string, error)
-    VerifySchema inspects PostgreSQL columns on db for every Definition in defs
-    (supporting tables, partitioned tables, regular views, and materialized
-    views) and returns all column mismatches.
-
 func VerifyStatements(ctx context.Context, db *sql.DB, defs []tabula.Definition, role string) ([]string, error)
-    VerifyStatements prepares and explains every statement of defs as role
-    (empty means the connection's own role) inside one rolled-back transaction
-    and returns one line per failing statement, sorted. A result-bearing write
-    returns ErrDescribeRequired; use VerifyStatementsUsing with a protocol
-    backend.
-
 func VerifyStatementsUsing(ctx context.Context, verifier Verifier, defs []tabula.Definition, role string) ([]string, error)
-    VerifyStatementsUsing verifies every registered statement through verifier.
-    An empty role retains the connection's own role. A database/sql verifier can
-    check legacy reads, but typed write results require a Describe backend.
-
 func VerifyViewSchema(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, families map[string][]string) ([]string, error)
-    VerifyViewSchema verifies column alignment for views (including PostgreSQL
-    regular views and materialized views) against db. Named SQL declarations
-    (DefineSQL, DefineSQLExec, DefineSQLReturning, DefineSQLList) stored
-    alongside views in Registry.DefinedViews are skipped because they are
-    queries, not physical database views.
-
 func VerifyViewStatements(ctx context.Context, db *sql.DB, views []tabula.ViewDefinition, role string) ([]string, error)
-    VerifyViewStatements prepares and explains every registered statement across
-    views as role inside one rolled-back transaction.
-
 func ViewsToDefinitions(views []tabula.ViewDefinition) []tabula.Definition
-    ViewsToDefinitions converts ViewDefinitions into Definitions so they
-    can be passed to RenderSnapshot, VerifyStatements, VerifySchema,
-    or CollectPrivilegeNeeds.
-
 
 TYPES
 
@@ -4131,14 +2337,11 @@ type BehaviorCase struct {
 	Affected               *int64            `json:",omitempty"`
 	Denied                 tabula.ErrorClass `json:",omitempty"`
 }
-    BehaviorCase expects exactly one outcome. Rows are PostgreSQL values scanned
-    as text, with nil for SQL NULL. Unordered comparison preserves duplicates.
 
 type BehaviorStatement struct {
 	SQL  string
 	Args []any
 }
-    BehaviorStatement executes once per role and scope, with bound arguments.
 
 type CallSite struct {
 	Package  string
@@ -4148,9 +2351,6 @@ type CallSite struct {
 	Category string `json:",omitempty"`
 	Escaped  bool   `json:",omitempty"`
 }
-    CallSite records one resolved reference or invocation of a CallTarget.
-    Escaped is true when a function or method is referenced as a value rather
-    than called directly.
 
 type CallTarget struct {
 	Package  string
@@ -4159,15 +2359,8 @@ type CallTarget struct {
 	Field    bool   `json:",omitempty"`
 	Category string `json:",omitempty"`
 }
-    CallTarget matches a Go package-level function (Receiver == ""), method
-    (Receiver != ""), or struct field (Field == true) by canonical package path
-    and symbol name. Field targets also match selections promoted by embedding.
 
 func DefaultSecurityCallTargets() []CallTarget
-    DefaultSecurityCallTargets returns the built-in security-review call
-    targets: session keys, registry sealing, proof signing, keyed runner/Direct
-    factories, nested-transaction marker helpers, and both drivers' raw
-    transaction access.
 
 type Catalog struct {
 	Policies []Policy
@@ -4175,37 +2368,23 @@ type Catalog struct {
 	Grants   []Grant
 	Definers []Definer
 }
-    Catalog holds one repeatable-read snapshot. Policies, force flags and
-    definers cover all objects in the selected schemas, regardless of grantee.
 
 func ReadCatalog(ctx context.Context, db *sql.DB, scope CatalogScope) (Catalog, error)
-    ReadCatalog reads the scoped PostgreSQL catalogs with a fixed deparser
-    search path. Definers includes SECURITY DEFINER functions and procedures.
-    Grants includes overloaded functions and explicit column grants.
 
 func (c Catalog) Snapshots() map[string]string
-    Snapshots renders each catalog section as independently comparable JSON.
 
 type CatalogScope struct {
 	Schemas     []string
 	Roles       []string
 	Granularity GrantGranularity `json:",omitempty"`
 }
-    CatalogScope names the complete set of schemas and direct grantees in an
-    audit. PUBLIC includes privileges granted to everyone. Granularity defaults
-    to GranularityAll (including column ACLs) and may be set to GranularityTable
-    to audit table, sequence and function grants only.
 
 type ColumnInfo struct {
 	DataType string
 	Nullable bool
 }
-    ColumnInfo is one PostgreSQL column as read from information_schema.columns
-    or pg_catalog.pg_attribute (for materialized views).
 
 type Definer struct{ Schema, Name, Arguments, Owner, Definition string }
-    Definer records the owner, signature, body and settings of a SECURITY
-    DEFINER routine.
 
 type DescribedField struct {
 	Name      string
@@ -4214,17 +2393,11 @@ type DescribedField struct {
 	TableOID  uint32
 	Attribute int16
 }
-    DescribedField is a PostgreSQL RowDescription field. TableOID and Attribute
-    may be zero for computed values. PostgreSQL may report a domain's base type;
-    TypeOID alone does not establish its logical domain identity or nullability.
 
 type Description struct {
 	Parameters []uint32
 	Fields     []DescribedField
 }
-    Description contains a prepared statement's parameter OIDs and ordered wire
-    result fields. Server-local OIDs are evidence for this verification only and
-    must not be persisted as portable schema identities.
 
 type Grant struct {
 	Role, Schema, Kind, Object, Privilege string
@@ -4232,84 +2405,46 @@ type Grant struct {
 	Arguments                             string `json:",omitempty"`
 	GrantOption                           bool   `json:",omitempty"`
 }
-    Grant is a direct ACL entry. Kind is TABLE, COLUMN, SEQUENCE or FUNCTION.
-    FUNCTION covers ordinary, aggregate and window functions. Procedure EXECUTE
-    grants are outside the manifest and minimization scope. Arguments uses
-    schema-qualified PostgreSQL type names from the snapshot, including the
-    array type name for variadic functions. Grantor is immaterial.
 
 type GrantDiff struct {
 	Missing, Extra []Grant
 	SQL            []string
 }
-    GrantDiff contains both sides of the discrepancy and reviewable repair SQL.
 
 func CheckGrantManifest(ctx context.Context, db *sql.DB, m GrantManifest) (GrantDiff, error)
-    CheckGrantManifest compares a declaration against every supported object in
-    its schemas.
 
 func CompareGrants(manifest GrantManifest, actual []Grant) (GrantDiff, error)
-    CompareGrants computes exact direct ACL differences, including grant
-    options. PostgreSQL revokes same-privilege column ACLs when revoking from
-    a table; surviving explicit column grants are restored in the generated
-    script. Under GranularityTable, COLUMN grants in the manifest or actual
-    slice are rejected.
 
 type GrantGranularity string
-    GrantGranularity selects which PostgreSQL ACL object kinds are included in
-    catalog reads, grant comparisons and grant minimization.
 
 const (
-	// GranularityAll audits TABLE, COLUMN, SEQUENCE and FUNCTION direct grants (default).
-	GranularityAll GrantGranularity = ""
-	// GranularityTable audits TABLE, SEQUENCE and FUNCTION direct grants, omitting column ACLs.
+	GranularityAll   GrantGranularity = ""
 	GranularityTable GrantGranularity = "table"
 )
 func ParseGrantGranularity(raw string) (GrantGranularity, error)
-    ParseGrantGranularity parses a configuration or CLI granularity value ("all"
-    or "table").
 
 type GrantManifest struct {
 	CatalogScope
 	Grants []Grant
 }
-    GrantManifest declares the exact grants expected in its CatalogScope.
 
 type InventoryConfig struct {
-	Dir      string
-	Patterns []string
-	Tags     string
-	// Tests includes internal and external _test.go files in matching packages.
-	Tests          bool
-	Methods        []SQLMethod
-	RoutineMethods []SQLRoutineMethod `json:",omitempty"`
-	Exceptions     map[string]string
-	// CallTargets collects typed references to package-level functions, methods,
-	// and struct fields for review (reported in SQLInventory.CallSites).
-	CallTargets []CallTarget
-	// AuditSecurityCalls adds DefaultSecurityCallTargets() to CallTargets.
+	Dir                string
+	Patterns           []string
+	Tags               string
+	Tests              bool
+	Methods            []SQLMethod
+	RoutineMethods     []SQLRoutineMethod `json:",omitempty"`
+	Exceptions         map[string]string
+	CallTargets        []CallTarget
 	AuditSecurityCalls bool
 }
-    InventoryConfig selects buildable Go packages, SQL methods, call targets,
-    and reviewed site exceptions. Patterns default to ./... in Dir. Tags use the
-    Go build tag syntax.
 
 type LoginRoleExpectation struct {
-	// Role is the PostgreSQL login role name to audit (required).
-	Role string
-	// MemberOf is the exact set of roles that Role is allowed to be a direct
-	// member of.
+	Role     string
 	MemberOf []string
-	// Schemas lists the schemas where Role must not have CREATE privilege.
-	// Defaults to ["public"] when empty.
-	Schemas []string
+	Schemas  []string
 }
-    LoginRoleExpectation configures PostgreSQL login-role hygiene verification
-    (A8). A compliant application login role has LOGIN NOINHERIT, no privileged
-    attributes, exact expected role memberships (the NOLOGIN roles it switches
-    into via SET LOCAL ROLE) with per-grant INHERIT disabled on PostgreSQL 16+,
-    no direct table or column grants, owns no database objects, and cannot
-    CREATE in the selected schemas.
 
 type MinimizeConfig struct {
 	Role        string
@@ -4317,43 +2452,22 @@ type MinimizeConfig struct {
 	Granularity GrantGranularity `json:",omitempty"`
 	Statements  []Statement
 	Keep        []Grant
-	// Current, if supplied, must match the live direct ACL exactly.
-	Current []Grant
-	// Runtime probes supplement planning for specified privileges.
-	Runtime []RuntimeProbe
+	Current     []Grant
+	Runtime     []RuntimeProbe
 }
-    MinimizeConfig selects one role and its complete planning workload.
-    Keep pins runtime requirements, including requirements from outside the
-    workload. Granularity defaults to GranularityAll (TABLE, COLUMN, SEQUENCE,
-    FUNCTION) and may be set to GranularityTable to trial only TABLE, SEQUENCE
-    and FUNCTION grants.
 
 type Minimum struct {
 	Kept, Removed, Unverified []Grant
 	GrantSQL, RevokeSQL       []string
 }
-    Minimum records a deterministic, inclusion-minimal set for the tested
-    DML privileges, plus pinned and unobservable privileges. Unverified lists
-    surviving privileges for which planning alone is insufficient evidence.
 
 func MinimizeGrants(ctx context.Context, db *sql.DB, cfg MinimizeConfig) (Minimum, error)
-    MinimizeGrants tries cumulative RESTRICT revocations in an
-    always-rolled-back transaction. It verifies the baseline, each candidate and
-    the final workload. A trial that fails for a non-permission reason aborts
-    the audit.
 
 type MissingRequirement struct {
 	Kind, Object, Column, Privilege string
 }
-    MissingRequirement identifies one unmet capability. Column is set for a
-    named column grant or its owned sequence. Kind is ROLE, SCHEMA, TABLE,
-    COLUMN, SEQUENCE, FUNCTION, KEY, COMPARISON, UNIQUE or CONFLICT. A missing
-    role produces only the ROLE/EXISTS finding.
 
 func CheckReadiness(ctx context.Context, db *sql.DB, role string, needs ...ReadinessNeeds) ([]MissingRequirement, error)
-    CheckReadiness checks the union of all needs for role in one catalog query.
-    It returns sorted missing capabilities, including absent objects. Use
-    CheckRolePrivileges for an audit that also reports extra grants.
 
 type Policy struct {
 	PolicyID
@@ -4362,40 +2476,28 @@ type Policy struct {
 	Roles        []string
 	Using, Check string
 }
-    Policy contains the server-deparsed conditions and explicit target roles.
 
 type PolicyAccess struct{ Table, Command string }
-    PolicyAccess names a relation (PostgreSQL regclass spelling) and a command
-    requiring a permissive policy for the execution role.
 
 type PolicyClass struct {
 	PolicyID
 	Rule string
 }
-    PolicyClass records the unique matching rule for a policy.
 
 type PolicyID struct {
 	Relation
 	Name string
 }
-    PolicyID identifies a policy within its table.
 
 type PolicyRule struct {
-	Name, Command, Using, Check string
-	Expression, NotExpression   string `json:",omitempty"`
-	Permissive                  *bool
-	Roles                       []string
-	Entries                     []PolicyID
-	// Patterns match individual identifiers. UnregisteredOnly excludes policy
-	// identities explicitly registered in any rule's Entries.
+	Name, Command, Using, Check              string
+	Expression, NotExpression                string `json:",omitempty"`
+	Permissive                               *bool
+	Roles                                    []string
+	Entries                                  []PolicyID
 	SchemaPattern, TablePattern, NamePattern string
 	UnregisteredOnly                         bool
 }
-    PolicyRule matches the conjunction of its nonempty fields. Roles is an exact
-    set; Using and Check are Go regular expressions over server-deparsed SQL.
-    Expression and NotExpression match (or exclude) the combined USING and WITH
-    CHECK predicates (Using + "\n" + Check). Entries, when present, restricts
-    the rule to registered policy identities.
 
 type PrivilegeNeeds struct {
 	Columns     map[string]map[string]map[string]bool
@@ -4403,25 +2505,14 @@ type PrivilegeNeeds struct {
 	Sequences   [][2]string
 	Functions   []string
 }
-    PrivilegeNeeds aggregates column, table-DELETE, sequence, and function
-    EXECUTE privileges required across a set of descriptor Definitions.
 
 type RLSExpectation struct {
-	// Schema is the PostgreSQL schema to inspect (defaults to "public").
-	Schema string
-	// Tables lists unqualified table names in Schema that must have RLS enabled.
-	// When empty, every table in Schema that already has RLS enabled is audited.
-	Tables []string
-	// RequireForce fails any checked table without FORCE ROW LEVEL SECURITY.
-	RequireForce bool
-	// RequireRestrictive fails any checked table that has no RESTRICTIVE policy.
-	RequireRestrictive bool
-	// ForbiddenPolicyRoles fails any policy in Schema whose polroles directly
-	// names one of these roles (e.g. a login or grant-holder role).
+	Schema               string
+	Tables               []string
+	RequireForce         bool
+	RequireRestrictive   bool
 	ForbiddenPolicyRoles []string
 }
-    RLSExpectation configures domain-agnostic PostgreSQL Row-Level Security
-    structural checks against pg_class and pg_policy.
 
 type RLSMatrix struct {
 	Roles      []string
@@ -4429,61 +2520,41 @@ type RLSMatrix struct {
 	Statements map[string]BehaviorStatement
 	Cases      []BehaviorCase
 }
-    RLSMatrix requires one expectation for every role × scope × statement cell.
-    Scopes contain application-owned custom GUC values.
 
 type ReadinessNeeds struct {
 	Privileges      PrivilegeNeeds
 	SchemaUsage     []string
-	TableSelect     []string                        // table-level SELECT via has_table_privilege
-	TableInsert     []string                        // table-level INSERT via has_table_privilege
-	TableUpdate     []string                        // table-level UPDATE via has_table_privilege
-	TableDelete     []string                        // table-level DELETE via has_table_privilege
-	AnyColumnSelect []string                        // SELECT on at least one column of each relation
-	AnyColumnUpdate []string                        // UPDATE on at least one column of each locked relation
-	Routines        []tabula.RoutineRequirement     // exact function catalog contracts
-	ForceRLS        []string                        // both ENABLE and FORCE ROW LEVEL SECURITY
-	SequenceUsage   []string                        // named sequences in addition to column-owned sequences
-	Keys            []tabula.KeyRequirement         // immediate primary-key premises
-	Comparisons     []tabula.ComparisonRequirement  // native ordering and deterministic collations
-	UniqueMatches   []tabula.UniqueMatchRequirement // immediate unique write-source premises
-	Defaults        []tabula.DefaultRequirement     // actual default sequence dependencies, including omitted physical columns
-	Conflicts       []tabula.ConflictRequirement    // native conflict-arbiter catalog premises
+	TableSelect     []string
+	TableInsert     []string
+	TableUpdate     []string
+	TableDelete     []string
+	AnyColumnSelect []string
+	AnyColumnUpdate []string
+	Routines        []tabula.RoutineRequirement
+	ForceRLS        []string
+	SequenceUsage   []string
+	Keys            []tabula.KeyRequirement
+	Comparisons     []tabula.ComparisonRequirement
+	UniqueMatches   []tabula.UniqueMatchRequirement
+	Defaults        []tabula.DefaultRequirement
+	Conflicts       []tabula.ConflictRequirement
 }
-    ReadinessNeeds describes minimum capabilities for one role. Privileges
-    accepts the result of CollectPrivilegeNeeds. Relations and function
-    signatures must be schema-qualified. Schema and column names are their exact
-    catalog names.
 
 type Relation struct{ Schema, Table string }
-    Relation identifies one schema-qualified PostgreSQL relation.
 
 type RoleStatements map[string][]Statement
-    RoleStatements maps each execution role to its own named probes.
 
 func (r RoleStatements) AddDefinitions(role string, defs ...tabula.Definition)
-    AddDefinitions appends every statement from defs (in deterministic sorted
-    order, including C1 count_by_<col> statements) to role's workload.
 
 func (r RoleStatements) AddViews(role string, views ...tabula.ViewDefinition)
-    AddViews appends every registered statement from views (including all C3
-    composed-query variants) to role's workload without manual listing.
 
 func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error)
-    Readiness collects minimum privileges and scope requirements from the
-    registered shapes bound to role. Pass the result and any application
-    requirements to CheckReadiness. Legacy SQL retains its application-owned
-    needs.
 
 type RuntimeProbe struct {
 	BehaviorStatement
 	Vars   map[string]string
 	Covers []Grant
 }
-    RuntimeProbe is a positive execution witness on a disposable fixture.
-    Covers names the runtime privileges for which the application considers
-    it evidence. Each probe runs as Role with Vars in a separate rolled-back
-    savepoint.
 
 type SQLBinding struct {
 	Roles      []string
@@ -4491,58 +2562,31 @@ type SQLBinding struct {
 	NoAccess   bool `json:",omitempty"`
 	Variants   []Statement
 	Definition string `json:",omitempty"`
-	// Plan identifies a registered typed family when the source handle is indirect.
-	Plan   string `json:",omitempty"`
-	Prefix string `json:",omitempty"`
-	Skip   bool
+	Plan       string `json:",omitempty"`
+	Prefix     string `json:",omitempty"`
+	Skip       bool
 }
-    SQLBinding assigns one inventoried site to its execution roles. Definition
-    names the owning table or view when the collector cannot resolve it. Prefix
-    optionally narrows the registered variants of one plan. Manual Variants
-    carry their own Access or NoAccess requirements. Skip requires a registered
-    exception.
 
 type SQLInventory struct {
 	Sites     []SQLSite
 	CallSites []CallSite `json:",omitempty"`
 	Findings  []string
 }
-    SQLInventory retains reviewed sites, typed security/factory call sites,
-    and reports unreviewed dynamic SQL and stale exceptions.
 
 func CollectSQL(ctx context.Context, cfg InventoryConfig) (SQLInventory, error)
-    CollectSQL resolves Go types and constants using the installed Go
-    toolchain, including aliases and imported constants. It recognizes
-    named SQL declarations (DefineSQL, DefineSQLExec, DefineSQLReturning,
-    DefineSQLList and their Try* variants) and Rows.Exists as static sites
-    when their declaration name is a compile-time constant, and collects typed
-    call sites for CallTargets / AuditSecurityCalls. Typed row declarations and
-    executions are built-in sites. Indirect plan handles can be resolved through
-    SQLBinding.Definition and SQLBinding.Plan. Raw SQL methods and additional
-    call targets are optional.
 
 func (inv SQLInventory) BindRoles(bindings map[string]SQLBinding) (RoleStatements, error)
-    BindRoles produces a workload from the collected SQL. Missing and stale
-    assignments, unreviewed dynamic sites and empty workloads fail validation.
 
 func (inv SQLInventory) BindRolesWithDefinitions(
 	bindings map[string]SQLBinding,
 	defs []tabula.Definition,
 	views []tabula.ViewDefinition,
 ) (RoleStatements, error)
-    BindRolesWithDefinitions expands composed queries, aggregates and typed
-    plans against their owning definitions. A missing owner, ambiguous
-    definition, or site with no matching statements returns an error and no
-    partial workload. Supply named Variants for SQL that is not registered in a
-    definition.
 
 type SQLMethod struct {
 	Receiver, Method string
 	Argument         int
 }
-    SQLMethod matches the package-qualified receiver type (without pointer or
-    generic arguments). Argument is the zero-based SQL position in a method
-    call.
 
 type SQLRoutineMethod struct {
 	Receiver     string
@@ -4552,13 +2596,6 @@ type SQLRoutineMethod struct {
 	Schema       string `json:",omitempty"`
 	SetReturning bool   `json:",omitempty"`
 }
-    SQLRoutineMethod matches a method call that invokes a PostgreSQL routine by
-    name and positional argument slice rather than raw SQL text. NameArgument
-    and ArgsArgument are zero-based positions of fixed parameters after the
-    receiver. A nil or dense slice literal supplies the arity. Trailing variadic
-    result destinations do not affect it. Schema defaults to "public". When
-    SetReturning is true, static calls emit SELECT * FROM <schema>.<name>($1,
-    ...); otherwise SELECT <schema>.<name>($1, ...).
 
 type SQLSite struct {
 	ID, File         string
@@ -4566,36 +2603,20 @@ type SQLSite struct {
 	Receiver, Method string
 	SQL              string `json:",omitempty"`
 	QueryKey         string `json:",omitempty"`
-	// Definition is the owning descriptor when its name is resolved from source.
-	Definition string `json:",omitempty"`
-	// NoFilter records a scalar aggregate call with an explicit nil where argument.
-	// Only these calls can use the aggregate SQL from a descriptor snapshot.
-	NoFilter  bool   `json:",omitempty"`
-	Kind      string `json:",omitempty"`
-	Dynamic   bool   `json:",omitempty"`
-	Exception string `json:",omitempty"`
+	Definition       string `json:",omitempty"`
+	NoFilter         bool   `json:",omitempty"`
+	Kind             string `json:",omitempty"`
+	Dynamic          bool   `json:",omitempty"`
+	Exception        string `json:",omitempty"`
 }
-    SQLSite describes an SQL call or a registered statement declaration or use.
-    Typed row families, including locking reads, use Kind "typed_rows".
-    Transaction advisory locks and routine plans use "typed_plan" with the
-    declaring function or concrete method receiver. ID is independent of line
-    numbers.
 
 type Statement struct {
 	Name     string
 	SQL      string
-	Access   []PolicyAccess `json:",omitempty"`
-	NoAccess bool           `json:",omitempty"`
-	// Shape carries per-statement types and readiness requirements exported by a typed plan.
-	Shape *tabula.StatementShape `json:",omitempty"`
+	Access   []PolicyAccess         `json:",omitempty"`
+	NoAccess bool                   `json:",omitempty"`
+	Shape    *tabula.StatementShape `json:",omitempty"`
 }
-    Statement is application-owned SQL. Access supplies the complete relation
-    and command list for complex statements when checking structural policy
-    coverage. NoAccess marks a reviewed complex statement (such as a SECURITY
-    DEFINER routine call) that touches no caller-context RLS relations.
-    Coverage rejects an assertion that conflicts with inferred table access.
-    The reviewer checks dependencies inside routines and other SQL outside the
-    inference rules.
 
 type VerificationTx interface {
 	Exec(ctx context.Context, sql string, args ...any) error
@@ -4604,18 +2625,10 @@ type VerificationTx interface {
 	Describe(ctx context.Context, statementName, sql string) (Description, error)
 	Rollback(context.Context) error
 }
-    VerificationTx is the standard-library-only connection contract for
-    statement verification. Describe must parse and describe without executing
-    the supplied statement. Rollback releases the transaction and all connection
-    resources.
 
 type Verifier interface {
 	BeginVerification(context.Context) (VerificationTx, error)
 }
-    Verifier begins an isolated read-only verification transaction.
-    Implementations keep catalog reads, role setup, statement description and
-    EXPLAIN on the same connection. This capability grants no runtime statement
-    authority.
 
 ```
 
@@ -4624,9 +2637,6 @@ type Verifier interface {
 ```text
 package stdsql // import "github.com/0xJean/tabula/stdsql"
 
-Package stdsql provides role-bound database/sql transaction runners, guarded
-sessions, scope/RLS policies, savepoints, and read-only Direct pools for tabula.
-It depends only on the Go standard library and github.com/0xJean/tabula.
 
 CONSTANTS
 
@@ -4635,157 +2645,94 @@ const (
 	UnscopedReadOnly  = txcore.UnscopedReadOnly
 	UnscopedReadWrite = txcore.UnscopedReadWrite
 )
-    Unscoped mode constants.
-
 
 FUNCTIONS
 
 func SetLocalConfig(ctx context.Context, tx *sql.Tx, key, value string) error
-    SetLocalConfig sets a PostgreSQL transaction-local GUC via set_config(...,
-    true).
-
 func SetLocalRole(ctx context.Context, tx *sql.Tx, role string) error
-    SetLocalRole switches the PostgreSQL role for the duration of tx.
-
 
 TYPES
 
 type DirectOption func(*directConfig)
-    DirectOption customizes a read-only DirectPool created by Direct.
 
 func DirectObserver(obs *tabula.Observer) DirectOption
-    DirectObserver attaches a session-level Observer to a DirectPool.
 
 func DirectSQLAuthority(a tabula.SQLAuthority) DirectOption
-    DirectSQLAuthority binds the pool to registered calls issued by a registry.
 
 func DirectSessionKey(key tabula.SessionKey) DirectOption
-    DirectSessionKey binds a SessionKey to a DirectPool for A4 sealed
-    registries.
 
 type DirectPool[S any] struct {
 	// Has unexported fields.
 }
-    DirectPool owns a database/sql pool of read-only PostgreSQL connections.
 
 func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts ...DirectOption) (*DirectPool[S], error)
-    Direct opens a dedicated read-only pool from a PostgreSQL URL and a
-    registered database/sql driver (for example "postgres").
 
 func (p *DirectPool[S]) Close() error
-    Close releases the underlying connection pool.
 
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S]
-    Session binds scope without opening a transaction or checking out a
-    connection.
 
 func (p *DirectPool[S]) SetConnMaxIdleTime(d time.Duration)
-    SetConnMaxIdleTime sets the maximum amount of time a connection may be idle.
 
 func (p *DirectPool[S]) SetConnMaxLifetime(d time.Duration)
-    SetConnMaxLifetime sets the maximum amount of time a connection may be
-    reused.
 
 func (p *DirectPool[S]) SetMaxIdleConns(n int)
-    SetMaxIdleConns sets the maximum number of idle connections in the pool.
 
 func (p *DirectPool[S]) SetMaxOpenConns(n int)
-    SetMaxOpenConns sets the maximum number of open connections to the database.
 
 func (p *DirectPool[S]) Stats() sql.DBStats
-    Stats returns database/sql pool statistics.
 
 type RawSession[S any] struct {
 	*txcore.RawSession[S]
 	// Has unexported fields.
 }
-    RawSession wraps a *Session[S] with explicit raw *sql.Tx escape access.
-    It is constructed only when RunnerOptions.ExposeTx is true via
-    Runner.WithinRaw.
 
 func (s *RawSession[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) error
-    Savepoint runs fn inside a PostgreSQL SAVEPOINT on the underlying
-    transaction.
 
 func (s *RawSession[S]) Session() *Session[S]
-    Session returns the underlying guarded *Session[S].
 
 func (s *RawSession[S]) Tx() *sql.Tx
-    Tx returns the underlying *sql.Tx. Only available on *RawSession[S].
 
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
-    WithinOperation delegates to the guarded session handle.
 
 type RunOptions[S any] = txcore.RunOptions[*sql.TxOptions, *Session[S]]
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from stdsql.
 
 type Runner[S any] struct {
 	*txcore.Runner[S, *sql.TxOptions, *Session[S], *RawSession[S]]
 }
-    Runner opens role-bound, guarded PostgreSQL transactions on a *sql.DB and
-    binds them to Session[S] handles.
 
 func NewRunner[S any](db *sql.DB, policy ScopePolicy[S], opts RunnerOptions) (*Runner[S], error)
-    NewRunner validates policy and opts and creates a guarded Runner backed by
-    db.
 
 func (r *Runner[S]) WithinIsolation(ctx context.Context, scope S, level sql.IsolationLevel, fn func(context.Context, *Session[S]) error) error
-    WithinIsolation runs fn in a read-write transaction with the requested
-    isolation level.
 
 func (r *Runner[S]) WithinOptions(ctx context.Context, scope S, opts *sql.TxOptions, fn func(context.Context, *Session[S]) error) error
-    WithinOptions runs fn inside a transaction started with opts.
 
 func (r *Runner[S]) WithinRaw(ctx context.Context, scope S, fn func(context.Context, *RawSession[S]) error) error
-    WithinRaw runs fn with a *RawSession[S] exposing Tx() *sql.Tx.
 
 func (r *Runner[S]) WithinRawOptions(ctx context.Context, scope S, opts *sql.TxOptions, fn func(context.Context, *RawSession[S]) error) error
-    WithinRawOptions runs fn with a *RawSession[S] under explicit sql.TxOptions.
 
 func (r *Runner[S]) WithinSharedOptions(ctx context.Context, opts *sql.TxOptions, fn func(context.Context, *Shared[S]) error) error
-    WithinSharedOptions is WithinShared with explicit sql.TxOptions.
 
 type RunnerOptions = txcore.RunnerOptions
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from stdsql.
 
 type ScopePolicy[S any] = txcore.ScopePolicy[S]
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from stdsql.
 
 func NoScopePolicy() ScopePolicy[struct{}]
-    NoScopePolicy returns an empty ScopePolicy for applications that do not use
-    row-level scoping.
 
 type Session[S any] struct {
 	*txcore.Session[S]
 }
-    Session implements tabula.Session[S] over one database/sql *sql.Tx without
-    exposing the raw transaction.
 
 func NewSession[S any](tx *sql.Tx, scope S, policy ScopePolicy[S]) *Session[S]
-    NewSession wraps an existing *sql.Tx with scope and policy as an unsealed
-    migration handle. Keyed registries require a Runner or keyed DirectPool.
 
 func (s *Session[S]) Savepoint(ctx context.Context, name string, fn func(context.Context) error) error
-    Savepoint runs fn inside a PostgreSQL SAVEPOINT.
 
 func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
-    WithinOperation delegates to the embedded txcore.Session with nil-receiver
-    safety.
 
 type Shared[S any] = txcore.Shared[S, *Session[S]]
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from stdsql.
 
 type Timeouts = txcore.Timeouts
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from stdsql.
 
 type UnscopedMode = txcore.UnscopedMode
-    Type aliases expose txcore's driver-neutral policy and option types directly
-    from stdsql.
 
 ```
 
@@ -4794,29 +2741,14 @@ type UnscopedMode = txcore.UnscopedMode
 ```text
 package txcore // import "github.com/0xJean/tabula/txcore"
 
-Package txcore provides the shared standard-library-only transaction runner,
-guarded session, savepoint/operation lease, and read-only direct-pool engine
-used by tabula driver packages such as stdsql and pgxdriver.
 
 FUNCTIONS
 
 func DirectGuard(user func(string) error) func(string) error
-    DirectGuard composes tabula.GuardReadOnly with an optional user guard.
-
 func QuoteIdent(ident string) string
-    QuoteIdent quotes a PostgreSQL identifier with doubled double-quotes.
-
 func SetLocalConfig(ctx context.Context, prefix string, tx Tx, key, value string) error
-    SetLocalConfig sets a PostgreSQL transaction-local GUC via set_config(...,
-    true).
-
 func SetLocalRole(ctx context.Context, prefix string, tx Tx, role string) error
-    SetLocalRole switches the PostgreSQL role for the duration of tx.
-
 func WrapReadOnlyErr(err error) error
-    WrapReadOnlyErr joins tabula.ErrReadOnly when err carries PostgreSQL
-    SQLSTATE 25006.
-
 
 TYPES
 
@@ -4825,23 +2757,16 @@ type Beginner[O any] interface {
 	IsReadOnly(opts O) bool
 	ReadOnlyOptions() O
 }
-    Beginner starts transactions with driver-specific transaction options O.
 
 type DirectPool[S any] struct {
 	// Has unexported fields.
 }
-    DirectPool binds request scopes onto a read-only pool Queryer without
-    opening a transaction per request.
 
 func NewDirectPool[S any](cfg DirectPoolConfig[S]) *DirectPool[S]
-    NewDirectPool creates a read-only DirectPool wrapping cfg.Reader.
 
 func (p *DirectPool[S]) Close() error
-    Close releases the underlying connection pool.
 
 func (p *DirectPool[S]) Session(scope S) tabula.Session[S]
-    Session binds scope without opening a transaction or checking out a
-    connection.
 
 type DirectPoolConfig[S any] struct {
 	Reader       Queryer
@@ -4854,75 +2779,51 @@ type DirectPoolConfig[S any] struct {
 	Observer     *tabula.Observer
 	Close        func() error
 }
-    DirectPoolConfig configures a DirectPool created by NewDirectPool.
 
 type DriverHooks struct {
 	Prefix              string
 	CheckRawArgs        func(args []any) error
 	CheckAuthorizedArgs func(args []any) error
 }
-    DriverHooks supplies driver-specific prefixing and bind-argument validation.
 
 type Queryer interface {
 	QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error
 	Query(ctx context.Context, query string, args []any) (Rows, error)
 }
-    Queryer executes read-only queries against a connection or pool.
-    QueryRowScan must map driver-specific no-rows errors to sql.ErrNoRows.
 
 type RawSession[S any] struct {
 	// Has unexported fields.
 }
-    RawSession wraps a *Session[S] with instance-bound authority and proof for a
-    driver's raw-transaction escape handle.
 
 func NewRawSession[S any](sess *Session[S], outer any) *RawSession[S]
-    NewRawSession creates a RawSession backed by sess and binds its SessionProof
-    and SQLAuthority owner identity to outer.
 
 func (s *RawSession[S]) Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error
-    Each streams all rows of query through decode.
 
 func (s *RawSession[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error
-    EachAuthorized verifies a registered streaming call for this instance.
 
 func (s *RawSession[S]) Exec(ctx context.Context, query string, args ...any) (int64, error)
-    Exec executes a statement and returns its affected row count.
 
 func (s *RawSession[S]) ExecAuthorized(ctx context.Context, call tabula.AuthorizedStatement) (int64, error)
-    ExecAuthorized verifies a registered mutation for this raw-session instance.
 
 func (s *RawSession[S]) ReadOnly() bool
-    ReadOnly reports whether this handle permits only reads.
 
 func (s *RawSession[S]) Returning(ctx context.Context, query string, args []any, dest ...any) error
-    Returning executes a write with RETURNING and scans the returned row into
-    dest.
 
 func (s *RawSession[S]) SQLAuthority() tabula.SQLAuthority
-    SQLAuthority returns the credential of the underlying session.
 
 func (s *RawSession[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
-    Scan executes a single-row query and scans into dest.
 
 func (s *RawSession[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error
-    ScanAuthorized verifies a registered single-row call for this instance.
 
 func (s *RawSession[S]) Scope() S
-    Scope returns the session's bound scope value.
 
 func (s *RawSession[S]) SessionProof() tabula.SessionProof
-    SessionProof returns the instance-bound proof for this RawSession.
 
 func (s *RawSession[S]) TabulaObserved() tabula.ObserveMask
-    TabulaObserved reports which observability signals this session owns.
 
 func (s *RawSession[S]) Unscoped() bool
-    Unscoped reports whether this session bypasses row-level scope predicates.
 
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error
-    WithinOperation delegates to the guarded transaction handle. The operation
-    callback receives a guarded child without a raw transaction escape.
 
 type Rows interface {
 	Next() bool
@@ -4930,22 +2831,15 @@ type Rows interface {
 	Err() error
 	Close() error
 }
-    Rows is the driver-neutral streaming cursor contract. *sql.Rows satisfies
-    Rows natively without a wrapper.
 
 type RunOptions[O, Sess any] struct {
 	TxOptions    O
 	BeforeCommit func(context.Context, Sess) error
 }
-    RunOptions customizes a single runner transaction invocation, including an
-    optional BeforeCommit step that receives a fresh session handle after the
-    body handle is closed.
 
 type Runner[S, O any, Sess tabula.Session[S], Raw any] struct {
 	// Has unexported fields.
 }
-    Runner opens role-bound, guarded PostgreSQL transactions via Beginner[O] and
-    wraps each txcore.Session[S] into driver-specific Sess and Raw handles.
 
 func NewRunner[S, O any, Sess tabula.Session[S], Raw any](
 	beginner Beginner[O],
@@ -4955,35 +2849,22 @@ func NewRunner[S, O any, Sess tabula.Session[S], Raw any](
 	wrapSess func(*Session[S]) Sess,
 	wrapRaw func(*RawSession[S], Sess) Raw,
 ) (*Runner[S, O, Sess, Raw], error)
-    NewRunner validates policy and opts and creates a guarded Runner.
 
 func (r *Runner[S, O, Sess, Raw]) Within(ctx context.Context, scope S, fn func(context.Context, Sess) error) error
-    Within runs fn in a read-write transaction with default options.
 
 func (r *Runner[S, O, Sess, Raw]) WithinRawWith(ctx context.Context, scope S, opts O, fn func(context.Context, Raw) error) error
-    WithinRawWith runs fn with a raw escape handle under explicit TxOptions O.
 
 func (r *Runner[S, O, Sess, Raw]) WithinReadOnly(ctx context.Context, scope S, fn func(context.Context, Sess) error) error
-    WithinReadOnly runs fn in a READ ONLY transaction with the first snapshot
-    established before calling fn.
 
 func (r *Runner[S, O, Sess, Raw]) WithinRetry(ctx context.Context, scope S, cfg tabula.RetryConfig, fn func(context.Context, Sess) error) error
-    WithinRetry runs the full transaction attempt up to cfg.MaxAttempts times
-    via tabula.Retry.
 
 func (r *Runner[S, O, Sess, Raw]) WithinRetryWith(ctx context.Context, scope S, cfg tabula.RetryConfig, runOpts RunOptions[O, Sess], fn func(context.Context, Sess) error) error
-    WithinRetryWith is WithinRetry with explicit RunOptions.
 
 func (r *Runner[S, O, Sess, Raw]) WithinShared(ctx context.Context, fn func(context.Context, *Shared[S, Sess]) error) error
-    WithinShared opens one transaction that can switch between scoped and
-    unscoped handles via Shared.Scoped and Shared.Unscoped.
 
 func (r *Runner[S, O, Sess, Raw]) WithinSharedWith(ctx context.Context, opts O, fn func(context.Context, *Shared[S, Sess]) error) error
-    WithinSharedWith is WithinShared with explicit driver TxOptions O.
 
 func (r *Runner[S, O, Sess, Raw]) WithinWith(ctx context.Context, scope S, runOpts RunOptions[O, Sess], fn func(context.Context, Sess) error) error
-    WithinWith runs fn inside a transaction configured with runOpts, including
-    an optional BeforeCommit step executed on a fresh handle before COMMIT.
 
 type RunnerOptions struct {
 	RequireCallbackContext bool
@@ -5005,7 +2886,6 @@ type RunnerOptions struct {
 	Sanitize               func(error) string
 	TagStatements          bool
 }
-    RunnerOptions configures a role-bound, guarded Runner.
 
 type ScopePolicy[S any] struct {
 	ManagedVars  []string
@@ -5017,114 +2897,70 @@ type ScopePolicy[S any] struct {
 	GuardQuery   func(query string) error
 	ScopeLog     func(S) string
 }
-    ScopePolicy configures transaction-local scope variables, context-derived
-    variables, unscoped mode detection and SQL guards for a Runner.
 
 func NoScopePolicy() ScopePolicy[struct{}]
-    NoScopePolicy returns an empty ScopePolicy for applications that do not use
-    row-level scoping.
 
 type Session[S any] struct {
 	// Has unexported fields.
 }
-    Session implements tabula.Session[S], tabula.AuthorizedSession,
-    and tabula.OperationSession[S] over one driver Tx without exposing the raw
-    transaction.
 
 func NewSession[S any](tx Tx, scope S, policy ScopePolicy[S], hooks DriverHooks, wrapChild func(*Session[S]) tabula.Session[S]) *Session[S]
-    NewSession wraps an existing driver Tx with scope and policy as an unsealed
-    migration handle. Pass outer (the driver wrapper pointer) to bind owner
-    identity.
 
 func (s *Session[S]) ApplyScope(ctx context.Context) error
-    ApplyScope reapplies shared-transaction GUCs/role when running under Shared.
 
 func (s *Session[S]) CheckContext(ctx context.Context) error
-    CheckContext validates handle liveness and callback-context ancestry.
 
 func (s *Session[S]) CheckGuard(query string) error
-    CheckGuard evaluates the session's configured query guard on query.
 
 func (s *Session[S]) Each(ctx context.Context, query string, args []any, visit func(func(...any) error) error) error
-    Each streams rows on a runner that allows SQL text.
 
 func (s *Session[S]) EachAuthorized(ctx context.Context, call tabula.AuthorizedStatement, visit func(func(...any) error) error) error
-    EachAuthorized streams a registered read or multirow write.
 
 func (s *Session[S]) Exec(ctx context.Context, query string, args ...any) (int64, error)
-    Exec executes SQL text on a runner that allows it.
 
 func (s *Session[S]) ExecAuthorized(ctx context.Context, call tabula.AuthorizedStatement) (int64, error)
-    ExecAuthorized executes a registered mutation and returns its affected-row
-    count.
 
 func (s *Session[S]) ReadOnly() bool
-    ReadOnly reports whether this handle permits only reads.
 
 func (s *Session[S]) Returning(ctx context.Context, query string, args []any, dest ...any) error
-    Returning reads one row from a write on a runner that allows SQL text.
 
 func (s *Session[S]) SQLAuthority() tabula.SQLAuthority
-    SQLAuthority returns the registry credential configured on the runner.
 
 func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Context) (Tx, error), fn func(context.Context, *Session[S]) error) (err error)
-    SavepointNested runs fn inside a driver-managed nested transaction (e.g.
-    pgx.Tx.Begin). The child *Session[S] preserves all guards and caches and is
-    closed on return.
 
 func (s *Session[S]) SavepointSQL(ctx context.Context, name string, fn func(context.Context) error) (err error)
-    SavepointSQL runs fn inside a named PostgreSQL SAVEPOINT on the same Tx.
 
 func (s *Session[S]) Scan(ctx context.Context, query string, args []any, dest ...any) error
-    Scan reads a single row on a runner that allows SQL text.
 
 func (s *Session[S]) ScanAuthorized(ctx context.Context, call tabula.AuthorizedStatement, dest ...any) error
-    ScanAuthorized decodes one result of a registered read or write.
 
 func (s *Session[S]) Scope() S
-    Scope returns the session's bound scope value.
 
 func (s *Session[S]) SealOwner(outer any)
-    SealOwner binds this session's owner identity and A4 SessionProof to outer.
 
 func (s *Session[S]) SessionProof() tabula.SessionProof
-    SessionProof returns the instance-bound proof for A4 sealed registries.
 
 func (s *Session[S]) StartObserve(ctx context.Context, query string, args []any) (context.Context, func(int64, error))
-    StartObserve starts a session-level observation span for a driver operation.
 
 func (s *Session[S]) TabulaObserved() tabula.ObserveMask
-    TabulaObserved reports which observability signals this session owns.
 
 func (s *Session[S]) TryLock() error
-    TryLock reserves the underlying transaction lock for a driver-specific
-    operation such as binary COPY. Call Unlock when done.
 
 func (s *Session[S]) Tx() Tx
-    Tx returns the underlying driver Tx adapter for driver packages.
 
 func (s *Session[S]) Unlock()
-    Unlock releases the lock acquired by TryLock.
 
 func (s *Session[S]) Unscoped() bool
-    Unscoped reports whether this session bypasses row-level scope predicates.
 
 func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) (err error)
-    WithinOperation runs fn in an operation savepoint. Its sealed child is
-    the only usable handle until fn returns. Errors and panics roll back the
-    operation; cleanup failure or cancellation discovered after a successful
-    callback prevents the enclosing runner from committing.
 
 type Shared[S any, Sess tabula.Session[S]] struct {
 	// Has unexported fields.
 }
-    Shared exposes scoped and unscoped session handles sharing one transaction.
 
 func (s *Shared[S, Sess]) Scoped(scope S) Sess
-    Scoped returns a scoped session handle sharing this transaction.
 
 func (s *Shared[S, Sess]) Unscoped() Sess
-    Unscoped returns an unscoped session handle sharing this transaction.
 
 type Timeouts struct {
 	Lock              time.Duration
@@ -5132,8 +2968,6 @@ type Timeouts struct {
 	IdleInTransaction time.Duration
 	Transaction       time.Duration
 }
-    Timeouts configures per-runner PostgreSQL transaction-local timeouts and an
-    optional Go context deadline covering the entire attempt.
 
 type Tx interface {
 	Queryer
@@ -5141,18 +2975,12 @@ type Tx interface {
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
 }
-    Tx is the driver-neutral transaction contract.
 
 type UnscopedMode uint8
-    UnscopedMode controls whether a Runner permits unscoped sessions.
 
 const (
-	// UnscopedDenied rejects every unscoped transaction before BEGIN (default).
 	UnscopedDenied UnscopedMode = iota
-	// UnscopedReadOnly permits unscoped reads in READ ONLY transactions or via
-	// an explicitly configured UnscopedReadRole in WithinShared.
 	UnscopedReadOnly
-	// UnscopedReadWrite permits unscoped sessions in read-only and read-write transactions.
 	UnscopedReadWrite
 )
 ```

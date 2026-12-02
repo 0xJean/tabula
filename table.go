@@ -10,9 +10,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// Column is an escape-hatch column of a row type T (TableSpec.Columns): its name
-// and the address of the value that holds it, for a column the db tags do not
-// declare (a legacy conversion, a generated column, or an array wrapper).
 type Column[T any] struct {
 	Name   string
 	Addr   func(*T) any
@@ -20,45 +17,23 @@ type Column[T any] struct {
 	secret bool
 }
 
-// Col declares an escape-hatch column. A field with a db tag cannot also be
-// declared here: tag it db:"-" first.
 func Col[T any](name string, addr func(*T) any) Column[T] { return Column[T]{Name: name, Addr: addr} }
 
-// Once marks a column as written on insert only.
 func (c Column[T]) Once() Column[T] { c.once = true; return c }
 
-// Secret marks a column's values as redacted in statement logs even when
-// LogConfig.Values is ValuesAllowed.
 func (c Column[T]) Secret() Column[T] { c.secret = true; return c }
 
-// TableSpec declares one table of rows T keyed by K: the qualified
-// name, the default order of All/Iter, optional SoftDelete config, and the row
-// type's db tags, read once by Define.
-// Tag options: key, serial, scope, deleted, version, once, json, zero, array, secret.
 type TableSpec[T, K any] struct {
-	// RelationScope declares how a typed query may access this physical table.
-	// A tagged scope column implies ByScopeColumn when this field is zero.
-	// An untagged table needs an explicit ByRLS or Global declaration for typed use.
 	RelationScope RelationScope
 	Name, Order   string
 	Columns       []Column[T]
 	SoftDelete    *SoftDelete
-	// ReadOnly restricts this table to read operations only: no INSERT/UPDATE/DELETE
-	// statements or write privileges are derived, and write methods return ErrReadOnly.
-	ReadOnly bool
-	// AllowDelete opts this table into physical DELETE statements (Delete)
-	// and derives the table-level DELETE privilege for sqlcheck. Cannot combine with ReadOnly.
-	AllowDelete bool
-	// WriteMode restricts derived SQL, privileges and bound operations. An explicit
-	// mode excludes ReadOnly and AllowDelete.
-	WriteMode WriteMode
-	// UpdateColumns limits WriteUpdateOnly to these columns, in descriptor order.
-	// Nil selects every updatable column. A version column must be included.
+	ReadOnly      bool
+	AllowDelete   bool
+	WriteMode     WriteMode
 	UpdateColumns []string
 }
 
-// Table is the compiled handle for a TableSpec. Its column bindings, SQL and
-// access modes are fixed by Define.
 type Table[T, K, S any] struct {
 	descriptor[T, S]
 	relationScope           RelationScope
@@ -69,7 +44,7 @@ type Table[T, K, S any] struct {
 	keys                    []int
 	keyBinders              []func(*K) any
 	keyBuilder              func(*T) K
-	scope, deleted, version int // column index, -1 when absent
+	scope, deleted, version int
 	del                     deleteSpec
 	serial                  bool
 	stmt                    statements
@@ -90,36 +65,29 @@ type statements struct {
 }
 
 type column[T any] struct {
-	name      string
-	fieldName string
-	prefix    string
-	role      planrt.ColumnRole
-	once      bool
-	secret    bool
-	goType    reflect.Type
-	nullable  bool
-	// JSON and array codecs require an explicit catalog type for typed plans.
+	name            string
+	fieldName       string
+	prefix          string
+	role            planrt.ColumnRole
+	once            bool
+	secret          bool
+	goType          reflect.Type
+	nullable        bool
 	needsColumnType bool
 	target          func(*T) any
 	field           func(*T) any
 	wrap            func(any) any
 }
 
-// Definition is one defined table or SQL declaration as Registry.Defined lists it.
 type Definition struct {
-	Name       string
-	Columns    []DefinedColumn
-	Statements map[string]string
-	// Privileges lists grants required by the descriptor itself. A plan
-	// source declares an empty slice, with each plan's grants in StatementShapes.
-	Privileges []DefinedPrivilege
-	// StatementQueries records the owner of each registered SQL or plan variant.
-	StatementQueries map[string]string `json:",omitempty"`
-	// StatementShapes holds verification metadata for each typed or StructSQL variant.
-	StatementShapes map[string]StatementShape `json:",omitempty"`
+	Name             string
+	Columns          []DefinedColumn
+	Statements       map[string]string
+	Privileges       []DefinedPrivilege
+	StatementQueries map[string]string         `json:",omitempty"`
+	StatementShapes  map[string]StatementShape `json:",omitempty"`
 }
 
-// DefinedColumn is one column's metadata for schema and privilege checks.
 type DefinedColumn struct {
 	Name     string
 	GoType   string
@@ -129,8 +97,6 @@ type DefinedColumn struct {
 	Secret   bool
 }
 
-// Define validates spec, derives its fixed statements and column privileges,
-// and records the table in r. Use DefinePlanSource for typed plans alone.
 func Define[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S] {
 	d, err := TryDefine(r, spec)
 	if err != nil {
@@ -140,7 +106,6 @@ func Define[T, K, S any](r *Registry[S], spec TableSpec[T, K]) *Table[T, K, S] {
 	return d
 }
 
-// TryDefine validates spec and returns a compiled table without registering it.
 func TryDefine[T, K, S any](r *Registry[S], spec TableSpec[T, K]) (*Table[T, K, S], error) {
 	return compileTable(r, spec, false)
 }
@@ -469,7 +434,6 @@ func (t *Table[T, K, S]) deriveInsert() {
 		t.stmt.insertPrefix = "INSERT INTO " + t.name + " (" + strings.Join(names, ", ") + ") VALUES "
 		t.stmt.values = t.stmt.insertPrefix + "(" + strings.Join(holders, ", ") + ")"
 	case t.mode == WriteInsertOnly:
-		// Name the serial key so the required column grant is determinate.
 		t.stmt.values = "INSERT INTO " + t.name + " (" + t.cols[t.keys[0]].name + ") VALUES (DEFAULT)"
 	default:
 		t.stmt.values = "INSERT INTO " + t.name + " DEFAULT VALUES"
@@ -483,13 +447,10 @@ func (t *Table[T, K, S]) deriveInsert() {
 	}
 }
 
-// Cols is the comma-separated column list in struct field order.
 func (t *Table[T, K, S]) Cols() string { return t.stmt.columns }
 
-// Insert is the INSERT base without RETURNING. WriteUpdateOnly returns an empty string.
 func (t *Table[T, K, S]) Insert() string { return t.stmt.values }
 
-// InsertColumns returns the columns bound from each input row for INSERT and COPY, in bind order.
 func (t *Table[T, K, S]) InsertColumns() []string {
 	out := make([]string, len(t.stmt.insertColumns))
 	for i, colIdx := range t.stmt.insertColumns {
@@ -498,9 +459,6 @@ func (t *Table[T, K, S]) InsertColumns() []string {
 	return out
 }
 
-// Bind binds the table's fixed CRUD and lifecycle operations to a session.
-// A table registered with DefinePlanSource returns ErrOperationDenied from
-// these operations. Bind its typed plans directly to the session.
 func (t *Table[T, K, S]) Bind(s Session[S]) *Rows[T, K, S] {
 	r := &Rows[T, K, S]{t: t, sessionBinding: bindSession(t.reg, s, false, t.entry != nil)}
 	if t.plansOnly && r.bindErr == nil {
@@ -512,8 +470,6 @@ func (t *Table[T, K, S]) Bind(s Session[S]) *Rows[T, K, S] {
 	return r
 }
 
-// ReadOnly reports whether the declaration permits only reads.
 func (t *Table[T, K, S]) ReadOnly() bool { return t.readOnly }
 
-// AllowsDelete reports whether the table permits physical deletes.
 func (t *Table[T, K, S]) AllowsDelete() bool { return t.allowDelete }

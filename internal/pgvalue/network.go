@@ -1,4 +1,3 @@
-// Package pgvalue encodes PostgreSQL values shared by field and input codecs.
 package pgvalue
 
 import (
@@ -6,8 +5,6 @@ import (
 	"net/netip"
 )
 
-// Network encodes a host address or prefix as PostgreSQL network text.
-// The Go zero value represents SQL NULL.
 func Network[T netip.Addr | netip.Prefix](value T) (any, error) {
 	switch n := any(value).(type) {
 	case netip.Addr:

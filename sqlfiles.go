@@ -9,16 +9,11 @@ import (
 	"strings"
 )
 
-// SQLFiles holds preloaded `.sql` files from an fs.FS (typically embed.FS) so
-// long joins can live in dedicated files and fail at start-up when missing.
 type SQLFiles struct {
 	dir   string
 	files map[string]string
 }
 
-// LoadSQLFiles reads every `.sql` file under dir in fsys (recursively, keyed by
-// slash-separated paths relative to dir). Empty or missing directories return
-// an error.
 func LoadSQLFiles(fsys fs.FS, dir string) (*SQLFiles, error) {
 	if fsys == nil {
 		return nil, errors.New("tabula.LoadSQLFiles: filesystem is required")
@@ -66,7 +61,6 @@ func LoadSQLFiles(fsys fs.FS, dir string) (*SQLFiles, error) {
 	return &SQLFiles{dir: cleanDir, files: loaded}, nil
 }
 
-// MustSQLFiles calls LoadSQLFiles and panics on error at package initialization.
 func MustSQLFiles(fsys fs.FS, dir string) *SQLFiles {
 	sf, err := LoadSQLFiles(fsys, dir)
 	if err != nil {
@@ -75,7 +69,6 @@ func MustSQLFiles(fsys fs.FS, dir string) *SQLFiles {
 	return sf
 }
 
-// Get returns the SQL text for name (relative to dir) and panics if missing.
 func (f *SQLFiles) Get(name string) string {
 	sqlText, ok := f.Lookup(name)
 	if !ok {
@@ -84,7 +77,6 @@ func (f *SQLFiles) Get(name string) string {
 	return sqlText
 }
 
-// Lookup returns the SQL text for name (relative to dir) if present.
 func (f *SQLFiles) Lookup(name string) (string, bool) {
 	if f == nil {
 		return "", false
@@ -93,7 +85,6 @@ func (f *SQLFiles) Lookup(name string) (string, bool) {
 	return sqlText, ok
 }
 
-// Names returns all loaded relative file names in sorted order.
 func (f *SQLFiles) Names() []string {
 	if f == nil {
 		return nil

@@ -1,6 +1,3 @@
-// Package sqlcache provides a bounded, lock-free copy-on-write lookup cache
-// keyed by string backing pointer, length, and an 8-bit tag. Each Cache lives
-// inside its owning struct with no package-level mutable state.
 package sqlcache
 
 import (
@@ -25,8 +22,6 @@ type snapshot struct {
 	count int
 }
 
-// Cache memoizes pure SQL guard decisions for a bounded number of distinct
-// compiled statement strings. Lookups are lock-free and allocation-free.
 type Cache struct {
 	snap atomic.Pointer[snapshot]
 	mu   sync.Mutex
@@ -51,7 +46,6 @@ func (s *snapshot) find(data *byte, n int, tag uint8, key string) (bool, error) 
 	}
 }
 
-// Lookup returns (true, cachedErr) when (tag, key) is cached.
 func (c *Cache) Lookup(tag uint8, key string) (bool, error) {
 	if c == nil {
 		return false, nil
@@ -63,8 +57,6 @@ func (c *Cache) Lookup(tag uint8, key string) (bool, error) {
 	return snap.find(data, len(key), tag, key)
 }
 
-// Store records (tag, key) -> err if capacity permits and returns the canonical
-// stored error (which may come from a concurrent writer for the same key).
 func (c *Cache) Store(tag uint8, key string, err error) error {
 	data := unsafe.StringData(key)
 	if c == nil || data == nil {

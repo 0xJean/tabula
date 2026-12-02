@@ -43,7 +43,7 @@ func TestInventoryDefinitionBinding(t *testing.T) {
 	delete(view.Statements, "list.find")
 	_, err = bind(base, SQLBinding{}, view)
 	require.ErrorContains(t, err, "list.find")
-	view.StatementQueries = nil // A snapshot from before query ownership was recorded.
+	view.StatementQueries = nil
 	_, err = bind(base, SQLBinding{}, view)
 	require.ErrorContains(t, err, "regenerate the snapshot")
 }

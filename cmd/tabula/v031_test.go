@@ -119,7 +119,6 @@ func TestInventoryCLIWithComposedQuerySnapshot(t *testing.T) {
 	require.Contains(t, diag.String(), ids["exists_reader"])
 	require.Contains(t, diag.String(), "records")
 
-	// A snapshot without query ownership fails expansion.
 	noOwner := make([]tabula.ViewDefinition, len(views))
 	for i, v := range views {
 		v.StatementQueries = nil
@@ -165,7 +164,6 @@ func TestCheckLoginRoleCLI_Integration(t *testing.T) {
 	require.Equal(t, 0, code, diag.String())
 	require.Contains(t, out.String(), "passed hygiene checks")
 
-	// Failing case returns exit code 1.
 	out.Reset()
 	diag.Reset()
 	code = run(ctx, []string{"check-login-role", "--dsn", dsn, "--role", login, "--member-of", "other_role", "--schemas", schema}, &out, &diag)

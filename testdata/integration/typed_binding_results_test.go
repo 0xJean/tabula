@@ -20,8 +20,6 @@ import (
 type clockText string
 type offsetClockText string
 
-// A descriptor may register a scanner for the driver's time-of-day result.
-// lib/pq represents 24:00 as midnight on January 2; pgx provides clock text.
 type clockScanner struct {
 	text   *string
 	offset bool

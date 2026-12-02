@@ -9,25 +9,12 @@ import (
 	"strings"
 )
 
-// LoginRoleExpectation configures PostgreSQL login-role hygiene verification
-// (A8). A compliant application login role has LOGIN NOINHERIT, no privileged
-// attributes, exact expected role memberships (the NOLOGIN roles it switches
-// into via SET LOCAL ROLE) with per-grant INHERIT disabled on PostgreSQL 16+,
-// no direct table or column grants, owns no database objects, and cannot CREATE
-// in the selected schemas.
 type LoginRoleExpectation struct {
-	// Role is the PostgreSQL login role name to audit (required).
-	Role string
-	// MemberOf is the exact set of roles that Role is allowed to be a direct
-	// member of.
+	Role     string
 	MemberOf []string
-	// Schemas lists the schemas where Role must not have CREATE privilege.
-	// Defaults to ["public"] when empty.
-	Schemas []string
+	Schemas  []string
 }
 
-// CheckLoginRole audits exp.Role on db and returns sorted human-readable
-// violation lines. An empty slice indicates a compliant login role.
 func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) ([]string, error) {
 	if strings.TrimSpace(exp.Role) == "" {
 		return nil, errors.New("sqlcheck.CheckLoginRole: Role is required")
@@ -79,7 +66,6 @@ func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) (
 			}
 		}
 
-		// 1. Exact direct role memberships (and PG 16+ per-membership inherit_option).
 		var hasInheritOption bool
 		if err := tx.QueryRowContext(ctx, `
 			SELECT EXISTS (
@@ -123,7 +109,6 @@ func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) (
 			}
 		}
 
-		// 2. Direct table/view/materialized-view/foreign-table and column privileges.
 		type directGrant struct{ schema, rel, col, priv string }
 		grants, err := readRows(ctx, tx, `
 			SELECT n.nspname, c.relname, '', a.privilege_type
@@ -160,7 +145,6 @@ func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) (
 			}
 		}
 
-		// 3. Owns no database objects (relations, schemas, routines, custom types, current database).
 		type ownedObj struct{ kind, name string }
 		owned, err := readRows(ctx, tx, `
 			SELECT 'relation', n.nspname || '.' || c.relname
@@ -203,7 +187,6 @@ func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) (
 			failures = append(failures, fmt.Sprintf("role %s: owns %s %s", exp.Role, o.kind, o.name))
 		}
 
-		// 4. Cannot CREATE in selected schemas.
 		type schemaCheck struct {
 			name      string
 			exists    bool

@@ -11,7 +11,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Property test for counterexample C3: case-insensitive ManagedVars deduplication prevents ScopeVars/ContextVars overwrite.
 func TestPropertyBug_C3_CaseInsensitiveManagedVars(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xc30001, 0xc30002))
 	flipCase := func(s string) string {
@@ -38,7 +37,6 @@ func TestPropertyBug_C3_CaseInsensitiveManagedVars(t *testing.T) {
 	}
 }
 
-// Property test for statementLock & operationLease state-machine mutual exclusion and fail-closed poison.
 func TestPropertyBug_919d42f_396fe6d_SessionLockStateMachine(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0x919d42f, 0x396fe6d))
 	for trial := range 200 {

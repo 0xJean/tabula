@@ -176,8 +176,6 @@ func compileWriteFamily[T, S any](owner *descriptor[T, S], indexes []int, name s
 	return family, nil
 }
 
-// --- writeDeclaration Compilation ---
-
 func (n writeDeclaration) queryDeclaredFields() []queryResultField {
 	return (ReadSelect{project: n.returning}).queryDeclaredFields()
 }
@@ -356,8 +354,6 @@ func (n writeDeclaration) recordTarget(c *typedCompiler, field *fieldRef) error 
 	c.hasSecret = c.hasSecret || field.secret
 	return nil
 }
-
-// --- INSERT Rendering ---
 
 func (n writeDeclaration) renderInsert(ctx *statementContext, meta *tabula.StatementShape) (string, error) {
 	c := ctx.compiler
@@ -556,8 +552,6 @@ func (n writeDeclaration) renderInsertSelect(ctx *statementContext, columns []*f
 	return "SELECT " + strings.Join(parts, ", ") + " FROM (" + result.sql + `) AS "@insert"`, nil
 }
 
-// --- ON CONFLICT & Partial Index Predicate Rendering ---
-
 func (n writeDeclaration) renderConflict(c *typedCompiler, meta *tabula.StatementShape) (string, error) {
 	a := n.conflict
 	if a.mode == "" {
@@ -641,9 +635,6 @@ func (n writeDeclaration) conflictTarget(c *typedCompiler) (string, tabula.Confl
 	return text, req, nil
 }
 
-// renderIndexPredicate validates and renders a partial-index inference
-// predicate. Only non-secret target columns, Lit constants, native comparisons,
-// IS NULL/IS NOT NULL/IS TRUE/IS FALSE, AND, OR and NOT are admitted.
 func renderIndexPredicate(c *typedCompiler, target *occurrence, pred Pred) (string, error) {
 	if err := checkRowBool(pred); err != nil {
 		return "", fmt.Errorf("tabula: undeclared index predicate")
@@ -725,8 +716,6 @@ func renderIndexBoolList(c *typedCompiler, target *occurrence, terms []Pred, sep
 	}
 	return "(" + strings.Join(parts, sep) + ")", nil
 }
-
-// --- UPDATE / DELETE Rendering & Write Match Proofs ---
 
 func (n writeDeclaration) renderMutation(ctx *statementContext, meta *tabula.StatementShape) (string, error) {
 	if len(n.where) == 0 && !n.all {
@@ -962,8 +951,6 @@ func writeEqualities(part expressionPart) [][2]expressionPart {
 	return nil
 }
 
-// Only expressions and real read sources contribute SELECT, never an overwritten
-// target or an effect-only common table from the shared physical source walk.
 func writeReadRequirements(c *typedCompiler, meta tabula.StatementShape) tabula.StatementShape {
 	for _, table := range slices.SortedFunc(maps.Keys(c.selectCols), func(a, b physicalName) int {
 		return strings.Compare(a.SQL(), b.SQL())

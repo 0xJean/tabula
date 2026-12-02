@@ -8,14 +8,6 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// SessionGuardConfig selects prohibited session operations. The constructor
-// copies GUC name prefixes such as "scope.", "session." and "local." and matches
-// them case-insensitively. Dynamic set_config keys are rejected whenever a
-// namespace is protected. ForbidVariableReads additionally rejects reading the
-// protected namespaces: current_setting with a protected or non-literal key,
-// SHOW of a protected name or SHOW ALL, and reads of the pg_settings view.
-// A result column may be named pg_settings. ForbidVariableReads requires at
-// least one VariablePrefixes entry.
 type SessionGuardConfig struct {
 	VariablePrefixes           []string
 	ForbidRole                 bool
@@ -24,13 +16,6 @@ type SessionGuardConfig struct {
 	ForbidVariableReads        bool
 }
 
-// NewSessionGuard compiles an application GuardQuery for trusted adapter SQL.
-// RESET ALL, DISCARD ALL, and transaction-ending commands (COMMIT, END, ABORT,
-// non-savepoint ROLLBACK, PREPARE TRANSACTION) are rejected whenever the guard
-// protects role, session-authorization, or variable state. Any active
-// restriction rejects anonymous DO blocks, Unicode-escaped identifiers and
-// UPDATE of pg_settings, which PostgreSQL applies as SET. A zero config
-// permits all statements.
 func NewSessionGuard(cfg SessionGuardConfig) (func(string) error, error) {
 	prefixes := slices.Clone(cfg.VariablePrefixes)
 	for i, p := range prefixes {
@@ -111,8 +96,6 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 	}
 	start := true
 	for i, tok := range t {
-		// The server decodes Unicode-escaped identifiers with an optional
-		// UESCAPE clause. Require ordinary identifiers on guarded SQL.
 		if g.restricted && tok == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "u&"}) {
 			return fmt.Errorf("%w: escaped identifier", ErrForbiddenStatement)
 		}
@@ -126,7 +109,6 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 				return fmt.Errorf("%w: set_config", ErrForbiddenStatement)
 			}
 		}
-		// UPDATE pg_settings is applied by PostgreSQL as set_config.
 		if g.restricted && at(i) == "update" && settingsRelation(t, i+1) {
 			return fmt.Errorf("%w: pg_settings update", ErrForbiddenStatement)
 		}
@@ -205,9 +187,6 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 	return nil
 }
 
-// readsSettingsView permits output labels but conservatively rejects other
-// uses of the catalog name. Scan each query level separately: a nested FROM
-// belongs to the inner query and a comma in a FROM list stays in that list.
 func readsSettingsView(t []pgstmt.Token) bool {
 	hasCandidate := false
 	for _, tok := range t {
@@ -248,8 +227,6 @@ func readsSettingsView(t []pgstmt.Token) bool {
 		case pgstmt.Token{Kind: pgstmt.Word, Text: "select"}:
 			targets = startsSelectList(t[:i])
 		case pgstmt.Token{Kind: pgstmt.Word, Text: "by"}:
-			// ORDER and GROUP are reserved keywords except in identifier
-			// positions such as a qualified name or an explicit label.
 			if prev.Kind == pgstmt.Word && (prev.Text == "order" || prev.Text == "group") {
 				targets = i < 2 || t[i-2] != (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) &&
 					t[i-2] != (pgstmt.Token{Kind: pgstmt.Word, Text: "as"})
@@ -282,7 +259,6 @@ func startsSelectList(before []pgstmt.Token) bool {
 	return prev.Kind == pgstmt.Word && (prev.Text == "union" || prev.Text == "intersect" || prev.Text == "except")
 }
 
-// SET SESSION CHARACTERISTICS can combine access mode with isolation clauses.
 func setsAccessMode(options []pgstmt.Token) bool {
 	for i, tok := range options {
 		if tok == (pgstmt.Token{Kind: pgstmt.Symbol, Text: ";"}) {
@@ -296,8 +272,6 @@ func setsAccessMode(options []pgstmt.Token) bool {
 	return false
 }
 
-// A SET modifier precedes a separate name. A dot after LOCAL or SESSION
-// continues the parameter name, even with intervening whitespace or comments.
 func hasSetModifier(args []pgstmt.Token) bool {
 	if len(args) < 2 || args[1].Kind != pgstmt.Word && args[1].Kind != pgstmt.Quoted {
 		return false
@@ -306,7 +280,6 @@ func hasSetModifier(args []pgstmt.Token) bool {
 	case pgstmt.Token{Kind: pgstmt.Word, Text: "local"}:
 		return true
 	case pgstmt.Token{Kind: pgstmt.Word, Text: "session"}:
-		// Leave the two keywords of SET SESSION AUTHORIZATION together.
 		return args[1] != (pgstmt.Token{Kind: pgstmt.Word, Text: "authorization"})
 	}
 	return false
@@ -322,9 +295,6 @@ func protectedVariable(prefixes []string, name string) bool {
 	return false
 }
 
-// settingsRelation reports whether t[j:] names the pg_settings view, optionally
-// after ONLY and qualified as pg_catalog. Unquoted words are already folded;
-// a quoted name must match exactly, as PostgreSQL resolves it.
 func settingsRelation(t []pgstmt.Token, j int) bool {
 	name := func(k int) string {
 		if k < len(t) && (t[k].Kind == pgstmt.Word || t[k].Kind == pgstmt.Quoted) {

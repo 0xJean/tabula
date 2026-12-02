@@ -68,7 +68,6 @@ GRANT SELECT(id), UPDATE(rank) ON ` + schema + ".items TO " + role)
 				rows, err := decodeFailure.Bind(s).All(ctx, tplan.BindValue(value, int32(10)))
 				require.Error(t, err)
 				require.Nil(t, rows)
-				// Returning a handled client error must not commit the successful UPDATE.
 				return nil
 			}))
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".items WHERE rank=7").Scan(&count))

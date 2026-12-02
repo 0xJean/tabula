@@ -12,19 +12,14 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Expr is a typed expression assembled from descriptor fields and inputs.
 type Expr[V any] struct {
 	part     expressionPart
 	kind     tabula.PGType[V]
 	nullable bool
 }
 
-// Pred is an Expr[bool] and can be passed directly to Project. A nullable
-// predicate projects SQL UNKNOWN as NULL and follows three-valued logic in WHERE.
 type Pred = Expr[bool]
 
-// Scalar is a declared typed expression in a heterogeneous argument list.
-// Its PostgreSQL type, input codec and relation identity stay attached to it.
 type Scalar interface {
 	scalarOperand() scalarOperand
 }
@@ -47,8 +42,6 @@ type expressionPart interface {
 	render(*typedCompiler) (string, error)
 }
 
-// expressionTraits describes SQL structure independently of a renderer's slot
-// numbering. identity includes the closed overload, type and grammar options.
 type expressionTraits struct {
 	identity  string
 	children  []expressionPart
@@ -71,7 +64,6 @@ type describedExpression interface {
 	nullableAfterJoin(map[*occurrence]bool) bool
 }
 
-// expressionStructure covers every AST node so walkers share one traversal.
 func expressionStructure(p expressionPart) (expressionTraits, bool) {
 	var t expressionTraits
 	switch n := p.(type) {
@@ -117,8 +109,6 @@ func predicateParts(terms []Pred) []expressionPart {
 	return parts
 }
 
-// walkExpr visits p and every structural child in pre-order. Returning a
-// non-nil error stops traversal immediately.
 func walkExpr(p expressionPart, fn func(expressionPart, expressionTraits) error) error {
 	traits, ok := expressionStructure(p)
 	if !ok {
@@ -135,7 +125,6 @@ func walkExpr(p expressionPart, fn func(expressionPart, expressionTraits) error)
 	return nil
 }
 
-// anyExpr reports whether fn matches p or any structural descendant.
 func anyExpr(p expressionPart, fn func(expressionPart, expressionTraits) bool) bool {
 	traits, ok := expressionStructure(p)
 	if !ok {
@@ -158,7 +147,7 @@ func sameExpression(a, b expressionPart) bool {
 		right, ok := b.(queryResultRef)
 		return ok && left.source == right.source && left.id == right.id
 	case queryExpression:
-		return false // Independent queries are not an expression equality proof.
+		return false
 	case *fieldRef:
 		right, ok := b.(*fieldRef)
 		return ok && left != nil && right != nil && left.source == right.source &&
@@ -176,8 +165,6 @@ func sameExpression(a, b expressionPart) bool {
 		slices.EqualFunc(left.children, right.children, sameExpression)
 }
 
-// repeatableExpression excludes clocks, session-dependent operations and
-// volatile calls at any depth in an ordering or result-key proof.
 func repeatableExpression(p expressionPart) bool {
 	return walkExpr(p, func(_ expressionPart, t expressionTraits) error {
 		if t.stability != expressionImmutable {
@@ -213,7 +200,7 @@ type typedCompiler struct {
 	inputPrefix    string
 	inputAliases   map[*typedInput]*typedInput
 	querySerial    int
-	sources        map[*occurrence]bool // true after rendering the occurrence's scope predicate
+	sources        map[*occurrence]bool
 	from           []*occurrence
 	params         *parameterLayout
 	reads          map[physicalColumn]catalogType
@@ -224,8 +211,6 @@ type typedCompiler struct {
 	conflictTarget *occurrence
 }
 
-// requireNative records the exact pg_proc identity selected by a closed
-// expression overload, including polymorphic identities when applicable.
 func (c *typedCompiler) requireNative(signature string) {
 	if c.functions == nil {
 		c.functions = make(map[string]bool)
@@ -264,8 +249,6 @@ func (c *typedCompiler) queryAlias() string {
 	return alias
 }
 
-// scopePredicate emits only the declared occurrence's scope condition. A
-// database-enforced or global relation never reserves a session parameter.
 func (c *typedCompiler) scopePredicate(src *occurrence, kind catalogType) (string, error) {
 	if _, ok := c.sources[src]; !ok {
 		return "", fmt.Errorf("tabula: undeclared scope occurrence")
@@ -295,8 +278,6 @@ func (c *typedCompiler) scopePredicate(src *occurrence, kind catalogType) (strin
 	return "(" + typedQuote(alias) + "." + typedQuote(src.scopeColumn) + " " + op + " " + kind.Cast("$1") + ")", nil
 }
 
-// readRequirements records each physical table once, even if two aliases
-// refer to it. Ordered output makes the snapshot independent of map iteration.
 func (c *typedCompiler) readRequirements() (tabula.StatementShape, error) {
 	var s tabula.StatementShape
 	s.Effects = tabula.EffectRead
@@ -322,7 +303,6 @@ func (c *typedCompiler) readRequirements() (tabula.StatementShape, error) {
 	return s, nil
 }
 
-// Expr references this column on its declaring occurrence.
 func (f Field[V]) Expr() Expr[V] {
 	if f.ref == nil {
 		return Expr[V]{}
@@ -362,7 +342,6 @@ func (f *fieldRef) render(c *typedCompiler) (string, error) {
 	return typedQuote(alias) + "." + typedQuote(f.name), nil
 }
 
-// Expr references a bound value. Its value never enters the SQL text.
 func (s Slot[V]) Expr() Expr[V] {
 	if s.input == nil {
 		return Expr[V]{}
@@ -451,42 +430,32 @@ func typedComparison[V any](op string, left, right Expr[V], nullable bool) Pred 
 	return Pred{comparison{op, left.part, right.part, sameSQLType(typeID(left.kind), typeID(right.kind)), typeID(left.kind)}, Bool(), nullable}
 }
 
-// Eq compares two expressions of the same PostgreSQL type.
 func Eq[V any](left, right Expr[V]) Pred {
 	return typedComparison("=", left, right, left.nullable || right.nullable)
 }
 
-// Ne compares two expressions for inequality.
 func Ne[V any](a, b Expr[V]) Pred { return typedComparison("<>", a, b, a.nullable || b.nullable) }
 
-// Lt compares two expressions using PostgreSQL less-than semantics.
 func Lt[V any](a, b Expr[V]) Pred { return typedComparison("<", a, b, a.nullable || b.nullable) }
 
-// Le compares two expressions using PostgreSQL less-than-or-equal semantics.
 func Le[V any](a, b Expr[V]) Pred { return typedComparison("<=", a, b, a.nullable || b.nullable) }
 
-// Gt compares two expressions using PostgreSQL greater-than semantics.
 func Gt[V any](a, b Expr[V]) Pred { return typedComparison(">", a, b, a.nullable || b.nullable) }
 
-// Ge compares two expressions using PostgreSQL greater-than-or-equal semantics.
 func Ge[V any](a, b Expr[V]) Pred { return typedComparison(">=", a, b, a.nullable || b.nullable) }
 
-// IsNotDistinct compares values using PostgreSQL's null-safe equality.
 func IsNotDistinct[V any](left, right Expr[V]) Pred {
 	return typedComparison("IS NOT DISTINCT FROM", left, right, false)
 }
 
-// IsDistinct compares values using PostgreSQL's null-safe inequality.
 func IsDistinct[V any](left, right Expr[V]) Pred {
 	return typedComparison("IS DISTINCT FROM", left, right, false)
 }
 
-// Like matches a PostgreSQL string pattern.
 func Like[V, P ~string](value Expr[V], pattern Expr[P]) Pred {
 	return matchPattern("LIKE", value, pattern)
 }
 
-// ILike matches a string pattern case-insensitively using PostgreSQL's locale.
 func ILike[V, P ~string](value Expr[V], pattern Expr[P]) Pred {
 	return matchPattern("ILIKE", value, pattern)
 }
@@ -500,7 +469,6 @@ func matchPattern[V, P ~string](op string, value Expr[V], pattern Expr[P]) Pred 
 
 type conjunction []Pred
 
-// And combines two or more typed predicates in declaration order.
 func And(first, second Pred, rest ...Pred) Pred {
 	terms := slices.Concat([]Pred{first, second}, rest)
 	return Pred{conjunction(terms), Bool(), slices.ContainsFunc(terms, func(p Pred) bool { return p.nullable })}
@@ -512,7 +480,6 @@ func (terms conjunction) render(c *typedCompiler) (string, error) {
 
 type rowOr []Pred
 
-// Or combines predicates in declaration order with SQL three-valued logic.
 func Or(first, second Pred, rest ...Pred) Pred {
 	terms := slices.Concat([]Pred{first, second}, rest)
 	return Pred{rowOr(terms), Bool(), slices.ContainsFunc(terms, func(p Pred) bool { return p.nullable })}
@@ -536,7 +503,6 @@ func renderBoolList(c *typedCompiler, terms []Pred, sep string) (string, error) 
 
 type rowNot struct{ term Pred }
 
-// Not negates a PostgreSQL boolean, preserving SQL NULL.
 func Not(p Pred) Pred { return Pred{rowNot{p}, Bool(), p.nullable} }
 
 func (v rowNot) render(c *typedCompiler) (string, error) {
@@ -549,10 +515,8 @@ type rowNull struct {
 	not   bool
 }
 
-// IsNull tests SQL NULL and always returns a non-null boolean.
 func IsNull[V any](v Expr[V]) Pred { return Pred{rowNull{value: v.part}, Bool(), false} }
 
-// IsNotNull tests non-NULL and always returns a non-null boolean.
 func IsNotNull[V any](v Expr[V]) Pred { return Pred{rowNull{value: v.part, not: true}, Bool(), false} }
 
 func (v rowNull) render(c *typedCompiler) (string, error) {
@@ -573,12 +537,10 @@ type rowBoolTest struct {
 	op    string
 }
 
-// IsTrue tests a boolean expression for TRUE (never returns NULL).
 func IsTrue(v Expr[bool]) Pred {
 	return Pred{rowBoolTest{v.part, typeID(v.kind), "IS TRUE"}, Bool(), false}
 }
 
-// IsFalse tests a boolean expression for FALSE (never returns NULL).
 func IsFalse(v Expr[bool]) Pred {
 	return Pred{rowBoolTest{v.part, typeID(v.kind), "IS FALSE"}, Bool(), false}
 }
@@ -591,8 +553,6 @@ func (v rowBoolTest) render(c *typedCompiler) (string, error) {
 	return "(" + part + " " + v.op + ")", err
 }
 
-// In tests membership in a nonempty, fixed list of typed expressions. Use Any
-// with an array input when the list length varies between calls.
 func In[V any](value, first Expr[V], rest ...Expr[V]) Pred {
 	list := membership{value: value.part, valid: sameSQLType(typeID(value.kind), typeID(first.kind)), members: []expressionPart{first.part}}
 	nullable := value.nullable || first.nullable
@@ -604,8 +564,6 @@ func In[V any](value, first Expr[V], rest ...Expr[V]) Pred {
 	return Pred{list, Bool(), nullable}
 }
 
-// Any tests equality with any element of a PostgreSQL array declared with
-// ArrayOf. An empty array yields false and a NULL array yields NULL.
 func Any[V any](value Expr[V], array Expr[[]V]) Pred {
 	element := typeID(array.kind).Element
 	return Pred{membership{value: value.part, members: []expressionPart{array.part}, array: true,
@@ -643,19 +601,12 @@ func (v membership) render(c *typedCompiler) (string, error) {
 	return "(" + left + " IN (" + strings.Join(items, ", ") + "))", nil
 }
 
-// schemaLiteral is a fixed schema constant legal exclusively inside
-// ConflictTarget.WhereIndex for partial-index inference. Runtime values must
-// always bind through Slot / Input.
 type schemaLiteral struct {
 	kind    catalogType
 	literal string
 	err     error
 }
 
-// Lit declares a fixed schema constant for ON CONFLICT partial-index inference
-// (ConflictTarget.WhereIndex). Only reviewed native int2/int4/int8, bool, and
-// text/varchar values without custom encoders are accepted. Using Lit in a
-// runtime query or write expression fails at declaration time.
 func Lit[V any](kind tabula.PGType[V], value V) Expr[V] {
 	id := typeID(kind)
 	lit, err := encodeSchemaLiteral(id, value)
@@ -696,7 +647,6 @@ func encodeSchemaLiteral(kind catalogType, value any) (string, error) {
 		}
 	case "text", "varchar":
 		if v.Kind() == reflect.String && utf8.ValidString(v.String()) && !strings.ContainsRune(v.String(), 0) {
-			// Explicit escape string is independent of standard_conforming_strings.
 			literal = "E'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(v.String()) + "'"
 		}
 	}
@@ -774,7 +724,6 @@ func checkPhaseExpr(p expressionPart, visit func(expressionPart) error, windows 
 	return nil
 }
 
-// nullExtended reports whether a LEFT JOIN introduces additional NULLs.
 func nullExtended(part expressionPart, outer map[*occurrence]bool) bool {
 	if len(outer) == 0 {
 		return false

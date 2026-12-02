@@ -21,10 +21,6 @@ type operationLease struct {
 
 type operationFailure struct{ err error }
 
-// WithinOperation runs fn in an operation savepoint. Its sealed child is the
-// only usable handle until fn returns. Errors and panics roll back the operation;
-// cleanup failure or cancellation discovered after a successful callback prevents
-// the enclosing runner from committing.
 func (s *Session[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) (err error) {
 	if s == nil {
 		return tabula.ErrSessionClosed
@@ -141,8 +137,6 @@ func (s *Session[S]) finishOperation(ctx context.Context, name string, lease *op
 	return err
 }
 
-// WithinOperation delegates to the guarded transaction handle. The operation
-// callback receives a guarded child without a raw transaction escape.
 func (s *RawSession[S]) WithinOperation(ctx context.Context, fn func(context.Context, tabula.Session[S]) error) error {
 	if s == nil || s.sess == nil {
 		return tabula.ErrSessionClosed
@@ -176,8 +170,6 @@ func (m *statementLock) operationError() error {
 	return nil
 }
 
-// abandonOperations invalidates unfinished descendants at a transaction or
-// public savepoint boundary. The caller holds the transaction lock.
 func (m *statementLock) abandonOperations(parent *operationLease) {
 	if m.operation == parent {
 		return

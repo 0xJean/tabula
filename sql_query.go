@@ -19,7 +19,7 @@ type compiledSQLPlan[Args, S any] struct {
 	entry       *registration
 	shape       *planrt.CompiledShape
 	args        *compiledSQLArgs[Args]
-	paramOrder  []sqlParamSlot // ordered $1..$n
+	paramOrder  []sqlParamSlot
 	paramSecret []bool
 	scope       resolvedSQLScope
 	meta        stmtMeta
@@ -28,7 +28,7 @@ type compiledSQLPlan[Args, S any] struct {
 type sqlParamSlot struct {
 	name     string
 	isScope  bool
-	fieldIdx int // index into compiledSQLArgs.fields when !isScope
+	fieldIdx int
 	secret   bool
 }
 
@@ -207,17 +207,11 @@ func prepareSQLStmt[Args, S any](plan *compiledSQLPlan[Args, S], binding *sessio
 	return binding.authorize(plan.shape, method, values, secret, plan.meta, plan.scope.mode == scopeParam)
 }
 
-// SQLQuery is a compiled, registered read-only named-parameter SQL query
-// scanning results into Row and binding parameters from Args.
 type SQLQuery[Row, Args, S any] struct {
 	plan *compiledSQLPlan[Args, S]
 	row  *descriptor[Row, S]
 }
 
-// DefineSQL validates and registers a read-only named-parameter SQL query on r.
-// It accepts SELECT, WITH ... SELECT, VALUES, and row-locking SELECT ... FOR
-// UPDATE/SHARE (automatically marking EffectRowLock), and rejects writes and
-// modifying CTEs. Panics on declaration mistakes at initialization.
 func DefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) *SQLQuery[Row, Args, S] {
 	q, err := TryDefineSQL[Row, Args](r, spec)
 	if err != nil {
@@ -226,8 +220,6 @@ func DefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) *SQLQuery[Row, Ar
 	return q
 }
 
-// TryDefineSQL validates and atomically registers a read-only named-parameter
-// SQL query on r, publishing nothing on error.
 func TryDefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLQuery[Row, Args, S], error) {
 	plan, rowDesc, err := compileSQLRowStmt[Row, Args](r, spec, sqlKindRead, "DefineSQL")
 	if err != nil {
@@ -236,16 +228,12 @@ func TryDefineSQL[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLQuery[Row
 	return &SQLQuery[Row, Args, S]{plan: plan, row: rowDesc}, nil
 }
 
-// Name returns the registered declaration name.
 func (q *SQLQuery[Row, Args, S]) Name() string { return q.plan.name }
 
-// SQL returns the compiled positional PostgreSQL SQL ($1..$n).
 func (q *SQLQuery[Row, Args, S]) SQL() string { return q.plan.shape.SQL }
 
-// Definition returns a deep copy of the registered Definition for sqlcheck.
 func (q *SQLQuery[Row, Args, S]) Definition() Definition { return q.plan.definition() }
 
-// Bind attaches this query to an authorized session from the owning Registry.
 func (q *SQLQuery[Row, Args, S]) Bind(s Session[S]) *BoundSQLQuery[Row, Args, S] {
 	if q == nil || q.plan == nil {
 		return &BoundSQLQuery[Row, Args, S]{binding: sessionBinding[S]{bindErr: ErrStatementAuthority}}
@@ -253,13 +241,11 @@ func (q *SQLQuery[Row, Args, S]) Bind(s Session[S]) *BoundSQLQuery[Row, Args, S]
 	return &BoundSQLQuery[Row, Args, S]{q: q, binding: bindSession(q.plan.reg, s, true, true)}
 }
 
-// BoundSQLQuery executes a registered SQLQuery on one authorized session.
 type BoundSQLQuery[Row, Args, S any] struct {
 	q       *SQLQuery[Row, Args, S]
 	binding sessionBinding[S]
 }
 
-// WithLogger returns a handle with a per-binding logger override.
 func (b *BoundSQLQuery[Row, Args, S]) WithLogger(logger *slog.Logger) *BoundSQLQuery[Row, Args, S] {
 	clone := *b
 	clone.binding.logger = logger
@@ -273,7 +259,6 @@ func (b *BoundSQLQuery[Row, Args, S]) prepare(args *Args) (AuthorizedStatement, 
 	return prepareSQLStmt(b.q.plan, &b.binding, args, CallEach)
 }
 
-// One returns the single matching row, ErrNotFound on 0 rows, or ErrMultipleRows on >1 rows.
 func (b *BoundSQLQuery[Row, Args, S]) One(ctx context.Context, args Args) (Row, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -284,8 +269,6 @@ func (b *BoundSQLQuery[Row, Args, S]) One(ctx context.Context, args Args) (Row, 
 	return row, err
 }
 
-// MaybeOne returns the single matching row and true, (zero, false, nil) on 0 rows,
-// or ErrMultipleRows on >1 rows.
 func (b *BoundSQLQuery[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (Row, bool, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -295,7 +278,6 @@ func (b *BoundSQLQuery[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (
 	return execSQLOne(ctx, &b.binding, b.q.row, b.q.plan.name, b.q.plan.meta, call, true)
 }
 
-// First returns the first matching row and true, or (zero, false, nil) on 0 rows.
 func (b *BoundSQLQuery[Row, Args, S]) First(ctx context.Context, args Args) (Row, bool, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -305,7 +287,6 @@ func (b *BoundSQLQuery[Row, Args, S]) First(ctx context.Context, args Args) (Row
 	return execSQLFirst(ctx, &b.binding, b.q.row, b.q.plan.name, b.q.plan.meta, call)
 }
 
-// All decodes and returns all matching rows.
 func (b *BoundSQLQuery[Row, Args, S]) All(ctx context.Context, args Args) ([]Row, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -314,7 +295,6 @@ func (b *BoundSQLQuery[Row, Args, S]) All(ctx context.Context, args Args) ([]Row
 	return execSQLAll(ctx, &b.binding, b.q.row, b.q.plan.name, "all", b.q.plan.meta, call)
 }
 
-// Each streams every matching row to fn, stopping on the first error returned by fn.
 func (b *BoundSQLQuery[Row, Args, S]) Each(ctx context.Context, args Args, fn func(Row) error) error {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -323,7 +303,6 @@ func (b *BoundSQLQuery[Row, Args, S]) Each(ctx context.Context, args Args, fn fu
 	return execSQLEach(ctx, &b.binding, b.q.row, b.q.plan.name, "each", b.q.plan.meta, call, fn)
 }
 
-// Iter streams matching rows via range-over-func. Breaking the range closes the cursor.
 func (b *BoundSQLQuery[Row, Args, S]) Iter(ctx context.Context, args Args) iter.Seq2[Row, error] {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -332,17 +311,11 @@ func (b *BoundSQLQuery[Row, Args, S]) Iter(ctx context.Context, args Args) iter.
 	return execSQLIter(ctx, &b.binding, b.q.row, b.q.plan.name, "iter", b.q.plan.meta, call)
 }
 
-// SQLExec is a compiled, registered row-count-only named-parameter SQL mutation
-// (or explicit transaction-level advisory lock) binding parameters from Args.
 type SQLExec[Args, S any] struct {
 	plan         *compiledSQLPlan[Args, S]
 	advisoryLock bool
 }
 
-// DefineSQLExec validates and registers a non-returning write statement
-// (INSERT, UPDATE, DELETE, MERGE, or modifying CTE without top-level RETURNING)
-// or an explicit AdvisoryLock transaction-level advisory lock call on r.
-// Panics on declaration mistakes at initialization.
 func DefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) *SQLExec[Args, S] {
 	q, err := TryDefineSQLExec[Args](r, spec)
 	if err != nil {
@@ -351,8 +324,6 @@ func DefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) *SQLExec[Args, S] 
 	return q
 }
 
-// TryDefineSQLExec validates and atomically registers a non-returning write or
-// transaction-level advisory lock on r, publishing nothing on error.
 func TryDefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) (*SQLExec[Args, S], error) {
 	plan, err := compileSQLPlan[Args](r, spec, sqlKindExec, "DefineSQLExec", nil, nil)
 	if err != nil {
@@ -361,16 +332,12 @@ func TryDefineSQLExec[Args, S any](r *Registry[S], spec SQLSpec) (*SQLExec[Args,
 	return &SQLExec[Args, S]{plan: plan, advisoryLock: spec.AdvisoryLock}, nil
 }
 
-// Name returns the registered declaration name.
 func (q *SQLExec[Args, S]) Name() string { return q.plan.name }
 
-// SQL returns the compiled positional PostgreSQL SQL ($1..$n).
 func (q *SQLExec[Args, S]) SQL() string { return q.plan.shape.SQL }
 
-// Definition returns a deep copy of the registered Definition for sqlcheck.
 func (q *SQLExec[Args, S]) Definition() Definition { return q.plan.definition() }
 
-// Bind attaches this statement to an authorized session from the owning Registry.
 func (q *SQLExec[Args, S]) Bind(s Session[S]) *BoundSQLExec[Args, S] {
 	if q == nil || q.plan == nil {
 		return &BoundSQLExec[Args, S]{binding: sessionBinding[S]{bindErr: ErrStatementAuthority}}
@@ -378,20 +345,17 @@ func (q *SQLExec[Args, S]) Bind(s Session[S]) *BoundSQLExec[Args, S] {
 	return &BoundSQLExec[Args, S]{q: q, binding: bindSession(q.plan.reg, s, true, true)}
 }
 
-// BoundSQLExec executes a registered SQLExec on one authorized session.
 type BoundSQLExec[Args, S any] struct {
 	q       *SQLExec[Args, S]
 	binding sessionBinding[S]
 }
 
-// WithLogger returns a handle with a per-binding logger override.
 func (b *BoundSQLExec[Args, S]) WithLogger(logger *slog.Logger) *BoundSQLExec[Args, S] {
 	clone := *b
 	clone.binding.logger = logger
 	return &clone
 }
 
-// Exec executes the statement and returns the affected row count.
 func (b *BoundSQLExec[Args, S]) Exec(ctx context.Context, args Args) (int64, error) {
 	if b == nil || b.q == nil {
 		return 0, ErrStatementAuthority
@@ -419,16 +383,11 @@ func (b *BoundSQLExec[Args, S]) Exec(ctx context.Context, args Args) (int64, err
 	})
 }
 
-// SQLReturning is a compiled, registered row-returning named-parameter SQL
-// write (INSERT/UPDATE/DELETE/MERGE ... RETURNING ... or a modifying CTE
-// returning rows) scanning results into Row and binding parameters from Args.
 type SQLReturning[Row, Args, S any] struct {
 	plan *compiledSQLPlan[Args, S]
 	row  *descriptor[Row, S]
 }
 
-// DefineSQLReturning validates and registers a returning write statement on r.
-// Panics on declaration mistakes at initialization.
 func DefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) *SQLReturning[Row, Args, S] {
 	q, err := TryDefineSQLReturning[Row, Args](r, spec)
 	if err != nil {
@@ -437,8 +396,6 @@ func DefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) *SQLRetu
 	return q
 }
 
-// TryDefineSQLReturning validates and atomically registers a returning write
-// statement on r, publishing nothing on error.
 func TryDefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQLReturning[Row, Args, S], error) {
 	plan, rowDesc, err := compileSQLRowStmt[Row, Args](r, spec, sqlKindReturning, "DefineSQLReturning")
 	if err != nil {
@@ -447,16 +404,12 @@ func TryDefineSQLReturning[Row, Args, S any](r *Registry[S], spec SQLSpec) (*SQL
 	return &SQLReturning[Row, Args, S]{plan: plan, row: rowDesc}, nil
 }
 
-// Name returns the registered declaration name.
 func (q *SQLReturning[Row, Args, S]) Name() string { return q.plan.name }
 
-// SQL returns the compiled positional PostgreSQL SQL ($1..$n).
 func (q *SQLReturning[Row, Args, S]) SQL() string { return q.plan.shape.SQL }
 
-// Definition returns a deep copy of the registered Definition for sqlcheck.
 func (q *SQLReturning[Row, Args, S]) Definition() Definition { return q.plan.definition() }
 
-// Bind attaches this statement to an authorized session from the owning Registry.
 func (q *SQLReturning[Row, Args, S]) Bind(s Session[S]) *BoundSQLReturning[Row, Args, S] {
 	if q == nil || q.plan == nil {
 		return &BoundSQLReturning[Row, Args, S]{binding: sessionBinding[S]{bindErr: ErrStatementAuthority}}
@@ -464,13 +417,11 @@ func (q *SQLReturning[Row, Args, S]) Bind(s Session[S]) *BoundSQLReturning[Row, 
 	return &BoundSQLReturning[Row, Args, S]{q: q, binding: bindSession(q.plan.reg, s, true, true)}
 }
 
-// BoundSQLReturning executes a registered SQLReturning on one authorized session.
 type BoundSQLReturning[Row, Args, S any] struct {
 	q       *SQLReturning[Row, Args, S]
 	binding sessionBinding[S]
 }
 
-// WithLogger returns a handle with a per-binding logger override.
 func (b *BoundSQLReturning[Row, Args, S]) WithLogger(logger *slog.Logger) *BoundSQLReturning[Row, Args, S] {
 	clone := *b
 	clone.binding.logger = logger
@@ -484,8 +435,6 @@ func (b *BoundSQLReturning[Row, Args, S]) prepare(args *Args) (AuthorizedStateme
 	return prepareSQLStmt(b.q.plan, &b.binding, args, CallReturningEach)
 }
 
-// One executes the write and returns the single returned row, ErrNotFound on 0
-// rows, or ErrMultipleRows on >1 rows.
 func (b *BoundSQLReturning[Row, Args, S]) One(ctx context.Context, args Args) (Row, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -496,8 +445,6 @@ func (b *BoundSQLReturning[Row, Args, S]) One(ctx context.Context, args Args) (R
 	return row, err
 }
 
-// MaybeOne executes the write and returns the single returned row and true,
-// (zero, false, nil) on 0 rows, or ErrMultipleRows on >1 rows.
 func (b *BoundSQLReturning[Row, Args, S]) MaybeOne(ctx context.Context, args Args) (Row, bool, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -507,7 +454,6 @@ func (b *BoundSQLReturning[Row, Args, S]) MaybeOne(ctx context.Context, args Arg
 	return execSQLOne(ctx, &b.binding, b.q.row, b.q.plan.name, b.q.plan.meta, call, true)
 }
 
-// All executes the write and decodes every returned row.
 func (b *BoundSQLReturning[Row, Args, S]) All(ctx context.Context, args Args) ([]Row, error) {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -516,7 +462,6 @@ func (b *BoundSQLReturning[Row, Args, S]) All(ctx context.Context, args Args) ([
 	return execSQLAll(ctx, &b.binding, b.q.row, b.q.plan.name, "returning_all", b.q.plan.meta, call)
 }
 
-// Each executes the write and streams every returned row to fn.
 func (b *BoundSQLReturning[Row, Args, S]) Each(ctx context.Context, args Args, fn func(Row) error) error {
 	call, err := b.prepare(&args)
 	if err != nil {
@@ -525,7 +470,6 @@ func (b *BoundSQLReturning[Row, Args, S]) Each(ctx context.Context, args Args, f
 	return execSQLEach(ctx, &b.binding, b.q.row, b.q.plan.name, "returning_each", b.q.plan.meta, call, fn)
 }
 
-// Iter executes the write and streams returned rows via range-over-func.
 func (b *BoundSQLReturning[Row, Args, S]) Iter(ctx context.Context, args Args) iter.Seq2[Row, error] {
 	call, err := b.prepare(&args)
 	if err != nil {

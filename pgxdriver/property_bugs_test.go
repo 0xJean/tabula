@@ -12,7 +12,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Property test for counterexample C3 and pgx bind-arg guard via pgxdriver.NewRunner.
 func TestPropertyBug_C3_PolicyAndBindArgs(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xc30010, 0x396fe6d))
 	flipCase := func(s string) string {

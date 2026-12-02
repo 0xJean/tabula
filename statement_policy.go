@@ -8,28 +8,13 @@ import (
 	"github.com/0xJean/tabula/internal/sqlcache"
 )
 
-// StatementPolicy lists the PostgreSQL commands accepted by session methods.
-// Read applies to Scan and Each (select, table, values). Write applies to Exec
-// and Returning (insert, update, delete, merge). Include with in the
-// corresponding list to permit a WITH prefix on an otherwise allowed command.
-// Command names are case-insensitive. With an active policy, an empty list
-// permits no methods on that side. With no flags or command lists, both sides are unrestricted.
 type StatementPolicy struct {
-	Read, Write []string
-	// RequireReturning requires an outer RETURNING clause for the Returning method.
-	RequireReturning bool
-	// AllowAuthorizedWriteCTE admits a signed modifying CTE with an outer read
-	// result. The write list must include with and every native write command.
-	// Direct SQL and unsigned calls retain the ordinary command policy.
-	AllowAuthorizedWriteCTE bool
-	// AllowAuthorizedWriteRoutine admits exact signed write routine calls under
-	// Returning even though their SQL starts with SELECT. It grants no database
-	// privilege and does not change read-only or session-escape checks.
+	Read, Write                 []string
+	RequireReturning            bool
+	AllowAuthorizedWriteCTE     bool
 	AllowAuthorizedWriteRoutine bool
 }
 
-// StatementGuard is the compiled, immutable policy for driver sessions and
-// offline inventories. Its zero value leaves SQL unrestricted.
 type StatementGuard struct {
 	single                           bool
 	read, write                      map[string]bool
@@ -38,12 +23,8 @@ type StatementGuard struct {
 	authCache                        *sqlcache.Cache
 }
 
-// Enabled reports whether the guard enforces statement boundaries.
 func (g StatementGuard) Enabled() bool { return g.single }
 
-// Compile validates the allowlists and takes a copy of their contents. A
-// configured policy implies singleStatement. With only singleStatement enabled,
-// the guard checks statement boundaries without restricting the method.
 func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error) {
 	if len(p.Read) == 0 && len(p.Write) == 0 && !p.RequireReturning && !p.AllowAuthorizedWriteCTE && !p.AllowAuthorizedWriteRoutine {
 		if !singleStatement {
@@ -94,12 +75,6 @@ func (statementDenial) Unwrap() error   { return ErrForbiddenStatement }
 
 const singleStatementDenied statementDenial = "expected one PostgreSQL data statement"
 
-// GuardSingleStatement admits one SELECT, VALUES, TABLE, INSERT, UPDATE,
-// DELETE, MERGE or WITH in UTF-8 SQL, optionally terminated by a semicolon.
-// It rejects incomplete lexical boundaries and ordinary string quote escapes
-// whose interpretation depends on connection settings. Use bind parameters or
-// explicit E strings for those values. PostgreSQL validates the grammar and
-// authorizes data and function access.
 func GuardSingleStatement(query string) error {
 	var buf [128]pgstmt.Token
 	if _, ok := pgstmt.SingleDMLInto(buf[:0], query); !ok {
@@ -108,9 +83,6 @@ func GuardSingleStatement(query string) error {
 	return nil
 }
 
-// Check applies the guard to a Scan, Each, Exec or Returning call. A rejection
-// matches ErrForbiddenStatement. The read methods reject SELECT INTO and
-// data-modifying CTEs. Access inside functions still depends on database grants.
 func (g StatementGuard) Check(method, query string) error {
 	if !g.single {
 		return nil
@@ -219,9 +191,6 @@ func takeGroupSpan(tokens []pgstmt.Token, start, end int) (bodyStart, bodyEnd, r
 	return 0, 0, 0, false
 }
 
-// outerCommandSpan collects each CTE body as an index span into tokens and
-// returns the span of the command that owns the result. Using index spans keeps
-// stack-allocated token arrays from escaping to the heap.
 func outerCommandSpan(tokens []pgstmt.Token, start, end int, bodies []tokenSpan) (int, int, []tokenSpan) {
 	i := start
 	if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Word, Text: "with"}) {
@@ -234,7 +203,7 @@ func outerCommandSpan(tokens []pgstmt.Token, start, end int, bodies []tokenSpan)
 				return 0, 0, bodies
 			}
 			i++
-			if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) { // Optional column names.
+			if i < end && tokens[i] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "("}) {
 				_, _, next, ok := takeGroupSpan(tokens, i, end)
 				if !ok {
 					return 0, 0, bodies

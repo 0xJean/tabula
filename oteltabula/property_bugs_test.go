@@ -10,8 +10,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Property test for commits bcadcab and b3f4c44: metric attributes NEVER emit
-// unbounded per-tenant scope or statement key labels, while trace spans retain them.
 func TestPropertyBug_bcadcab_BoundedMetricCardinality(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xbcadcab, 0xb3f4c44))
 	classes := []tabula.ErrorClass{"", tabula.ClassUnique, tabula.ClassRLSDenied, tabula.ClassInsufficientPrivilege, tabula.ClassCanceled}

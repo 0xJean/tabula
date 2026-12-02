@@ -9,7 +9,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// descriptor contains the compiled column set and a reference to its registry entry.
 type descriptor[T, S any] struct {
 	reg       *Registry[S]
 	name      string
@@ -24,7 +23,6 @@ func newDescriptor[T, S any](reg *Registry[S], name string) descriptor[T, S] {
 	return descriptor[T, S]{reg: reg, name: name, byName: make(map[string]int)}
 }
 
-// Name returns the name supplied at definition time.
 func (d *descriptor[T, S]) Name() string { return d.name }
 func (d *descriptor[T, S]) prefix() string {
 	if d.reg == nil {
@@ -48,7 +46,6 @@ func (d *descriptor[T, S]) registered() *registration {
 	return d.entry
 }
 
-// Definition returns a deep copy of the current registry entry.
 func (d *descriptor[T, S]) Definition() Definition {
 	e := d.registered()
 	d.reg.mu.RLock()
@@ -132,8 +129,6 @@ func walkFields(
 		case !tagged:
 			return fail(`exported field %s has no db tag (use db:"-" to skip)`, f.Name)
 		}
-		// Nested struct prefix: e.g. `Job JobRow` with `db:"j_"` expands
-		// JobRow's exported fields under prefix "j_" (j_id, j_code, ...).
 		if nested != nil && !strings.Contains(tag, ",") && nested(f.Type) {
 			if err := walkFields(f.Type, index, namePrefix+tag, nested, visit, fail); err != nil {
 				return err

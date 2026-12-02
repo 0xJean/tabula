@@ -154,7 +154,6 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 				require.Empty(t, q.SQLState(err))
 			}
 
-			// The write channel checks Returning's outer-command policy for both cardinalities.
 			policy := q.StatementPolicy{Read: []string{"select"}, Write: []string{"insert", "update"}, RequireReturning: true}
 			restricted := authorizedEffectRunner(t, driver, db, pool, f.role, auth, policy, nil, false)
 			require.NoError(t, restricted(ctx, func(c context.Context, s session) error {
@@ -185,8 +184,6 @@ func TestTypedLockRoutineAuthorized(t *testing.T) {
 			})
 			require.ErrorIs(t, err, q.ErrForbiddenStatement)
 
-			// A changed catalog declaration fails readiness. PostgreSQL's actual
-			// read-only transaction also preserves its error and SQLSTATE.
 			drift := plan.DeclareRoutine(plan.RoutineSpec[int64]{Schema: f.schema, Name: "add_one", Result: plan.Int8(), Cardinality: plan.RoutineOne, ReadOnly: true, SecurityDefiner: true}, plan.Parameter("id", plan.Int8()))
 			drifted := plan.DefineRoutine(f.view, "drift", drift, plan.Arg(plan.FormalOf(drift, "id", plan.Int8()), f.id.Expr()))
 			missing, err := sqlcheck.CheckReadiness(ctx, db, f.role, effectReadiness(t, f.view.Definition(), "drift.call"))

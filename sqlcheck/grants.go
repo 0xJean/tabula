@@ -11,11 +11,6 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// Grant is a direct ACL entry. Kind is TABLE, COLUMN, SEQUENCE or FUNCTION.
-// FUNCTION covers ordinary, aggregate and window functions. Procedure EXECUTE
-// grants are outside the manifest and minimization scope.
-// Arguments uses schema-qualified PostgreSQL type names from the snapshot,
-// including the array type name for variadic functions. Grantor is immaterial.
 type Grant struct {
 	Role, Schema, Kind, Object, Privilege string
 	Column                                string `json:",omitempty"`
@@ -23,13 +18,11 @@ type Grant struct {
 	GrantOption                           bool   `json:",omitempty"`
 }
 
-// GrantManifest declares the exact grants expected in its CatalogScope.
 type GrantManifest struct {
 	CatalogScope
 	Grants []Grant
 }
 
-// GrantDiff contains both sides of the discrepancy and reviewable repair SQL.
 type GrantDiff struct {
 	Missing, Extra []Grant
 	SQL            []string
@@ -132,10 +125,6 @@ func (g Grant) sql(grant, optionOnly bool) (string, error) {
 	return prefix + body + " FROM " + role + " RESTRICT;", nil
 }
 
-// CompareGrants computes exact direct ACL differences, including grant options.
-// PostgreSQL revokes same-privilege column ACLs when revoking from a table;
-// surviving explicit column grants are restored in the generated script.
-// Under GranularityTable, COLUMN grants in the manifest or actual slice are rejected.
 func CompareGrants(manifest GrantManifest, actual []Grant) (GrantDiff, error) {
 	var d GrantDiff
 	gran, err := manifest.Granularity.normalized()
@@ -215,7 +204,6 @@ func CompareGrants(manifest GrantManifest, actual []Grant) (GrantDiff, error) {
 	return d, nil
 }
 
-// CheckGrantManifest compares a declaration against every supported object in its schemas.
 func CheckGrantManifest(ctx context.Context, db *sql.DB, m GrantManifest) (GrantDiff, error) {
 	return withReadTx(ctx, db, false, func(tx *sql.Tx) (GrantDiff, error) {
 		schemas, roles, err := m.bind(ctx, tx)

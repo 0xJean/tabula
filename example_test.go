@@ -2,13 +2,14 @@ package tabula_test
 
 import (
 	"context"
-	"fmt"
+	"testing"
 	"time"
 
 	"github.com/0xJean/tabula"
+	"github.com/stretchr/testify/require"
 )
 
-func ExampleDefine() {
+func TestExampleDefine(t *testing.T) {
 	type item struct {
 		ID        int64      `db:"id,key,serial"`
 		Code      string     `db:"code"`
@@ -23,14 +24,11 @@ func ExampleDefine() {
 		Order: "id ASC",
 	})
 
-	fmt.Println(tbl.Cols())
-	fmt.Println(tbl.Definition().Statements["get"])
-	// Output:
-	// id, code, created_by, version, deleted_at
-	// SELECT id, code, created_by, version, deleted_at FROM public.items WHERE id = $1 AND deleted_at IS NULL
+	require.Equal(t, "id, code, created_by, version, deleted_at", tbl.Cols())
+	require.Equal(t, "SELECT id, code, created_by, version, deleted_at FROM public.items WHERE id = $1 AND deleted_at IS NULL", tbl.Definition().Statements["get"])
 }
 
-func ExampleTable_DefineUpsert() {
+func TestExampleTableDefineUpsert(t *testing.T) {
 	type entry struct {
 		Key   string `db:"entry_key,key"`
 		Value string `db:"entry_value"`
@@ -43,12 +41,10 @@ func ExampleTable_DefineUpsert() {
 		Update:   []string{"entry_value"},
 	})
 
-	fmt.Println(plan.SQL())
-	// Output:
-	// INSERT INTO public.entries (entry_key, entry_value) VALUES ($1, $2) ON CONFLICT (entry_key) DO UPDATE SET entry_value = EXCLUDED.entry_value
+	require.Equal(t, "INSERT INTO public.entries (entry_key, entry_value) VALUES ($1, $2) ON CONFLICT (entry_key) DO UPDATE SET entry_value = EXCLUDED.entry_value", plan.SQL())
 }
 
-func ExampleDefineView() {
+func TestExampleDefineView(t *testing.T) {
 	type jobPart struct {
 		ID   int64  `db:"id"`
 		Code string `db:"code"`
@@ -64,12 +60,10 @@ func ExampleDefineView() {
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	view := tabula.DefineView(reg, tabula.ViewSpec[summary]{Name: "public.job_summary"})
 
-	fmt.Println(view.Cols())
-	// Output:
-	// j_id, j_code, g_name
+	require.Equal(t, "j_id, j_code, g_name", view.Cols())
 }
 
-func ExampleDefineSQL() {
+func TestExampleDefineSQL(t *testing.T) {
 	type row struct {
 		ID   int64  `db:"id"`
 		Code string `db:"code"`
@@ -84,12 +78,10 @@ func ExampleDefineSQL() {
 		SQL:  "SELECT id, code FROM public.items WHERE code = @code ORDER BY id",
 	})
 
-	fmt.Println(q.SQL())
-	// Output:
-	// SELECT id, code FROM public.items WHERE code = $1 ORDER BY id
+	require.Equal(t, "SELECT id, code FROM public.items WHERE code = $1 ORDER BY id", q.SQL())
 }
 
-func ExampleRetry() {
+func TestExampleRetry(t *testing.T) {
 	attempts := 0
 	err := tabula.Retry(context.Background(), tabula.RetryConfig{
 		MaxAttempts: 3,
@@ -102,7 +94,6 @@ func ExampleRetry() {
 		}
 		return nil
 	})
-	fmt.Println(attempts, err)
-	// Output:
-	// 2 <nil>
+	require.NoError(t, err)
+	require.Equal(t, 2, attempts)
 }

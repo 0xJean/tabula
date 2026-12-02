@@ -9,8 +9,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// statementLock serializes driver calls. An open cursor reserves the transaction
-// while its consumer is running, without holding the mutex across user code.
 type statementLock struct {
 	checkCallback func(context.Context) error
 	sync.Mutex
@@ -34,8 +32,6 @@ func (m *statementLock) close() {
 	m.closeCursor(tabula.ErrSessionClosed)
 }
 
-// closeCursor is called under the statement lock, including at transaction and
-// savepoint boundaries. A suspended consumer can resume after the connection is reused.
 func (m *statementLock) closeCursor(err error) {
 	if c := m.cursor; c != nil {
 		m.cursor = nil
@@ -44,7 +40,6 @@ func (m *statementLock) closeCursor(err error) {
 	}
 }
 
-// each enters and leaves with the lock held, including when decode panics.
 func (m *statementLock) each(rows Rows, decode func(func(...any) error) error, done func(int64, error)) (err error) {
 	c := &rowCursor{rows: rows, done: done}
 	m.cursor = c
@@ -78,8 +73,6 @@ func (m *statementLock) each(rows Rows, decode func(func(...any) error) error, d
 	return WrapReadOnlyErr(rows.Err())
 }
 
-// An unbounded exact read stops on its second row. Closing the cursor can
-// receive a later PostgreSQL error for the same query.
 func callbackReadError(rows Rows, err error) error {
 	if errors.Is(err, tabula.ErrMultipleRows) {
 		if closeErr := rows.Close(); closeErr != nil {

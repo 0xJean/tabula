@@ -32,7 +32,6 @@ type diagnosticProvider struct{ diagnostic namedDiagnostic }
 func (diagnosticProvider) Error() string { return "operation failed" }
 
 func (e diagnosticProvider) As(target any) bool {
-	// Match the public structural SQLState interface used by existing errors.
 	slot, ok := target.(*interface {
 		error
 		SQLState() string

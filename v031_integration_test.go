@@ -22,7 +22,6 @@ import (
 	"github.com/0xJean/tabula/stdsql"
 )
 
-// cents exercises C1 custom codec reuse on aggregate result types.
 type cents int64
 
 func (c cents) Value() (driver.Value, error) { return int64(c), nil }
@@ -153,7 +152,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		Scope: tabula.ScopeParam("tenant"),
 	})
 
-	// Embedded SQL files feed Select and CountBase.
 	sqlFS := fstest.MapFS{
 		"sql/notes_select.sql": &fstest.MapFile{Data: []byte(`
 			SELECT n.id, n.rank, n.due_at <= @as_of AS due, coalesce(l.caption, '') AS caption
@@ -201,7 +199,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		Keyset:    true,
 	})
 
-	// Grouped query with Tail (GROUP BY / HAVING) + wrapped count.
 	type catSummary struct {
 		Category string `db:"category"`
 		Total    int64  `db:"total"`
@@ -227,7 +224,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 
 	require.NoError(t, reg.Seal(key))
 
-	// VerifyStatements & VerifyViewStatements prepare ALL generated variants on real PostgreSQL!
 	tblFailures, err := sqlcheck.VerifyStatements(ctx, db, reg.Defined(), "")
 	require.NoError(t, err)
 	require.Empty(t, tblFailures)
@@ -246,7 +242,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 
-	// 1. Empty table: SQL NULL -> nil pointers; CountBy -> empty; Exists -> false.
 	require.NoError(t, runner.Within(ctx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		r := notesTbl.Bind(s)
 		agg, err := aggQuery.Bind(s).One(txCtx, tabula.NoArgs{})
@@ -264,7 +259,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		return nil
 	}))
 
-	// 2. Seed two tenants including zero-amount row, tied rank values, JSONB keys, and soft-deleted row.
 	require.NoError(t, runner.Within(ctx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		lbl := label{Tenant: "t1", Caption: "Urgent"}
 		require.NoError(t, labelsTbl.Bind(s).Insert(txCtx, &lbl))
@@ -278,7 +272,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		for i := range seed {
 			require.NoError(t, r.Insert(txCtx, &seed[i]))
 		}
-		// Soft-delete an extra row to verify aggregates exclude deleted rows.
 		delRow := note{Tenant: "t1", Code: "N-DEL", Title: "Deleted", Category: "ops", Rank: 999, Amount: 9999, Visible: true, DueAt: now, Meta: json.RawMessage(`{}`)}
 		require.NoError(t, r.Insert(txCtx, &delRow))
 		delRow.DeletedAt = &now
@@ -290,7 +283,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		return notesTbl.Bind(s).Insert(txCtx, &other)
 	}))
 
-	// 3. Aggregates with data (genuine zero vs NULL, custom codec, CountBy, Exists) + DefineSQLList!
 	require.NoError(t, runner.WithinReadOnly(ctx, "t1", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		r := notesTbl.Bind(s)
 		agg, err := aggQuery.Bind(s).One(txCtx, tabula.NoArgs{})
@@ -312,7 +304,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		// 4. DefineSQLList: 1-value multi-column ILIKE, JSONB ?, CountBase, tied-key ListKeyset!
 		q := composed.Bind(s)
 
 		searchStr := "%alpha%"
@@ -323,19 +314,16 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		require.Equal(t, "Urgent", items[0].Caption)
 		require.True(t, items[0].Due)
 
-		// JSONB ? operator round-trip without escaping.
 		metaKey := "priority"
 		jsonCount, err := q.Count(txCtx, searchArgs{AsOf: now, JoinLabels: true, MetaKey: &metaKey})
 		require.NoError(t, err)
 		require.Equal(t, int64(2), jsonCount)
 
-		// Zero-arg toggle filter.
 		pinnedItems, err := q.All(txCtx, searchArgs{AsOf: now, JoinLabels: true, OnlyPinned: true}, tabula.QueryOrder{})
 		require.NoError(t, err)
 		require.Len(t, pinnedItems, 1)
 		require.False(t, pinnedItems[0].Due)
 
-		// Tied rank values (two rows with rank=10, one with rank=5): continuous keyset paging with limit=1!
 		baseArgs := searchArgs{AsOf: now, JoinLabels: true}
 		_, _, err = q.List(txCtx, baseArgs, tabula.QueryPage{Size: 1, Offset: 21})
 		require.ErrorContains(t, err, "MaxOffset")
@@ -358,7 +346,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		}
 		require.Len(t, pagedIDs, 3)
 
-		// Iter with early exit closes cursor cleanly.
 		var iterCount int
 		for _, iterErr := range q.Iter(txCtx, baseArgs, tabula.QueryOrder{}) {
 			require.NoError(t, iterErr)
@@ -367,7 +354,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		}
 		require.Equal(t, 1, iterCount)
 
-		// Grouped query with Tail + wrapped count.
 		sq := summaryQuery.Bind(s)
 		groups, groupTotal, err := sq.List(txCtx, catSummaryArgs{MinCount: 2}, tabula.QueryPage{Size: 5})
 		require.NoError(t, err)
@@ -376,7 +362,6 @@ func TestV031AggregatesComposedQueriesAndSQLFilesIntegration(t *testing.T) {
 		return nil
 	}))
 
-	// 5. Unscoped session omits ScopeColumns predicate and sees both tenants.
 	require.NoError(t, runner.WithinReadOnly(ctx, "all", func(txCtx context.Context, s *stdsql.Session[scope]) error {
 		total, err := composed.Bind(s).Count(txCtx, searchArgs{AsOf: now, JoinLabels: true})
 		require.NoError(t, err)

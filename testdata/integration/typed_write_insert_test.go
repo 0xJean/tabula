@@ -122,8 +122,6 @@ CREATE TRIGGER change_item BEFORE INSERT ON ` + schema + `.items FOR EACH ROW EX
 				n, err := bound.ExecBatch(ctx, [][]tplan.Binding{bindings(1, 1, "first"), bindings(2, 1, "second"), bindings(3, -1, "third")})
 				require.Equal(t, "23514", q.SQLState(err))
 				require.Zero(t, n)
-				// The caller may handle the error; the child savepoint already rolled
-				// back every earlier chunk before this transaction can commit.
 				n, err = bound.ExecBatch(ctx, nil)
 				require.NoError(t, err)
 				require.Zero(t, n)

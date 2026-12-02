@@ -34,7 +34,6 @@ func checkRetry(t *testing.T, retry func(callback) error) {
 	}))
 }
 
-// Both adapters must recognize the same set of contexts on all session methods.
 func exerciseCallback(t *testing.T, run func(callback, callback) error) {
 	t.Helper()
 	var earlier context.Context
@@ -63,8 +62,6 @@ func exerciseCallback(t *testing.T, run func(callback, callback) error) {
 		require.ErrorIs(t, closed.Scan(ctx, "SELECT 1", nil, &result), tabula.ErrSessionClosed)
 		return s.Scan(ctx, "SELECT 1", nil, &result)
 	}))
-	// Open two independent transactions from the same request context.
-	// Both handles are live while the inner callback runs.
 	noop := func(context.Context, session) error { return nil }
 	require.NoError(t, run(func(outer context.Context, a session) error {
 		return run(func(inner context.Context, b session) error {

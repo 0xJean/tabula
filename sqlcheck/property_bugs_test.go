@@ -11,9 +11,6 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// Property test for commits 14afdb6, a70a7f2, and counterexample C8:
-// inferAccess and readsColumn across randomized DML shapes, IS [NOT] DISTINCT FROM,
-// EXTRACT/TRIM FROM, columns named conflict/update, and multi-word PostgreSQL casts.
 func TestPropertyBug_14afdb6_a70a7f2_C8_InferAccess(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0x14afdb6, 0xc8c8c8))
 	multiWordCasts := []string{
@@ -32,8 +29,6 @@ func TestPropertyBug_14afdb6_a70a7f2_C8_InferAccess(t *testing.T) {
 		tbl := fmt.Sprintf("public.items_%d", trial%7)
 		quotedTbl := fmt.Sprintf(`"public"."items_%d"`, trial%7)
 
-		// 14afdb6: UPDATE with EXTRACT/TRIM FROM and IS [NOT] DISTINCT FROM using only parameters
-		// must infer only UPDATE (no spurious SELECT column read).
 		notKw := ""
 		if rng.IntN(2) == 1 {
 			notKw = "NOT "
@@ -47,19 +42,16 @@ func TestPropertyBug_14afdb6_a70a7f2_C8_InferAccess(t *testing.T) {
 		require.NoError(t, err, "trial %d: %s", trial, updNoRead)
 		require.Equal(t, []PolicyAccess{{Table: quotedTbl, Command: "UPDATE"}}, got, "trial %d: %s", trial, updNoRead)
 
-		// C8: Plain INSERT with columns literally named conflict/update must infer only INSERT.
 		insPlain := fmt.Sprintf("INSERT INTO %s (id, conflict, update) VALUES ($1, $2, $3)", tbl)
 		got, err = inferAccess(insPlain)
 		require.NoError(t, err, "trial %d", trial)
 		require.Equal(t, []PolicyAccess{{Table: quotedTbl, Command: "INSERT"}}, got, "trial %d", trial)
 
-		// INSERT ... ON CONFLICT (id) DO NOTHING with a column named update must infer INSERT+SELECT, NOT UPDATE.
 		insDoNothing := fmt.Sprintf("INSERT INTO %s (id, update) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", tbl)
 		got, err = inferAccess(insDoNothing)
 		require.NoError(t, err, "trial %d", trial)
 		require.Equal(t, []PolicyAccess{{Table: quotedTbl, Command: "INSERT"}, {Table: quotedTbl, Command: "SELECT"}}, got, "trial %d", trial)
 
-		// INSERT ... ON CONFLICT (id) DO UPDATE must infer INSERT+SELECT+UPDATE.
 		insUpsert := fmt.Sprintf("INSERT INTO %s (id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name", tbl)
 		got, err = inferAccess(insUpsert)
 		require.NoError(t, err, "trial %d", trial)
@@ -67,8 +59,6 @@ func TestPropertyBug_14afdb6_a70a7f2_C8_InferAccess(t *testing.T) {
 		require.Contains(t, got, PolicyAccess{Table: quotedTbl, Command: "SELECT"})
 		require.Contains(t, got, PolicyAccess{Table: quotedTbl, Command: "UPDATE"})
 
-		// a70a7f2: SELECT with substring(... FROM 1 FOR 3) requires only SELECT;
-		// top-level FOR UPDATE/SHARE/NO KEY UPDATE/KEY SHARE requires SELECT + UPDATE.
 		selSubstr := fmt.Sprintf("SELECT substring(name FROM 1 FOR %d) FROM %s", 1+rng.IntN(5), tbl)
 		got, err = inferAccess(selSubstr)
 		require.NoError(t, err, "trial %d", trial)
@@ -81,7 +71,6 @@ func TestPropertyBug_14afdb6_a70a7f2_C8_InferAccess(t *testing.T) {
 	}
 }
 
-// Property test for commits e554dae and d8bba34: role workload binding expands strictly within the owning descriptor.
 func TestPropertyBug_e554dae_RoleBindingDescriptorIsolation(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xe554dae, 0xd8bba34))
 	for trial := range 50 {

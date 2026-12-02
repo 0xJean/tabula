@@ -93,13 +93,12 @@ func TestLeasedClonesAfterProcessDeath(t *testing.T) {
 	visitor, err := open.open(orphan)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = visitor.Close() })
-	_, err = visitor.ExecContext(ctx, "SELECT 1") // An unrelated login can also keep a clone alive.
+	_, err = visitor.ExecContext(ctx, "SELECT 1")
 	require.NoError(t, err)
 	require.NoError(t, b.cmd.Process.Kill())
 	require.Error(t, b.cmd.Wait())
 	_, err = admin.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))", roleB)
 	require.NoError(t, err)
-	// Collection works even if the original login role has already gone.
 	roles, err := f.PruneLoginRoles(ctx, 0)
 	require.NoError(t, err)
 	require.Contains(t, roles, roleB)
@@ -138,7 +137,6 @@ func TestLeasedClonesAfterProcessDeath(t *testing.T) {
 	}
 	a.command(t, "release", "released")
 	require.NoError(t, a.cmd.Wait())
-	// The combined sweep uses the configured grace period, timed on the server.
 	base := cloneComment(t, admin, live)
 	removed, err = f.Prune(ctx, time.Hour, plan)
 	require.NoError(t, err)

@@ -26,9 +26,6 @@ type item struct {
 	DeletedAt *time.Time `db:"deleted_at,deleted"`
 }
 
-// TestVerifyAgainstPostgres needs TABULA_TEST_DSN pointing at a disposable
-// database whose user may create schemas and roles. It fails, never skips,
-// when the variable is missing.
 func TestVerifyAgainstPostgres(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")
 	require.NotEmpty(t, dsn, "TABULA_TEST_DSN is required for integration tests")
@@ -166,7 +163,6 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 			Scope: tabula.ScopeGlobal(),
 		})
 
-		// Verify regular view and materialized view schemas and statements.
 		failures, err := VerifyViewSchema(ctx, db, vReg.DefinedViews(), DefaultTypeFamilies())
 		require.NoError(t, err)
 		require.Empty(t, failures)
@@ -175,7 +171,6 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, failures)
 
-		// RenderAllSnapshot includes both tables and views.
 		allSnap := RenderAllSnapshot(reg.Defined(), vReg.DefinedViews(), "Combined snapshot")
 		parsed, err := ParseSnapshot(allSnap)
 		require.NoError(t, err)
@@ -183,7 +178,6 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, failures)
 
-		// DELETE and function EXECUTE privileges checked accurately.
 		delReg := tabula.NewRegistry(tabula.RegistryConfig[scope]{ScopeID: func(s scope) any { return string(s) }})
 		delTbl := tabula.Define(delReg, tabula.TableSpec[item, int64]{Name: schema + ".items", AllowDelete: true})
 		delTbl.RequiresFunction(schema + ".count_items(text)")
@@ -197,7 +191,6 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 		require.Contains(t, missingNarrow, schema+".items DELETE")
 		require.Contains(t, missingNarrow, "EXECUTE("+schema+".count_items(text))")
 
-		// Generic RLS audit passes when ENABLE + FORCE + RESTRICTIVE are present.
 		rlsFails, err := CheckRLS(ctx, db, RLSExpectation{
 			Schema:               schema,
 			Tables:               []string{"items"},
@@ -208,7 +201,6 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, rlsFails)
 
-		// Reports a table without RLS or FORCE.
 		_, err = db.ExecContext(ctx, `CREATE TABLE `+schema+`.unprotected (id int PRIMARY KEY)`)
 		require.NoError(t, err)
 		rlsFails, err = CheckRLS(ctx, db, RLSExpectation{

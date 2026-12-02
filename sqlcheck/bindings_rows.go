@@ -95,12 +95,10 @@ func (site SQLSite) bindRowPlan(b SQLBinding, defs map[string][]tabula.Definitio
 	return out, nil
 }
 
-// A routine body can read tables even when its calling SQL has no FROM clause.
 func (s Statement) needsPolicyAccess() bool {
 	return s.Shape != nil && len(s.Shape.Access) == 0 && len(s.Access) == 0 && !s.NoAccess && !s.builtInAdvisoryLock()
 }
 
-// The dedicated transaction advisory operation has no table or routine body.
 func (s Statement) builtInAdvisoryLock() bool {
 	return s.Shape != nil && s.Shape.Effects == tabula.EffectRead|tabula.EffectAdvisoryLock &&
 		len(s.Shape.Routines) == 0 && len(s.Shape.Access) == 0
@@ -120,7 +118,6 @@ func (s *Statement) bindPolicyAccess(b SQLBinding) error {
 	return nil
 }
 
-// Drop the data order and page. An order can itself be named "where".
 func pairedRowCount(key, plan string) string {
 	scope, rest, _ := strings.Cut(strings.TrimPrefix(key, plan+"."), ".")
 	count := plan + "." + scope + "."
@@ -145,7 +142,6 @@ func pairedRowCount(key, plan string) string {
 }
 
 func matchesRowMethod(key, plan, method string) bool {
-	// Keys are plan.scope.form, optionally followed by registered alternatives.
 	rest, ok := strings.CutPrefix(key, plan+".")
 	if !ok {
 		return false
@@ -164,9 +160,6 @@ func matchesRowMethod(key, plan, method string) bool {
 	}
 }
 
-// Readiness collects minimum privileges and scope requirements from the
-// registered shapes bound to role. Pass the result and any application
-// requirements to CheckReadiness. Legacy SQL retains its application-owned needs.
 func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error) {
 	work, ok := r[role]
 	if !ok || len(work) == 0 {
@@ -207,15 +200,11 @@ func (r RoleStatements) Readiness(role string) (ReadinessNeeds, error) {
 	return n, nil
 }
 
-// A registered physical source has a key and an explicitly empty grant list.
-// Views with unspecified grants keep their existing inventory diagnostics.
 func planSourceDefinition(d tabula.Definition) bool {
 	return d.Privileges != nil && len(d.Privileges) == 0 &&
 		slices.ContainsFunc(d.Columns, func(c tabula.DefinedColumn) bool { return c.Role == "key" })
 }
 
-// Typed grants use quoted physical names. Retain the table spelling callers
-// already use to look up grants on the same descriptor.
 func grantTableNames(defs []tabula.Definition) map[string]string {
 	if !slices.ContainsFunc(defs, func(d tabula.Definition) bool { return len(d.StatementShapes) != 0 }) {
 		return nil

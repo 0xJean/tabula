@@ -125,7 +125,6 @@ func TestTracerAndMetricsHooks(t *testing.T) {
 	require.Equal(t, 15*time.Millisecond, metrics.obs[0].duration)
 	require.Equal(t, ErrorClass(""), metrics.obs[0].errClass)
 
-	// Error populates ErrorClass on Metrics and err on Tracer.
 	sess.scanErr = pgStateErr{"40P01", "deadlock"}
 	_, err := rows.Get(t.Context(), 1)
 	require.ErrorIs(t, err, ErrDeadlock)

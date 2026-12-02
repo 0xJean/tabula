@@ -1,4 +1,3 @@
-// Package benchmarks compares the cost of reading the same PostgreSQL rows.
 package benchmarks
 
 import (
@@ -27,7 +26,6 @@ type item struct {
 	Amount int64  `db:"amount"`
 }
 
-// Each adapter executes one parameterized SELECT and materializes the result.
 func readSQL(ctx context.Context, db *sql.DB, q string) ([]item, error) {
 	rows, err := db.QueryContext(ctx, q, 1)
 	if err != nil {

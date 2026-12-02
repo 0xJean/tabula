@@ -21,8 +21,6 @@ type shapeChoice struct {
 
 type shapeAlternative struct{ choice, value string }
 
-// enumerateShapes preserves option and alternative order. Reachability can
-// exclude a whole prefix. Returns no partial list if the budget is exceeded.
 func enumerateShapes(plan string, budget int, choices []shapeChoice, reachable func([]shapeAlternative) bool) ([][]shapeAlternative, error) {
 	if budget == 0 {
 		budget = defaultShapeBudget
@@ -82,13 +80,11 @@ func enumerateShapes(plan string, budget int, choices []shapeChoice, reachable f
 	return rows, nil
 }
 
-// RowPredicate enables one named, independently optional WHERE term.
 type RowPredicate struct {
 	Name string
 	When Pred
 }
 
-// RowFilter declares the common WHERE terms and the registration budget.
 type RowFilter struct {
 	Where         Pred
 	Optional      []RowPredicate
@@ -247,9 +243,6 @@ func compileSourceFamily[T, S any](
 	return family, nil
 }
 
-// compiledShape pairs the immutable driver-verified planrt.CompiledShape with
-// plan-internal parameter layout, physical occurrences, column types and shape
-// metadata.
 type compiledShape struct {
 	compiled *planrt.CompiledShape
 	sources  []*occurrence

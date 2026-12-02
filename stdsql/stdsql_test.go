@@ -97,7 +97,6 @@ func TestNewRunnerValidation(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Pre-BEGIN checks must reject before touching db (which has no driver).
 	ctx := context.Background()
 	require.ErrorIs(t, r.Within(ctx, "t1", func(context.Context, *stdsql.Session[string]) error { return nil }), tabula.ErrReadOnly)
 	require.ErrorIs(t, r.WithinIsolation(ctx, "t1", sql.LevelSerializable, func(context.Context, *stdsql.Session[string]) error { return nil }), tabula.ErrReadOnly)
@@ -110,14 +109,12 @@ func TestNewRunnerValidation(t *testing.T) {
 	require.Error(t, r.WithinRaw(ctx, "t1", nil))
 	require.Error(t, r.WithinShared(ctx, nil))
 
-	// Denied unscoped mode rejects before BEGIN.
 	rDenied, err := stdsql.NewRunner(db, stdsql.ScopePolicy[string]{
 		IsUnscoped: func(s string) bool { return s == "all" },
 	}, stdsql.RunnerOptions{Unscoped: stdsql.UnscopedDenied})
 	require.NoError(t, err)
 	require.ErrorIs(t, rDenied.WithinReadOnly(ctx, "all", func(context.Context, *stdsql.Session[string]) error { return nil }), tabula.ErrCapabilityDenied)
 
-	// Undeclared GUC returned by callback rejects before BEGIN.
 	rBadCB, err := stdsql.NewRunner(db, stdsql.ScopePolicy[string]{
 		ManagedVars: []string{"demo.scope"},
 		ScopeVars:   func(string) map[string]string { return map[string]string{"demo.extra": "x"} },
@@ -125,7 +122,6 @@ func TestNewRunnerValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, rBadCB.Within(ctx, "t1", func(context.Context, *stdsql.Session[string]) error { return nil }), "undeclared GUC")
 
-	// Duplicate GUC across ScopeVars and ContextVars rejects before BEGIN.
 	rDupCB, err := stdsql.NewRunner(db, stdsql.ScopePolicy[string]{
 		ManagedVars: []string{"demo.scope"},
 		ScopeVars:   func(s string) map[string]string { return map[string]string{"demo.scope": s} },

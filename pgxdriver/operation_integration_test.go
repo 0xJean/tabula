@@ -81,7 +81,6 @@ func TestOperationAdapterBoundaries(t *testing.T) {
 			_, err := child.Exec(childCtx, "INSERT INTO "+ns+".items VALUES(2)")
 			require.NoError(t, err)
 			cancel()
-			// Returning the observed cancellation keeps this operation recoverable.
 			return childCtx.Err()
 		})
 		require.ErrorIs(t, err, context.Canceled)

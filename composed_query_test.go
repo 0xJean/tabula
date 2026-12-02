@@ -36,7 +36,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 		ScopeID: func(s customTenant) any { return string(s) },
 	})
 
-	// Scoped registry rejects unset Scope.
 	_, err := TryDefineSQLList[cqRow, NoArgs](reg, SQLListSpec{
 		Name:     "bad_scope",
 		Select:   "SELECT n.id, n.rank, true AS due, '' AS caption FROM notes n",
@@ -45,7 +44,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "explicit Scope")
 
-	// Tail cannot combine with CountBase or Keyset.
 	_, err = TryDefineSQLList[cqRow, NoArgs](reg, SQLListSpec{
 		Name:      "bad_tail_count",
 		Select:    "SELECT n.id, n.rank, true AS due, '' AS caption FROM notes n",
@@ -68,7 +66,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "Keyset pagination cannot combine with Tail")
 
-	// Nullable column rejected for Keyset.
 	_, err = TryDefineSQLList[cqNullableRow, NoArgs](reg, SQLListSpec{
 		Name:     "bad_null_ks",
 		Select:   "SELECT id, optional FROM notes",
@@ -79,7 +76,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "nullable")
 
-	// Mixed directions rejected in Keyset mode.
 	_, err = TryDefineSQLList[cqRow, NoArgs](reg, SQLListSpec{
 		Name:   "bad_mixed_ks",
 		Select: "SELECT id, rank, true AS due, '' AS caption FROM notes",
@@ -94,7 +90,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "tie-breaker direction")
 
-	// MaxLimit bounds check.
 	_, err = TryDefineSQLList[cqRow, NoArgs](reg, SQLListSpec{
 		Name:     "bad_limit",
 		Select:   "SELECT id, rank, true AS due, '' AS caption FROM notes",
@@ -104,7 +99,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "MaxLimit")
 
-	// ScopeColumns injects n.scope_id = $k on scoped sessions and omits it on unscoped sessions.
 	q := DefineSQLList[cqRow, cqListArgs](reg, SQLListSpec{
 		Name:      "notes_list",
 		Select:    "SELECT n.id, n.rank, n.due_at <= @due_before::date AS due, coalesce(l.caption, '') AS caption FROM notes n LEFT JOIN labels l ON l.id = n.label_id AND @only_match::boolean",
@@ -145,12 +139,10 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	require.True(t, def.StatementShapes["unscoped.page"].UnscopedOnly)
 	require.False(t, def.StatementShapes["page"].UnscopedOnly)
 
-	// CountBase includes min_rank ($1), scope ($2), search ($3 reused).
 	require.Equal(t,
 		"SELECT count(*) FROM notes n\nWHERE (n.visible OR n.pinned OR n.min_rank >= $1)\n  AND (n.scope_id = $2)\n  AND (n.title ILIKE $3 OR n.code ILIKE $3)",
 		stmts["filter.search.count"],
 	)
-	// Unscoped variant omits scope predicate.
 	require.Equal(t,
 		"SELECT count(*) FROM notes n\nWHERE (n.visible OR n.pinned OR n.min_rank >= $1)\n  AND (n.title ILIKE $2 OR n.code ILIKE $2)",
 		stmts["unscoped.filter.search.count"],
@@ -192,7 +184,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	require.Equal(t, []any{int64(1), "t-7", "%needle%", int64(2), int64(10)}, seenArgs[0])
 	require.Equal(t, []any{time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), true, int64(1), "t-7", "%needle%", int64(2), int64(10), 10, 0}, seenArgs[1])
 
-	// Unscoped session omits ScopeColumns predicate and passes no scope argument.
 	seenQueries, seenArgs = nil, nil
 	unscopedSess := &queryArgRecorder{
 		fakeSession: fakeSession{unscoped: true, scanFn: sess.scanFn, eachRows: sess.eachRows},
@@ -208,7 +199,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	require.NotContains(t, seenQueries[0], "scope_id")
 	require.Equal(t, []any{int64(1), "%needle%", int64(2), int64(10)}, seenArgs[0])
 
-	// Iter streams rows and closes early on break.
 	var iterated []int64
 	for row, iterErr := range q.Bind(sess).Iter(t.Context(), args, QueryOrder{}) {
 		require.NoError(t, iterErr)
@@ -217,7 +207,6 @@ func TestSQLListScopeColumnsIterAndValidation(t *testing.T) {
 	}
 	require.Equal(t, []int64{2}, iterated)
 
-	// Invalid CountMode and wrong After type fail before I/O.
 	seenQueries = nil
 	_, _, err = q.Bind(sess).List(t.Context(), args, QueryPage{Size: 10, Count: CountMode(99)})
 	require.ErrorContains(t, err, "CountMode")

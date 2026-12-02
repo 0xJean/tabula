@@ -28,7 +28,6 @@ type readSession interface {
 type txBody func(context.Context, readSession) error
 type sharedBody func(ctx context.Context, scoped, reader, alias readSession) error
 
-// Run the same transaction and cursor assertions through each driver's public entry points.
 type sharedAdapter struct {
 	within    func(context.Context, txBody) error
 	shared    func(context.Context, sharedBody) error
@@ -217,7 +216,7 @@ func TestSharedReadRoleAndCursorLifetime(t *testing.T) {
 						var n int
 						err := unscoped.Scan(ctx, "SELECT 1 / $1::integer", []any{0}, &n)
 						require.Equal(t, "22012", tabula.SQLState(err))
-						return nil // Leave the transaction aborted when the runner restores Role.
+						return nil
 					})
 					require.Equal(t, "25P02", tabula.SQLState(err))
 					var exists bool

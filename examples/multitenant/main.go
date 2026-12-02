@@ -1,4 +1,3 @@
-// Command multitenant demonstrates descriptor checks and tenant-isolated reads.
 package main
 
 import (
@@ -81,7 +80,6 @@ func run(ctx context.Context) error {
 	if err := reg.Seal(key); err != nil {
 		return err
 	}
-	// Seed both tenants before checking what each can read.
 	for _, scope := range []tenant{"north", "south"} {
 		err := runner.Within(ctx, scope, func(ctx context.Context, s *stdsql.Session[tenant]) error {
 			_, err := notes.Bind(s).Upsert(ctx, seed, &note{Tenant: scope, Body: "Hello from " + string(scope)})

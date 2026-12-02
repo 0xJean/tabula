@@ -152,7 +152,7 @@ func TestMappedRowAndReadKeysetShareCatalogProof(t *testing.T) {
 			require.Equal(t, "KEY", missing[0].Kind)
 			failures, err := sqlcheck.VerifyRoleStatements(t.Context(), db, work)
 			require.NoError(t, err)
-			require.Len(t, failures, 4) // first and after pages from each plan
+			require.Len(t, failures, 4)
 		})
 	}
 }
@@ -224,7 +224,6 @@ func TestGroupedNumericCursorUsesTheDeclaredEquality(t *testing.T) {
 	base := tplan.Select(project...).From(src)
 	_, err = tplan.TryDefineRead(out, "ambiguous", base.GroupBy(amount.Expr()).WithList(list))
 	require.ErrorContains(t, err, "representation of equal GROUP BY values")
-	// The spelling has its own fixed equality class when it is also grouped.
 	_, err = tplan.TryDefineRead(out, "by_spelling", base.GroupBy(amount.Expr(), spelling).WithList(list))
 	require.NoError(t, err)
 	list.Orders = []tplan.RowOrder{{Name: "amount", Terms: []tplan.RowTerm{tplan.Asc(amount)}}}

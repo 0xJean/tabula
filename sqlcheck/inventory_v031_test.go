@@ -10,7 +10,6 @@ import (
 )
 
 func TestCollectSQL_V031ComposedQueriesAggregatesAndSecurityCallSites(t *testing.T) {
-	// Point temp module at this checkout of tabula via GOWORK or replace in test dir.
 	repoRoot, err := filepath.Abs("..")
 	require.NoError(t, err)
 
@@ -108,7 +107,6 @@ func setup(ctx context.Context, db *sql.DB, dynKey string) {
 	})
 	require.NoError(t, err)
 
-	// Verify SQL declaration and aggregate SQL sites.
 	byMethod := map[string][]SQLSite{}
 	for _, s := range inv.Sites {
 		byMethod[s.Method] = append(byMethod[s.Method], s)
@@ -144,10 +142,8 @@ func setup(ctx context.Context, db *sql.DB, dynKey string) {
 	}
 	require.ElementsMatch(t, []string{"items", "shared_items", "", ""}, existsDefs)
 
-	// Verify dynamic sites generated findings.
 	require.Len(t, inv.Findings, 2)
 
-	// Verify typed security call sites (including aliases & escaped function/method values).
 	hasCall := func(sym string, escaped bool) bool {
 		for _, cs := range inv.CallSites {
 			if cs.Symbol == sym && cs.Escaped == escaped {
@@ -170,7 +166,6 @@ func setup(ctx context.Context, db *sql.DB, dynKey string) {
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.DirectSessionKey", false))
 	require.True(t, hasCall("github.com/0xJean/tabula/stdsql.NewSession", false))
 
-	// Verify BindRolesWithDefinitions expands SQLList variants without manual listing.
 	type viewRow struct {
 		ID   int64  `db:"id"`
 		Kind string `db:"kind"`

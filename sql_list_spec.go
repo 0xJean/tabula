@@ -10,27 +10,19 @@ import (
 	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
-// CountMode controls how a paginated list obtains the total row count.
 type CountMode int
 
 const (
-	// CountExact runs SELECT count(*) with the active filters (default).
 	CountExact CountMode = iota
-	// CountNone skips the count query and returns -1 for total.
 	CountNone
 )
 
-// KeysetPage is one cursor-paginated slice plus whether another page exists.
-// When HasMore is true, Next carries the cursor values extracted from the last
-// returned item in tuple order for the subsequent After call.
 type KeysetPage[T any] struct {
 	Items   []T
 	HasMore bool
 	Next    []any
 }
 
-// SortDirection selects the order of a list query. SortDefault uses the
-// primary term's fixed direction when set, then the QueryOrderSpec's default.
 type SortDirection uint8
 
 const (
@@ -60,48 +52,30 @@ const (
 	scopeParam
 )
 
-// QueryScope declares how a named-parameter SQL query applies row scope on a
-// scoped Registry. On a scoped Registry (S != struct{}), leaving Scope unset
-// fails closed at registration time.
 type QueryScope struct {
 	mode  scopeMode
 	cols  []string
 	param string
 }
 
-// ScopeColumns injects outer WHERE predicates (<col> = $n) using the bound
-// session's scope value on scoped sessions, omitting them on validated
-// unscoped sessions in DefineSQLList. All listed columns share one parameter
-// slot. Applies to driving and inner-joined tables; outer-joined tables must
-// correlate in ON, use a composite foreign key or rely on PostgreSQL RLS.
 func ScopeColumns(cols ...string) QueryScope {
 	return QueryScope{mode: scopeColumns, cols: slices.Clone(cols)}
 }
 
-// ScopeByRLS declares that row scope is enforced by PostgreSQL RLS policies
-// (or CTE/base predicates) rather than an outer scope column predicate.
 func ScopeByRLS() QueryScope { return QueryScope{mode: scopeByRLS} }
 
-// ScopeGlobal declares a query over global lookup tables that have no row scope.
 func ScopeGlobal() QueryScope { return QueryScope{mode: scopeGlobal} }
 
-// ScopeParam binds the current session's scope S automatically to the named
-// parameter @<name> in DefineSQL, DefineSQLExec, DefineSQLReturning or
-// DefineSQLList. The parameter must appear in the SQL and must not also be
-// declared on Args. Unscoped sessions fail closed at execution time.
 func ScopeParam(name string) QueryScope {
 	return QueryScope{mode: scopeParam, param: name}
 }
 
-// QuerySortTerm pairs a parameter-free SQL ordering expression with its matching Row column.
 type QuerySortTerm struct {
 	Expr      string
 	Column    string
 	Direction SortDirection
 }
 
-// QuerySort declares one whitelisted caller sort key on QueryOrderSpec.
-// Expr is a static SQL expression and cannot contain parameter placeholders.
 type QuerySort struct {
 	Key       string
 	Expr      string
@@ -109,8 +83,6 @@ type QuerySort struct {
 	Direction SortDirection
 }
 
-// QueryOrderSpec declares the whitelisted sort choices and optional tie-breaker
-// terms of a list query.
 type QueryOrderSpec struct {
 	Default          string
 	DefaultDirection SortDirection
@@ -121,22 +93,16 @@ type QueryOrderSpec struct {
 type compiledSortTerm struct {
 	expr         string
 	colName      string
-	colIdx       int // -1 when Column omitted (offset-only)
+	colIdx       int
 	dir          SortDirection
 	allowedTypes []string
 }
 
 type compiledSort struct {
 	key   string
-	terms []compiledSortTerm // primary + deduplicated tie-breakers
+	terms []compiledSortTerm
 }
 
-// SQLFilter declares one named, optional WHERE fragment of a SQLList.
-// Parameters use @name placeholders bound from Args.
-// When optionally names the Args field (by db tag name or exported Go field name)
-// that toggles this filter (bool == true, pointer != nil, slice len > 0, string != "").
-// When omitted, a filter referencing exactly one pointer Args parameter is enabled
-// automatically whenever that pointer is non-nil.
 type SQLFilter struct {
 	Name   string
 	SQL    string
@@ -144,9 +110,6 @@ type SQLFilter struct {
 	Secret bool
 }
 
-// SQLListSpec declares a dynamic named-parameter list query using explicit
-// Select, optional Where, optional Tail (GROUP BY / HAVING), optional optimized
-// CountBase, optional Filters, whitelisted Order choices, and pagination bounds.
 type SQLListSpec struct {
 	Name      string
 	Select    string
@@ -157,7 +120,6 @@ type SQLListSpec struct {
 	Filters   []SQLFilter
 	Order     QueryOrderSpec
 	MaxLimit  int
-	// MaxOffset is the largest permitted QueryPage.Offset, inclusive. Zero allows any nonnegative offset.
 	MaxOffset int
 	Keyset    bool
 	Observe   []StatementOption
@@ -166,7 +128,7 @@ type SQLListSpec struct {
 type namedFragment struct {
 	raw    string
 	spans  []pgstmt.Span
-	params []string // distinct parameter names in first-occurrence order
+	params []string
 }
 
 type compiledSQLFilter[Args any] struct {
@@ -176,8 +138,6 @@ type compiledSQLFilter[Args any] struct {
 	secret bool
 }
 
-// SQLList is a compiled, registered named-parameter dynamic list query that
-// executes exclusively through AuthorizedSession (SQLAuthority).
 type SQLList[Row, Args, S any] struct {
 	reg          *Registry[S]
 	name         string
@@ -204,9 +164,6 @@ type SQLList[Row, Args, S any] struct {
 	meta         stmtMeta
 }
 
-// DefineSQLList validates spec against r, registers its finite verification
-// variants in Definition.Statements and Definition.StatementShapes, and returns
-// a compiled SQLList handle. Panics on declaration mistakes at initialization.
 func DefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) *SQLList[Row, Args, S] {
 	l, err := TryDefineSQLList[Row, Args](r, spec)
 	if err != nil {
@@ -215,8 +172,6 @@ func DefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) *SQLList[
 	return l
 }
 
-// TryDefineSQLList validates and atomically registers a named-parameter list
-// query on r, publishing nothing on error.
 func TryDefineSQLList[Row, Args, S any](r *Registry[S], spec SQLListSpec) (*SQLList[Row, Args, S], error) {
 	if r == nil {
 		return nil, errors.New("tabula.DefineSQLList: registry is required")

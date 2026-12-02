@@ -61,7 +61,6 @@ func TestTableSelectionOrderAndOwnership(t *testing.T) {
 	require.Nil(t, plan)
 	require.Equal(t, d, table.Definition())
 
-	// An explicitly typed field on an unmapped layout must agree with previously registered shapes.
 	raw := MapTable(table).As("j")
 	_, err = TryDefineTableRead(raw, "drift", SelectColumns(FieldOf(raw.Rel(), "note", tabula.CatalogType[layoutLabel]("public", "label", nil)).Column()), Select())
 	require.ErrorContains(t, err, "conflicting PostgreSQL types")
@@ -98,8 +97,6 @@ func TestMappedSecretInputWithoutSourceColumn(t *testing.T) {
 	l := MapTable(tab)
 	src := l.As("i")
 	arg := MappedColumn[layoutLabel](l, "note").Input("value")
-	// The secret column supplies only its input metadata. Reading label
-	// requires a grant for label and redacts the private comparison value.
 	field := MappedColumn[layoutLabel](l, "label").On(src.Rel())
 	DefineTableRead(src, "search", SelectColumns(field.Column()), Select().Where(Eq(field.Expr(), arg.Expr())))
 	shape := tab.Definition().StatementShapes["search.global.data"]

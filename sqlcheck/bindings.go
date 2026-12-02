@@ -10,32 +10,21 @@ import (
 	"github.com/0xJean/tabula"
 )
 
-// SQLBinding assigns one inventoried site to its execution roles. Definition
-// names the owning table or view when the collector cannot resolve it. Prefix
-// optionally narrows the registered variants of one plan. Manual Variants
-// carry their own Access or NoAccess requirements. Skip requires a registered exception.
 type SQLBinding struct {
 	Roles      []string
 	Access     []PolicyAccess
 	NoAccess   bool `json:",omitempty"`
 	Variants   []Statement
 	Definition string `json:",omitempty"`
-	// Plan identifies a registered typed family when the source handle is indirect.
-	Plan   string `json:",omitempty"`
-	Prefix string `json:",omitempty"`
-	Skip   bool
+	Plan       string `json:",omitempty"`
+	Prefix     string `json:",omitempty"`
+	Skip       bool
 }
 
-// BindRoles produces a workload from the collected SQL. Missing and stale
-// assignments, unreviewed dynamic sites and empty workloads fail validation.
 func (inv SQLInventory) BindRoles(bindings map[string]SQLBinding) (RoleStatements, error) {
 	return inv.BindRolesWithDefinitions(bindings, nil, nil)
 }
 
-// BindRolesWithDefinitions expands composed queries, aggregates and typed
-// plans against their owning definitions. A missing owner, ambiguous definition, or
-// site with no matching statements returns an error and no partial workload.
-// Supply named Variants for SQL that is not registered in a definition.
 func (inv SQLInventory) BindRolesWithDefinitions(
 	bindings map[string]SQLBinding,
 	defs []tabula.Definition,
@@ -199,8 +188,6 @@ func (site SQLSite) expand(d tabula.Definition, b SQLBinding) ([]Statement, erro
 	return stmts, nil
 }
 
-// An explicit read keeps its original data and bounded keys. Only the list
-// namespace admits a page, count, exists, or list call that belongs to that family.
 func matchesReadList(key, plan, method string) bool {
 	path, ok := strings.CutPrefix(key, plan+".")
 	if !ok {
@@ -232,9 +219,6 @@ func boundedRowForm(form string) bool {
 	return form == "single" || form == "firstrow" || form == "single_first"
 }
 
-// Match the shape that the bound method can actually execute. A bounded
-// exact declaration takes precedence over its unpaged data shape, including
-// when the binding's prefix would otherwise select only that data shape.
 func matchesSingleRow(key, plan, method string, shape tabula.StatementShape, d tabula.Definition) bool {
 	rest, ok := strings.CutPrefix(key, plan+".")
 	if !ok {
@@ -261,7 +245,6 @@ func matchesSingleRow(key, plan, method string, shape tabula.StatementShape, d t
 	if form != "data" || shape.Effects&tabula.EffectRowLock != 0 {
 		return false
 	}
-	// ORDER names may themselves be "offset", "where" or "first".
 	remaining := tail
 	if order, sorted := strings.CutPrefix(tail, "sort."); sorted {
 		_, remaining, _ = strings.Cut(order, ".")

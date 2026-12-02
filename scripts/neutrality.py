@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Check publication text and Git additions without printing their contents."""
 
 import argparse
 import functools
@@ -14,10 +13,9 @@ import sys
 
 
 class CheckError(Exception):
-    """The input or repository could not be checked."""
+    pass
 
 
-# Include unified and compatibility ideographs, kana, hangul and CJK punctuation.
 CJK = re.compile(
     "[\u1100-\u11ff\u2e80-\u2fff\u3000-\u31ff\u3200-\u4dbf\u4e00-\u9fff"
     "\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff01-\uffdc"
@@ -56,7 +54,6 @@ def oid(rev):
 
 
 def lines(data):
-    # Git counts LF only. CR, vertical tab and other control bytes must not move a finding.
     return data.decode("utf-8", errors="surrogateescape").split("\n")
 
 
@@ -73,7 +70,6 @@ def vocabulary():
         if any(x.startswith(b"worktree ") and path.is_relative_to(Path(os.fsdecode(x[9:])).resolve())
                for x in roots):
             raise CheckError("the neutrality policy file must be outside the repository")
-        # Opening with NONBLOCK ensures an unexpected special file cannot hang a hook.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, encoding="utf-8") as file:
             mode = os.fstat(file.fileno()).st_mode
@@ -112,7 +108,6 @@ class Scan:
         if git("for-each-ref", "--count=1", "--contains=" + obj, "--format=%(refname)",
                "refs/heads", "refs/tags", "refs/remotes/origin").stdout:
             return True
-        # A checked out or fetched PR head need not have a local branch yet.
         return any(git("merge-base", "--is-ancestor", obj, tip, allow=(0, 1)).returncode == 0
                    for tip in self.tips)
 
@@ -132,8 +127,6 @@ class Scan:
         if not bad:
             for m in OBJECT.finditer(text):
                 prefix, token = text[:m.start()], m[0]
-                # Decimal numbers without a commit cue are usually sizes or dates.
-                # Go pseudo-versions, SQL fingerprints and checksum fields are data.
                 numeric_value = len(token) < 40 and token.isdigit()
                 color = len(token) == 8 and prefix.endswith("#")
                 if not COMMIT_CUE.search(prefix) and (numeric_value or color or NON_COMMIT.search(prefix)):
@@ -219,14 +212,12 @@ class Scan:
             parents = git("rev-list", "-1", "--parents", item).stdout.split()[1:]
             if parents:
                 added = self.changes(parents[0].decode("ascii"), item)
-                # A merge only introduces text that was absent from every parent.
                 for parent in parents[1:]:
                     if not added:
                         break
                     added &= self.changes(parent.decode("ascii"), item)
                 self.locations.update(added)
             else:
-                # Compute the empty tree using this repository's object format.
                 tree = git("hash-object", "-t", "tree", "--stdin", data=b"").stdout.decode().strip()
                 self.locations.update(self.changes(tree, item))
 
@@ -286,8 +277,6 @@ class Scan:
 
     def push(self, remote):
         self.complete_history()
-        # Remote-tracking branches describe history already published by this clone.
-        # When pushing by URL (no tracking namespace), inspect the full new branch.
         tracked = []
         if remote in git("remote").stdout.decode(errors="replace").splitlines():
             tracked = git("for-each-ref", "--format=%(objectname)", "refs/remotes/" + remote + "/"
@@ -343,7 +332,6 @@ def main():
         args.file = Path(args.file).absolute()
     if args.command == "pr" and args.event:
         args.event = Path(args.event).absolute()
-    # Always diff repository-root paths, including when the hook was invoked in a subdir.
     root = os.fsdecode(git("rev-parse", "--show-toplevel").stdout.rstrip(b"\n"))
     os.chdir(root)
     scan = Scan(vocabulary())

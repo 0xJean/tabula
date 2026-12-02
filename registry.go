@@ -1,12 +1,3 @@
-// Package tabula declares PostgreSQL tables, statements and typed query plans
-// using only the Go standard library. Define derives single-table operations
-// from a row struct's `db` tags. Typed plans can join explicitly named tables,
-// group results, and register ordered pages. A Registry records the SQL shapes
-// and their grants for snapshots, catalog checks, PREPARE and EXPLAIN.
-//
-// Host applications inject their own scope type S (e.g. a tenant scope or
-// struct{}), value converters, and error classification via RegistryConfig so
-// this package stays decoupled from any application domain or error taxonomy.
 package tabula
 
 import (
@@ -22,12 +13,6 @@ import (
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
-// Session executes SQL under a single fixed scope. Transaction adapters and
-// Direct pools implement this interface. Each must close its cursor and stop
-// on the first callback error. A session may implement ReadOnly() bool to
-// decline derived writes and locking reads before any SQL is sent.
-// S is the host application's row-scope value (for example a tenant, org, or
-// workspace ID, or struct{} for applications without row-level scoping).
 type Session[S any] interface {
 	Scope() S
 	Unscoped() bool
@@ -37,12 +22,8 @@ type Session[S any] interface {
 	Each(ctx context.Context, query string, args []any, decode func(func(...any) error) error) error
 }
 
-// ErrorPolicy maps execution and write-guard failures into the host's own
-// error categories. Nil fields fall back to the package's default sentinels.
 type ErrorPolicy struct {
-	Classify func(ctx context.Context, err error) error
-	// Sanitize supplies reviewed error text for structured logs. The default
-	// logs the error class. Trace detail is configured separately with RawErrorDiagnostics.
+	Classify    func(ctx context.Context, err error) error
 	Sanitize    func(err error) string
 	Conflict    error
 	OnceChanged error
@@ -50,63 +31,26 @@ type ErrorPolicy struct {
 	RowCount    error
 }
 
-// RegistryConfig configures one isolated Registry for scope type S.
 type RegistryConfig[S any] struct {
-	// Prefix labels panic and declaration error messages (defaults to "tabula").
-	Prefix string
-	// ScopeID extracts the raw SQL bind argument from a scope value S.
-	// When omitted, the scope value itself identifies the row scope.
-	ScopeID func(S) any
-	// ScopeWrap wraps a *S pointer into a sql.Scanner / driver.Valuer.
-	// Optional when S already implements sql.Scanner and driver.Valuer.
-	ScopeWrap func(*S) any
-	// ScopeLog formats a scope value S into the "tabula.scope" log attribute.
-	// When nil, "tabula.scope" is omitted from log entries.
-	ScopeLog func(S) string
-	// ArrayArg wraps a Go slice for PostgreSQL "= ANY($n)" parameters
-	// (e.g. pqdriver.Array). When nil, slices are passed as-is (native pgx).
-	ArrayArg func(any) any
-	// ArrayColumn resolves a db:"...,array" column's Go slice type into a
-	// converter (e.g. pqdriver.ArrayColumn).
-	ArrayColumn func(reflect.Type) (func(any) any, error)
-	// Errors maps driver and write-guard failures for Rows created from this
-	// registry.
-	Errors ErrorPolicy
-	// Log configures opt-in structured statement logging via log/slog.
-	Log LogConfig
-	// Tracer optionally wraps every statement execution in a tracing span.
-	Tracer Tracer
-	// RawErrorDiagnostics passes original errors to the statement tracer. Driver
-	// messages can contain bound values. The default traces the class and SQLSTATE.
+	Prefix              string
+	ScopeID             func(S) any
+	ScopeWrap           func(*S) any
+	ScopeLog            func(S) string
+	ArrayArg            func(any) any
+	ArrayColumn         func(reflect.Type) (func(any) any, error)
+	Errors              ErrorPolicy
+	Log                 LogConfig
+	Tracer              Tracer
 	RawErrorDiagnostics bool
-	// Metrics optionally records latency, row count, and error class per statement.
-	Metrics Metrics
-	// SessionKey binds the registry at construction so Bind accepts only sessions
-	// carrying a matching SessionProof signed for that exact session instance.
-	SessionKey SessionKey
-	// RequireSealed creates a fail-closed registry that rejects every Bind until
-	// startup code seals it once with Registry.Seal(key). Ignored when SessionKey
-	// is already non-zero.
-	RequireSealed bool
-	// Deny forbids selected table capabilities (such as DenyDelete, DenyUpsert,
-	// DenyUnscopedWrites, DenyCopy) across all descriptors in this registry.
-	Deny Capability
-	// DefaultTypes supplies the PostgreSQL type and input codec for exact Go
-	// types used in table layouts. ColumnType overrides the registry default.
-	DefaultTypes []TypeDefault
-	// TypeFamilies declares Go-type to PostgreSQL compatible type sets for
-	// DefineSQL, DefineSQLExec, DefineSQLReturning and DefineSQLList verification.
-	// Construct entries with TypeFamilyOf or register later with RegisterTypeFamily.
-	TypeFamilies []TypeFamily
-	// SessionGuard optionally enforces additional session-state restrictions
-	// (such as protected VariablePrefixes or ForbidVariableReads) at DefineSQL*
-	// registration time in addition to the built-in GuardNoSessionEscape check.
-	SessionGuard SessionGuardConfig
+	Metrics             Metrics
+	SessionKey          SessionKey
+	RequireSealed       bool
+	Deny                Capability
+	DefaultTypes        []TypeDefault
+	TypeFamilies        []TypeFamily
+	SessionGuard        SessionGuardConfig
 }
 
-// Registry owns registered value converters, error policy, logging, tracing,
-// metrics, and the list of defined tables and views. Applications normally
-// declare one package-level Registry and may construct isolated registries in tests.
 type Registry[S any] struct {
 	statementIssuer     *planrt.Issuer
 	prefix              string
@@ -135,10 +79,6 @@ type Registry[S any] struct {
 	typedColumns map[planrt.PhysicalColumn]planrt.CatalogType
 }
 
-// NewRegistry creates a Registry preloaded with built-in scalar zero
-// converters (string, bool, int, int32, int64, float64, time.Time).
-// Invalid or duplicate DefaultTypes or TypeFamilies declarations, or an invalid
-// SessionGuard configuration, cause a panic.
 func NewRegistry[S any](cfg RegistryConfig[S]) *Registry[S] {
 	prefix := cfg.Prefix
 	if prefix == "" {
@@ -192,37 +132,28 @@ func NewRegistry[S any](cfg RegistryConfig[S]) *Registry[S] {
 	return r
 }
 
-// SetLogLevel atomically updates this Registry's statement logging level.
 func (r *Registry[S]) SetLogLevel(level LogLevel) { r.log.level.Set(level) }
 
-// LogLevel returns this Registry's active statement logging level.
 func (r *Registry[S]) LogLevel() LogLevel { return r.log.level.Level() }
 
-// RegisterType registers a converter wrapping a pointer to a value of type T.
-// Call during initialization before Define.
 func RegisterType[S, V any](r *Registry[S], wrap func(*V) any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.types[reflect.TypeFor[V]()] = func(p any) any { return wrap(p.(*V)) }
 }
 
-// RegisterZero registers scalar type V for the ",zero" db tag option (NULL
-// scans as V's zero value; writes bind V directly).
 func RegisterZero[S, V any](r *Registry[S]) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.zeros[reflect.TypeFor[V]()] = zeroOf[V]
 }
 
-// Defined lists every table defined in r in definition order. The returned
-// definitions are deep copies.
 func (r *Registry[S]) Defined() []Definition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return snapshots(r.defs)
 }
 
-// DefinedViews returns snapshots of all registered views and SQL declarations in definition order.
 func (r *Registry[S]) DefinedViews() []ViewDefinition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -237,7 +168,6 @@ func snapshots(entries []*registration) []Definition {
 	return out
 }
 
-// registration belongs to the Registry. All accesses use the registry mutex.
 type registration struct {
 	id  *planrt.EntryID
 	def Definition

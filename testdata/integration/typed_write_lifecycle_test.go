@@ -55,7 +55,7 @@ INSERT INTO `+schema+`.items SELECT n,0,'note' FROM generate_series(1,100) AS n`
 				_, err, ok := next()
 				require.True(t, ok)
 				require.NoError(t, err)
-				return nil // A suspended operation must make commit fail.
+				return nil
 			})
 			require.Error(t, err)
 			stop()
@@ -89,7 +89,7 @@ CREATE TRIGGER fail_items AFTER UPDATE ON `+schema+`.items FOR EACH STATEMENT EX
 				for _, err := range plan.Bind(s).Iter(ctx, tplan.BindValue(value, int32(1))) {
 					if err != nil {
 						visible = err
-						return nil // This observed operation failure is recoverable.
+						return nil
 					}
 					seen++
 				}
@@ -111,7 +111,7 @@ CREATE TRIGGER fail_items AFTER UPDATE ON `+schema+`.items FOR EACH STATEMENT EX
 					cancel()
 					break
 				}
-				return nil // The canceled drain cannot yield another error.
+				return nil
 			})
 			require.Equal(t, 1, seen)
 			require.ErrorIs(t, err, q.ErrUnobservedWrite)
