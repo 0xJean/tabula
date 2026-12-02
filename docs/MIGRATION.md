@@ -1,10 +1,10 @@
-# Migrating to Tabula v0.6
+# Migrating to Tabula v0.7
 
 Start with the section for the version you are adopting. The integration guide lists the APIs and commands available in this checkout. [Integration guide](INTEGRATION.md) · [Choosing an API](CHOOSING-AN-API.md)
 
-## Pre-v1.0 API Unification (Unreleased)
+## From v0.6 to v0.7
 
-This development series unifies Tabula onto its three clean tiers—fixed `Table` CRUD, named-parameter `DefineSQL*`, and consolidated `tabula/plan`—without removing any PostgreSQL capability.
+v0.7 unifies Tabula onto its three clean tiers—fixed `Table` CRUD, named-parameter `DefineSQL*`, and consolidated `tabula/plan`—plus the shared `txcore` driver engine, without removing any PostgreSQL capability.
 
 ### 1. Root `tabula` string-fragment helpers → `DefineSQL*`
 

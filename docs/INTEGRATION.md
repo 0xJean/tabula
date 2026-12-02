@@ -1,10 +1,10 @@
-# Integrating Tabula v0.6
+# Integrating Tabula v0.7
 
 Start here when adding Tabula to an application. See [Choosing an API](CHOOSING-AN-API.md) to pick between `Table` CRUD, `DefineSQL*` named-parameter SQL, and `tabula/plan` typed AST plans. The [Go API and CLI reference](REFERENCE.md) lists the public packages, functions, methods, types, constants and command flags in this revision.
 
 ## Use the docs that match the build
 
-These pages describe **v0.6**. For a released version, select its Git tag and open the README there. For a development build, open the README at the exact commit you build. Its links to guides and the reference stay on that revision. The changelog records changes between versions. [Migration guide](MIGRATION.md) · [Changelog](../CHANGELOG.md)
+These pages describe **v0.7**. For a released version, select its Git tag and open the README there. For a development build, open the README at the exact commit you build. Its links to guides and the reference stay on that revision. The changelog records changes between versions. [Migration guide](MIGRATION.md) · [Changelog](../CHANGELOG.md)
 
 From an application checkout, ask Go which copy it actually selected. `Dir` locates its source and docs, including a local workspace or replacement. With a replacement, `Version` can still show the requested tag. Check `Replace.Dir` for the code actually in use. Run the second command as well if the application imports the separate pgxdriver module.
 
