@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/lib/pq"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 
 	"github.com/0xJean/tabula"
@@ -50,7 +50,7 @@ func TestV071StaticCRUDLeastPrivilegeAndVerifierPGX(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 
-	db, err := sql.Open("postgres", dsn)
+	db, err := sql.Open("pgx", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
