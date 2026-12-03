@@ -11,10 +11,11 @@ import (
 )
 
 type Column[T any] struct {
-	Name   string
-	Addr   func(*T) any
-	once   bool
-	secret bool
+	Name     string
+	Addr     func(*T) any
+	once     bool
+	secret   bool
+	coalesce bool
 }
 
 func Col[T any](name string, addr func(*T) any) Column[T] { return Column[T]{Name: name, Addr: addr} }
@@ -23,15 +24,18 @@ func (c Column[T]) Once() Column[T] { c.once = true; return c }
 
 func (c Column[T]) Secret() Column[T] { c.secret = true; return c }
 
+func (c Column[T]) CoalesceZero() Column[T] { c.coalesce = true; return c }
+
 type TableSpec[T, K any] struct {
-	RelationScope RelationScope
-	Name, Order   string
-	Columns       []Column[T]
-	SoftDelete    *SoftDelete
-	ReadOnly      bool
-	AllowDelete   bool
-	WriteMode     WriteMode
-	UpdateColumns []string
+	RelationScope         RelationScope
+	Name, Order           string
+	Columns               []Column[T]
+	SoftDelete            *SoftDelete
+	ReadOnly              bool
+	AllowDelete           bool
+	WriteMode             WriteMode
+	UpdateColumns         []string
+	OmitDefaultStatements bool
 }
 
 type Table[T, K, S any] struct {
@@ -39,6 +43,7 @@ type Table[T, K, S any] struct {
 	relationScope           RelationScope
 	order                   string
 	readOnly, allowDelete   bool
+	omitDefaultStatements   bool
 	mode                    WriteMode
 	updateColumns           map[string]bool
 	keys                    []int
@@ -71,12 +76,24 @@ type column[T any] struct {
 	role            planrt.ColumnRole
 	once            bool
 	secret          bool
+	isJSON          bool
+	isArray         bool
+	coalesceLit     string
 	goType          reflect.Type
 	nullable        bool
 	needsColumnType bool
 	target          func(*T) any
+	arg             func(*T) any
 	field           func(*T) any
 	wrap            func(any) any
+	argWrap         func(any) any
+}
+
+func (c column[T]) writeArg(row *T) any {
+	if c.arg != nil {
+		return c.arg(row)
+	}
+	return c.target(row)
 }
 
 type Definition struct {
@@ -135,9 +152,15 @@ func compileTable[T, K, S any](r *Registry[S], spec TableSpec[T, K], plansOnly b
 		return nil, fail("row type %s is not a struct", rt)
 	}
 	t := &Table[T, K, S]{
-		descriptor: newDescriptor[T](r, spec.Name),
-		order:      spec.Order, readOnly: spec.ReadOnly, allowDelete: spec.AllowDelete, mode: spec.WriteMode,
-		scope: -1, deleted: -1, version: -1,
+		descriptor:            newDescriptor[T](r, spec.Name),
+		order:                 spec.Order,
+		readOnly:              spec.ReadOnly,
+		allowDelete:           spec.AllowDelete,
+		omitDefaultStatements: spec.OmitDefaultStatements,
+		mode:                  spec.WriteMode,
+		scope:                 -1,
+		deleted:               -1,
+		version:               -1,
 	}
 	t.plansOnly = plansOnly
 	if plansOnly {
@@ -207,7 +230,7 @@ func parseColumnTag(tag string) (parsedTag, error) {
 			roles = append(roles, planrt.RoleDeleted)
 		case "version":
 			roles = append(roles, planrt.RoleVersion)
-		case "serial", "once", "json", "zero", "array", "secret":
+		case "serial", "once", "json", "zero", "array", "secret", "coalesce":
 		default:
 			return parsedTag{}, fmt.Errorf("column %s: option %s is unknown", name, option)
 		}
@@ -226,8 +249,12 @@ func parseColumnTag(tag string) (parsedTag, error) {
 		return parsedTag{}, fmt.Errorf("column %s: option array cannot combine with json", name)
 	case options["array"] && options["zero"]:
 		return parsedTag{}, fmt.Errorf("column %s: option array cannot combine with zero", name)
+	case options["coalesce"] && options["json"]:
+		return parsedTag{}, fmt.Errorf("column %s: option coalesce cannot combine with json", name)
+	case options["coalesce"] && options["zero"]:
+		return parsedTag{}, fmt.Errorf("column %s: option coalesce cannot combine with zero", name)
 	}
-	for _, option := range []string{"once", "json", "zero", "array", "secret"} {
+	for _, option := range []string{"once", "json", "zero", "array", "secret", "coalesce"} {
 		if r != planrt.RolePlain && options[option] {
 			return parsedTag{}, fmt.Errorf("column %s: option %s cannot combine with %s", name, option, r)
 		}
@@ -253,17 +280,28 @@ func (t *Table[T, K, S]) tagged(f reflect.StructField, index []int, tag string, 
 	if t.reg.scopeType != nil && f.Type == t.reg.scopeType && r != planrt.RoleScope {
 		return fail("column %s: %s maps only the scope column", name, t.reg.scopeType)
 	}
-	wrap, isRaw, err := t.reg.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
+	wrap, argWrap, isRaw, err := t.reg.resolveColumnCodecs(f.Type, options["json"], options["zero"], options["array"])
 	if err != nil {
 		return fail("column %s: %w", name, err)
+	}
+	var coalesceLit string
+	if options["coalesce"] {
+		coalesceLit, err = t.reg.coalesceZeroLiteral(f.Type, options["array"])
+		if err != nil {
+			return fail("column %s: %w", name, err)
+		}
 	}
 	t.serial = t.serial || options["serial"]
 	field := fieldAccessor[T](reflect.TypeFor[T](), index)
 	return t.add(column[T]{
-		name: name, fieldName: f.Name, role: r, once: options["once"], secret: options["secret"], field: field,
-		goType: f.Type, nullable: isNullableGoType(f.Type) || options["zero"] || options["array"],
+		name: name, fieldName: f.Name, role: r, once: options["once"], secret: options["secret"],
+		isJSON: options["json"], isArray: options["array"], coalesceLit: coalesceLit, field: field,
+		goType: f.Type, nullable: isNullableGoType(f.Type) || options["zero"] || options["array"] || options["coalesce"],
 		needsColumnType: options["json"] || options["array"],
-		target:          composeTarget(field, wrap, isRaw), wrap: wrap,
+		target:          composeTarget(field, wrap, isRaw),
+		arg:             composeTarget(field, argWrap, isRaw && f.Type.Kind() != reflect.Pointer),
+		wrap:            wrap,
+		argWrap:         argWrap,
 	}, fail)
 }
 
@@ -320,8 +358,10 @@ func (t *Table[T, K, S]) liveWhereClause(scoped bool) string {
 
 func (t *Table[T, K, S]) derive() {
 	names := make([]string, len(t.cols))
+	selectCols := make([]string, len(t.cols))
 	for i, c := range t.cols {
 		names[i] = c.name
+		selectCols[i] = c.selectSQL()
 		if t.mode.allows(updateOp) && c.updatable() && t.permitsColumn(c.name) {
 			t.stmt.setColumns = append(t.stmt.setColumns, i)
 		}
@@ -334,7 +374,7 @@ func (t *Table[T, K, S]) derive() {
 			t.stmt.insertColumns = append(t.stmt.insertColumns, i)
 		}
 	}
-	t.stmt.columns = strings.Join(names, ", ")
+	t.stmt.columns = strings.Join(selectCols, ", ")
 	if t.mode.allows(insertOp) {
 		t.deriveInsert()
 	}
@@ -473,3 +513,7 @@ func (t *Table[T, K, S]) Bind(s Session[S]) *Rows[T, K, S] {
 func (t *Table[T, K, S]) ReadOnly() bool { return t.readOnly }
 
 func (t *Table[T, K, S]) AllowsDelete() bool { return t.allowDelete }
+
+func (t *Table[T, K, S]) usesScopePredicate() bool {
+	return t.scope >= 0 && t.relationScope != ByRLS()
+}

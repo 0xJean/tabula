@@ -60,7 +60,7 @@ func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], err
 	}
 	names := make([]string, len(v.cols))
 	for i, c := range v.cols {
-		names[i] = c.name
+		names[i] = c.selectSQL()
 	}
 	v.colList = strings.Join(names, ", ")
 	return v, nil
@@ -93,7 +93,7 @@ func (v *View[T, S]) tagged(f reflect.StructField, index []int, namePrefix, tag 
 	options := map[string]bool{}
 	for _, option := range parts[1:] {
 		switch option {
-		case "json", "zero", "array", "secret":
+		case "json", "zero", "array", "secret", "coalesce":
 			options[option] = true
 		default:
 			return fail("column %s: option %s is not supported on a View", name, option)
@@ -106,21 +106,35 @@ func (v *View[T, S]) tagged(f reflect.StructField, index []int, namePrefix, tag 
 		return fail("column %s: option array cannot combine with json", name)
 	case options["array"] && options["zero"]:
 		return fail("column %s: option array cannot combine with zero", name)
+	case options["coalesce"] && options["json"]:
+		return fail("column %s: option coalesce cannot combine with json", name)
+	case options["coalesce"] && options["zero"]:
+		return fail("column %s: option coalesce cannot combine with zero", name)
 	}
 	wrap, isRaw, err := v.reg.resolveTarget(f.Type, options["json"], options["zero"], options["array"])
 	if err != nil {
 		return fail("column %s: %w", name, err)
 	}
+	var coalesceLit string
+	if options["coalesce"] {
+		coalesceLit, err = v.reg.coalesceZeroLiteral(f.Type, options["array"])
+		if err != nil {
+			return fail("column %s: %w", name, err)
+		}
+	}
 	field := fieldAccessor[T](reflect.TypeFor[T](), index)
 	return v.add(column[T]{
-		name:     name,
-		secret:   options["secret"],
-		field:    field,
-		goType:   f.Type,
-		nullable: isNullableGoType(f.Type) || options["zero"] || options["array"],
-		target:   composeTarget(field, wrap, isRaw),
-		wrap:     wrap,
-		prefix:   namePrefix,
+		name:        name,
+		secret:      options["secret"],
+		isJSON:      options["json"],
+		isArray:     options["array"],
+		coalesceLit: coalesceLit,
+		field:       field,
+		goType:      f.Type,
+		nullable:    isNullableGoType(f.Type) || options["zero"] || options["array"] || options["coalesce"],
+		target:      composeTarget(field, wrap, isRaw),
+		wrap:        wrap,
+		prefix:      namePrefix,
 	}, fail)
 }
 

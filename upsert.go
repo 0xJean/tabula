@@ -4,30 +4,53 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/0xJean/tabula/internal/planrt"
 )
 
 type UpsertSpec struct {
-	Conflict  []string
-	Update    []string
-	Where     string
-	Returning []string
+	Conflict          []string
+	ConflictIsNull    []string
+	ConflictIsNotNull []string
+	Update            []string
+	Where             string
+	Returning         []string
 }
 
 type UpsertPlan[T, K, S any] struct {
-	t        *Table[T, K, S]
-	key      string
-	sql      string
-	conflict string
-	retIdx   []int
-	meta     stmtMeta
+	t          *Table[T, K, S]
+	key        string
+	sql        string
+	conflict   string
+	retIdx     []int
+	meta       stmtMeta
+	privileges []DefinedPrivilege
+	shape      StatementShape
+	hasShape   bool
 }
 
 func (u *UpsertPlan[T, K, S]) SQL() string { return u.sql }
 
 func (u *UpsertPlan[T, K, S]) Key() string { return u.key }
+
+func (u *UpsertPlan[T, K, S]) Definition() Definition {
+	if u == nil || u.t == nil {
+		return Definition{}
+	}
+	def := Definition{
+		Name:       u.t.name,
+		Columns:    u.t.definedColumns(),
+		Statements: map[string]string{u.key: u.sql},
+		Privileges: clonePrivileges(u.privileges),
+	}
+	if u.hasShape {
+		def.StatementQueries = map[string]string{u.key: u.key}
+		def.StatementShapes = map[string]StatementShape{u.key: u.shape.Clone()}
+	}
+	return def
+}
 
 func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) *UpsertPlan[T, K, S] {
 	plan, err := t.TryDefineUpsert(key, spec, opts...)
@@ -35,6 +58,9 @@ func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...State
 		panic(err)
 	}
 	t.registerStatement(key, plan.sql, "")
+	if t.omitDefaultStatements {
+		t.appendPrivileges(plan.privileges)
+	}
 	if t.reg.SQLAuthority().DeniesLegacySQL() {
 		method := CallExec
 		if len(plan.retIdx) > 0 {
@@ -43,6 +69,15 @@ func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...State
 		plan.meta.fixed = t.fixedShape(key, plan.sql, method, EffectWrite)
 	}
 	return plan
+}
+
+func (t *Table[T, K, S]) appendPrivileges(privs []DefinedPrivilege) {
+	if len(privs) == 0 || t.entry == nil {
+		return
+	}
+	t.reg.mu.Lock()
+	defer t.reg.mu.Unlock()
+	t.entry.def.Privileges = append(t.entry.def.Privileges, clonePrivileges(privs)...)
 }
 
 func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...StatementOption) (*UpsertPlan[T, K, S], error) {
@@ -64,7 +99,7 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 	if !t.mode.allows(insertOp) {
 		return nil, fail("%w: upsert requires inserts", ErrOperationDenied)
 	}
-	if t.mode == WriteInsertOnly && (len(spec.Conflict) != 0 || len(spec.Update) != 0 || len(spec.Returning) != 0 || strings.TrimSpace(spec.Where) != "") {
+	if t.mode == WriteInsertOnly && (len(spec.Conflict) != 0 || len(spec.ConflictIsNull) != 0 || len(spec.ConflictIsNotNull) != 0 || len(spec.Update) != 0 || len(spec.Returning) != 0 || strings.TrimSpace(spec.Where) != "") {
 		return nil, fail("%w: WriteInsertOnly permits only targetless ON CONFLICT DO NOTHING without RETURNING", ErrOperationDenied)
 	}
 	if t.reg.deny&DenyUpsert != 0 {
@@ -76,6 +111,9 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 	if len(spec.Conflict) == 0 && t.mode != WriteInsertOnly {
 		return nil, fail("conflict columns are required")
 	}
+	if (len(spec.ConflictIsNull) > 0 || len(spec.ConflictIsNotNull) > 0) && len(spec.Conflict) == 0 {
+		return nil, fail("ConflictIsNull and ConflictIsNotNull require Conflict columns")
+	}
 	seenConflict := make(map[string]bool, len(spec.Conflict))
 	for _, col := range spec.Conflict {
 		if _, ok := t.byName[col]; !ok {
@@ -86,6 +124,40 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 		}
 		seenConflict[col] = true
 	}
+	seenConflictNull := make(map[string]bool, len(spec.ConflictIsNull))
+	conflictPreds := make([]string, 0, len(spec.ConflictIsNull)+len(spec.ConflictIsNotNull))
+	for _, col := range spec.ConflictIsNull {
+		idx, ok := t.byName[col]
+		if !ok {
+			return nil, fail("ConflictIsNull column %s is not declared", col)
+		}
+		if seenConflictNull[col] {
+			return nil, fail("ConflictIsNull column %s declared twice", col)
+		}
+		if t.usesScopePredicate() && idx == t.scope {
+			return nil, fail("ConflictIsNull cannot reference scope column %s", col)
+		}
+		seenConflictNull[col] = true
+		conflictPreds = append(conflictPreds, col+" IS NULL")
+	}
+	seenConflictNotNull := make(map[string]bool, len(spec.ConflictIsNotNull))
+	for _, col := range spec.ConflictIsNotNull {
+		idx, ok := t.byName[col]
+		if !ok {
+			return nil, fail("ConflictIsNotNull column %s is not declared", col)
+		}
+		if seenConflictNotNull[col] {
+			return nil, fail("ConflictIsNotNull column %s declared twice", col)
+		}
+		if seenConflictNull[col] {
+			return nil, fail("column %s cannot appear in both ConflictIsNull and ConflictIsNotNull", col)
+		}
+		if t.usesScopePredicate() && idx == t.scope {
+			return nil, fail("ConflictIsNotNull cannot reference scope column %s", col)
+		}
+		seenConflictNotNull[col] = true
+		conflictPreds = append(conflictPreds, col+" IS NOT NULL")
+	}
 
 	var b strings.Builder
 
@@ -94,6 +166,10 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 		b.WriteString(" (")
 		b.WriteString(strings.Join(spec.Conflict, ", "))
 		b.WriteByte(')')
+		if len(conflictPreds) > 0 {
+			b.WriteString(" WHERE ")
+			b.WriteString(strings.Join(conflictPreds, " AND "))
+		}
 	}
 	b.WriteByte(' ')
 
@@ -153,10 +229,117 @@ func (t *Table[T, K, S]) TryDefineUpsert(key string, spec UpsertSpec, opts ...St
 			retIdx[i] = idx
 		}
 		b.WriteString(" RETURNING ")
-		b.WriteString(strings.Join(spec.Returning, ", "))
+		b.WriteString(t.columnList(retIdx))
 	}
 
-	return &UpsertPlan[T, K, S]{t: t, key: key, sql: t.stmt.values + b.String(), conflict: conflict, retIdx: retIdx, meta: statementMeta(t.name+"."+key, opts)}, nil
+	insertCols := t.InsertColumns()
+	if t.mode == WriteInsertOnly && len(insertCols) == 0 {
+		insertCols = []string{t.cols[t.keys[0]].name}
+	}
+	privileges := []DefinedPrivilege{{Table: t.name, Privilege: "INSERT", Columns: insertCols}}
+	if t.serial && t.mode.allows(insertOp) {
+		privileges = append(privileges, DefinedPrivilege{Table: t.name, Privilege: "USAGE", Sequence: t.cols[t.keys[0]].name})
+	}
+	selectSeen := make(map[string]bool)
+	var selectCols []string
+	for _, col := range spec.Conflict {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	for _, col := range spec.ConflictIsNull {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	for _, col := range spec.ConflictIsNotNull {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	for _, col := range spec.Update {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	if len(spec.Update) > 0 && t.scope >= 0 && !seenConflict[t.cols[t.scope].name] {
+		selectCols = appendUniqueCol(selectCols, selectSeen, t.cols[t.scope].name)
+	}
+	for _, col := range spec.Returning {
+		selectCols = appendUniqueCol(selectCols, selectSeen, col)
+	}
+	if len(selectCols) > 0 {
+		privileges = append(privileges, DefinedPrivilege{Table: t.name, Privilege: "SELECT", Columns: selectCols})
+	}
+	if len(spec.Update) > 0 {
+		privileges = append(privileges, DefinedPrivilege{Table: t.name, Privilege: "UPDATE", Columns: slices.Clone(spec.Update)})
+	}
+
+	meta := statementMeta(t.name+"."+key, opts)
+	shape, hasShape := t.buildUpsertShape(spec, retIdx, privileges, selectCols, meta)
+
+	return &UpsertPlan[T, K, S]{
+		t:          t,
+		key:        key,
+		sql:        t.stmt.values + b.String(),
+		conflict:   conflict,
+		retIdx:     retIdx,
+		meta:       meta,
+		privileges: privileges,
+		shape:      shape,
+		hasShape:   hasShape,
+	}, nil
+}
+
+func (t *Table[T, K, S]) buildUpsertShape(
+	spec UpsertSpec,
+	retIdx []int,
+	privileges []DefinedPrivilege,
+	selectCols []string,
+	meta stmtMeta,
+) (StatementShape, bool) {
+	inputs := make([]ShapeInput, 0, len(t.stmt.insertColumns))
+	for _, colIdx := range t.stmt.insertColumns {
+		c := t.cols[colIdx]
+		var allowed []string
+		var err error
+		if colIdx == t.scope {
+			allowed, err = t.reg.scopeAllowedTypes()
+		} else {
+			allowed, err = t.reg.allowedTypes(c.goType, c.isJSON, c.isArray, sqlTypeInput)
+		}
+		if err != nil {
+			return StatementShape{}, false
+		}
+		inputs = append(inputs, ShapeInput{
+			Name:         c.name,
+			Scope:        colIdx == t.scope,
+			Secret:       meta.secret || c.secret,
+			AllowedTypes: allowed,
+		})
+	}
+	var result []ShapeField
+	if len(retIdx) > 0 {
+		result = make([]ShapeField, len(retIdx))
+		for i, colIdx := range retIdx {
+			c := t.cols[colIdx]
+			allowed, err := tableColumnResultAllowedTypes(t.reg, c)
+			if err != nil {
+				return StatementShape{}, false
+			}
+			result[i] = ShapeField{Name: c.name, Nullable: c.nullable, AllowedTypes: allowed}
+		}
+	}
+	access := []ShapeAccess{{Relation: t.name, Command: "INSERT"}}
+	if len(spec.Update) > 0 {
+		access = append(access, ShapeAccess{Relation: t.name, Command: "UPDATE"})
+	}
+	if len(selectCols) > 0 {
+		access = append(access, ShapeAccess{Relation: t.name, Command: "SELECT"})
+	}
+	schemaUsage, forceRLS := t.shapeMetadata()
+	return StatementShape{
+		Inputs:      inputs,
+		Result:      result,
+		Effects:     EffectWrite,
+		Privileges:  clonePrivileges(privileges),
+		Access:      access,
+		ForceRLS:    forceRLS,
+		SchemaUsage: schemaUsage,
+		StructSQL:   true,
+	}, true
 }
 
 func (r *Rows[T, K, S]) Upsert(ctx context.Context, plan *UpsertPlan[T, K, S], row *T) (bool, error) {

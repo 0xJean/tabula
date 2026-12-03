@@ -38,6 +38,8 @@ type sqlArgField[Args any] struct {
 	field        func(*Args) any
 	bind         func(*Args) (any, error)
 	secret       bool
+	isJSON       bool
+	isArray      bool
 	allowedTypes []string
 }
 
@@ -86,16 +88,26 @@ func compileSQLRow[Row, S any](r *Registry[S], name string, fail func(string, ..
 		if err != nil {
 			return fail("row column %s: %w", colName, err)
 		}
+		var coalesceLit string
+		if options["coalesce"] {
+			coalesceLit, err = r.coalesceZeroLiteral(f.Type, options["array"])
+			if err != nil {
+				return fail("row column %s: %w", colName, err)
+			}
+		}
 		allowed, err := r.allowedTypes(f.Type, options["json"], options["array"], sqlTypeResult)
 		if err != nil {
 			return fail("row column %s: %w", colName, err)
 		}
 		field := fieldAccessor[Row](rt, idx)
-		nullable := isNullableGoType(f.Type) || options["zero"] || options["array"]
+		nullable := isNullableGoType(f.Type) || options["zero"] || options["array"] || options["coalesce"]
 		if err := v.add(column[Row]{
 			name:            colName,
 			fieldName:       f.Name,
 			secret:          options["secret"],
+			isJSON:          options["json"],
+			isArray:         options["array"],
+			coalesceLit:     coalesceLit,
 			field:           field,
 			goType:          f.Type,
 			nullable:        nullable,
@@ -223,6 +235,8 @@ func compileSQLArgs[Args, S any](r *Registry[S], fail func(string, ...any) error
 			field:        fieldFn,
 			bind:         binder,
 			secret:       options["secret"],
+			isJSON:       options["json"],
+			isArray:      options["array"],
 			allowedTypes: allowed,
 		})
 		if active := buildWhenPredicate[Args](rt, idx, f.Type); active != nil {

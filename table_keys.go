@@ -34,7 +34,11 @@ func (t *Table[T, K, S]) bindKeys(fail func(string, ...any) error) error {
 	if len(t.keys) == 1 {
 		col := t.cols[t.keys[0]]
 		if col.goType == kt {
-			t.keyBinders = []func(*K) any{func(k *K) any { return col.wrap(k) }}
+			wrap := col.argWrap
+			if wrap == nil {
+				wrap = col.wrap
+			}
+			t.keyBinders = []func(*K) any{func(k *K) any { return wrap(k) }}
 			t.keyBuilder = func(row *T) K { return *col.field(row).(*K) }
 			return nil
 		}
@@ -101,7 +105,10 @@ func (t *Table[T, K, S]) bindKeys(fail func(string, ...any) error) error {
 	t.keyBinders = make([]func(*K) any, len(t.keys))
 	for pos, colIdx := range t.keys {
 		idx := keyFieldIdx[pos]
-		wrap := t.cols[colIdx].wrap
+		wrap := t.cols[colIdx].argWrap
+		if wrap == nil {
+			wrap = t.cols[colIdx].wrap
+		}
 		t.keyBinders[pos] = func(k *K) any {
 			ptr := reflect.ValueOf(k).Elem().FieldByIndex(idx).Addr().Interface()
 			return wrap(ptr)
@@ -252,7 +259,7 @@ func (t *Table[T, K, S]) resolveReturningColumns(columns []string) []int {
 func (t *Table[T, K, S]) columnList(idx []int) string {
 	names := make([]string, len(idx))
 	for n, i := range idx {
-		names[n] = t.cols[i].name
+		names[n] = t.cols[i].selectSQL()
 	}
 	return strings.Join(names, ", ")
 }

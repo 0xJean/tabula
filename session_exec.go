@@ -152,7 +152,7 @@ func (b *sessionBinding[S]) runAuth(
 	if raw == nil {
 		return n, nil
 	}
-	if errors.Is(raw, ErrNotFound) || errors.Is(raw, ErrMultipleRows) {
+	if errors.Is(raw, ErrNotFound) || errors.Is(raw, ErrMultipleRows) || errors.Is(raw, b.reg.rowCountErr()) {
 		return n, raw
 	}
 	return n, b.fail(ctx, raw)
@@ -622,26 +622,33 @@ func (t *Table[T, K, S]) checkFixedIdentifiers() error {
 	if t.order == "" {
 		return nil
 	}
-	terms, err := pgstmt.ScanFragment(t.order)
+	if err := validateOrderClause(t.order, columns); err != nil {
+		return fmt.Errorf("%w: %s", ErrLegacySQL, err.Error())
+	}
+	return nil
+}
+
+func validateOrderClause(order string, columns map[string]bool) error {
+	terms, err := pgstmt.ScanFragment(order)
 	if err != nil || len(terms) == 0 {
-		return fmt.Errorf("%w: invalid default order", ErrLegacySQL)
+		return errors.New("invalid order clause")
 	}
 	for len(terms) > 0 {
 		if !columns[planrt.CatalogIdentifier(terms[0])] {
-			return fmt.Errorf("%w: default order needs a declared column", ErrLegacySQL)
+			return errors.New("order clause needs a declared column")
 		}
 		terms = terms[1:]
-		if len(terms) > 0 && (terms[0].Text == "asc" || terms[0].Text == "desc") {
+		if len(terms) > 0 && terms[0].Kind == pgstmt.Word && (terms[0].Text == "asc" || terms[0].Text == "desc") {
 			terms = terms[1:]
 		}
-		if len(terms) >= 2 && terms[0].Text == "nulls" && (terms[1].Text == "first" || terms[1].Text == "last") {
+		if len(terms) >= 2 && terms[0].Kind == pgstmt.Word && terms[0].Text == "nulls" && terms[1].Kind == pgstmt.Word && (terms[1].Text == "first" || terms[1].Text == "last") {
 			terms = terms[2:]
 		}
 		if len(terms) == 0 {
 			return nil
 		}
 		if len(terms) < 2 || terms[0].Text != "," {
-			return fmt.Errorf("%w: invalid default order", ErrLegacySQL)
+			return errors.New("invalid order clause")
 		}
 		terms = terms[1:]
 	}

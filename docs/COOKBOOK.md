@@ -138,6 +138,131 @@ defs := sqlcheck.ViewsToDefinitions(reg.DefinedViews())
 failures, err := sqlcheck.VerifyStatementsUsing(ctx, pgxdriver.SQLVerifier(pool), defs, "scope_reader")
 ```
 
+## Static non-PK table plans, COALESCE projections and restricted-column checks
+
+Use `TableSpec.OmitDefaultStatements`, `db:"...,coalesce"` (or `Column[T].CoalesceZero()`), `DefineLookup`, `DefineInsert`, `DefinePatch`, `DefineDeleteBy`, and `UpsertPlan.Definition()` (with optional `ConflictIsNull`/`ConflictIsNotNull` partial-index predicates) when a table needs init-compiled queries and writes with exact per-statement column privileges under `DenyLegacySQL`:
+
+```go
+type ScopeKey string
+
+type Item struct {
+	ID         int64      `db:"id,key,serial"`
+	ScopeID    ScopeKey   `db:"scope_id"`
+	Code       string     `db:"code"`
+	ExtKey     *string    `db:"ext_key"`
+	Region     string     `db:"region"`
+	State      string     `db:"state"`
+	Note       string     `db:"note,coalesce"`
+	Rank       int16      `db:"rank,coalesce"`
+	Active     bool       `db:"active,coalesce"`
+	Tags       []string   `db:"tags,array,coalesce"`
+	SecretHash string     `db:"secret_hash,coalesce,secret"`
+	Version    int        `db:"version,version"`
+	ReleasedAt *time.Time `db:"released_at"`
+	DeletedAt  *time.Time `db:"deleted_at,deleted"`
+}
+
+type CodeRegionArgs struct {
+	Code   string `db:"code"`
+	Region string `db:"region"`
+}
+
+type AdvanceStateArgs struct {
+	Code            string     `db:"code"`
+	State           string     `db:"state"`
+	ExpectedState   string     `db:"expected_state"`
+	Note            string     `db:"note"`
+	Version         int        `db:"version"`
+	ExpectedVersion int        `db:"expected_version"`
+	ReleasedAt      *time.Time `db:"released_at"`
+}
+
+type RegionArgs struct {
+	Region string `db:"region"`
+}
+
+var (
+	items = tabula.Define(reg, tabula.TableSpec[Item, int64]{
+		Name:                  "public.items",
+		RelationScope:         tabula.ByRLS(),
+		AllowDelete:           true,
+		OmitDefaultStatements: true,
+	})
+
+	lookupByCodeRegion = tabula.DefineLookup[Item, int64, CodeRegionArgs](items, "by_code_region", tabula.LookupSpec{
+		Where: []string{"code", "region"},
+		Order: "id ASC",
+		Limit: 10,
+	})
+
+	insertItemPlan = tabula.DefineInsert(items, "insert_item", tabula.InsertSpec{
+		Returning: []string{"id", "note"},
+	})
+
+	advanceItemState = tabula.DefinePatch[Item, int64, AdvanceStateArgs](items, "advance_state", tabula.PatchSpec{
+		Set:   []string{"state", "note", "version", "released_at"},
+		Where: []string{"code"},
+		WhereParams: []tabula.ColumnParam{
+			{Column: "state", Param: "expected_state"},
+			{Column: "version", Param: "expected_version"},
+		},
+		IsNull: []string{"released_at"},
+	})
+
+	upsertItem = items.DefineUpsert("put_item", tabula.UpsertSpec{
+		Conflict:          []string{"scope_id", "ext_key"},
+		ConflictIsNull:    []string{"deleted_at"},
+		ConflictIsNotNull: []string{"ext_key"},
+		Update:            []string{"state", "note"},
+		Returning:         []string{"id", "note"},
+	})
+
+	purgeDeletedByRegion = tabula.DefineDeleteBy[Item, int64, RegionArgs](items, "purge_deleted", tabula.DeleteSpec{
+		Where:     []string{"region"},
+		IsNotNull: []string{"deleted_at"},
+	})
+)
+```
+
+Execute bound handles with the same `stdsql` or `pgxdriver` session:
+
+```go
+err := insertItemPlan.Bind(sess).Exec(ctx, &newItem)        // populates newItem.ID and coalesced newItem.Note; fails on 23505
+inserted, err := insertItemPlan.Bind(sess).ExecMany(ctx, batch)
+
+row, err := lookupByCodeRegion.Bind(sess).One(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
+rows, err := lookupByCodeRegion.Bind(sess).All(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
+ok, err := lookupByCodeRegion.Bind(sess).Exists(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
+count, err := lookupByCodeRegion.Bind(sess).Count(ctx, CodeRegionArgs{Code: "A1", Region: "us"})
+
+err = advanceItemState.Bind(sess).ExecOne(ctx, AdvanceStateArgs{
+	Code: "A1", State: "done", ExpectedState: "open",
+	Note: "verified", Version: 2, ExpectedVersion: 1, ReleasedAt: &now,
+}) // returns tabula.ErrNotFound when the CAS predicate matches 0 rows
+
+removed, err := purgeDeletedByRegion.Bind(sess).Exec(ctx, RegionArgs{Region: "eu"})
+```
+
+Bind each standalone `.Definition()` to its least-privilege database role and audit sensitive columns against accidental `SELECT` or DML `RETURNING` projections:
+
+```go
+work := sqlcheck.RoleStatements{}
+work.AddDefinitions("scope_reader", lookupByCodeRegion.Definition())
+work.AddDefinitions("scope_inserter", insertItemPlan.Definition())
+work.AddDefinitions("scope_writer", advanceItemState.Definition(), upsertItem.Definition())
+work.AddDefinitions("scope_cleaner", purgeDeletedByRegion.Definition())
+
+findings, err := sqlcheck.VerifyRoleStatementsUsing(ctx, pgxdriver.SQLVerifier(pool), work)
+
+violations := sqlcheck.CheckRestrictedSelectColumns(reg.Defined(), []sqlcheck.RestrictedColumnRule{
+	{
+		Relation:          "public.items",
+		Column:            "secret_hash",
+		AllowedStatements: []string{"public.items.by_code_region"},
+	},
+})
+```
+
 ## Operation savepoints
 
 Both transaction sessions implement `tabula.OperationSession[S]`. `WithinOperation` receives a sealed child and a fresh callback context. Execute the whole operation through that child; returning an error or panicking rolls its changes back while preserving earlier transaction work. Parent and sibling handles remain reserved until the operation ends. Nested operations use nested savepoints.

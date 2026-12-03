@@ -146,28 +146,74 @@ func isNullableGoType(ft reflect.Type) bool {
 	return networkType(ft) || ft.Kind() == reflect.Pointer || strings.HasPrefix(ft.Name(), "Null")
 }
 
+func (d *descriptor[T, S]) registerTablePlanShape(key, query string, shape StatementShape) error {
+	if d.entry == nil {
+		return fmt.Errorf("%s: descriptor %s is not registered", d.prefix(), d.name)
+	}
+	d.reg.mu.Lock()
+	defer d.reg.mu.Unlock()
+	e := d.entry
+	for shapeKey := range e.def.StatementShapes {
+		if e.def.StatementQueries[shapeKey] == key {
+			return fmt.Errorf("%s: %s plan %q already registered", d.prefix(), d.name, key)
+		}
+	}
+	if _, ok := e.def.Statements[key]; ok {
+		return fmt.Errorf("%s.Statement %s: key %s declared twice", d.prefix(), d.name, key)
+	}
+	if e.def.Statements == nil {
+		e.def.Statements = make(map[string]string)
+	}
+	if e.def.StatementQueries == nil {
+		e.def.StatementQueries = make(map[string]string)
+	}
+	if e.def.StatementShapes == nil {
+		e.def.StatementShapes = make(map[string]StatementShape)
+	}
+	e.def.Statements[key] = query
+	e.def.StatementQueries[key] = key
+	e.def.StatementShapes[key] = shape.Clone()
+	return nil
+}
+
 func (d *descriptor[T, S]) escape(c Column[T], fail func(string, ...any) error) error {
 	if c.Name == "" || c.Addr == nil {
 		return fail("Col %q needs a name and an address", c.Name)
 	}
 	target := c.Addr
+	arg := c.Addr
+	argWrap := raw
 	vt := reflect.TypeOf(c.Addr(new(T)))
 	if !scanner(vt) {
 		if vt == nil || vt.Kind() != reflect.Pointer {
 			return fail("column %s: Col must address a field, got %v", c.Name, vt)
 		}
-		wrap, err := d.reg.Resolve(vt.Elem(), false, false)
+		ft := vt.Elem()
+		wrap, aw, isRaw, err := d.reg.resolveColumnCodecs(ft, false, false, false)
 		if err != nil {
 			return fail("column %s: %w", c.Name, err)
 		}
-		target = func(row *T) any { return wrap(c.Addr(row)) }
+		target = composeTarget(c.Addr, wrap, isRaw)
+		arg = composeTarget(c.Addr, aw, isRaw && ft.Kind() != reflect.Pointer)
+		argWrap = aw
 	}
 	held := vt
 	if held.Kind() == reflect.Pointer {
 		held = held.Elem()
 	}
-	nullable := isNullableGoType(held)
-	return d.add(column[T]{name: c.Name, once: c.once, secret: c.secret, target: target, goType: held, nullable: nullable}, fail)
+	var coalesceLit string
+	if c.coalesce {
+		var err error
+		coalesceLit, err = d.reg.coalesceZeroLiteral(held, false)
+		if err != nil {
+			return fail("column %s: %w", c.Name, err)
+		}
+	}
+	nullable := isNullableGoType(held) || c.coalesce
+	return d.add(column[T]{
+		name: c.Name, once: c.once, secret: c.secret, coalesceLit: coalesceLit,
+		target: target, arg: arg, argWrap: argWrap, goType: held, nullable: nullable,
+	}, fail)
 }
 
 func (d *descriptor[T, S]) add(c column[T], fail func(string, ...any) error) error {
