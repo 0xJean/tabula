@@ -342,7 +342,7 @@ func parseDMLRelations(tokens []pgstmt.Token, ctes map[string]bool) []fromRelati
 		alias, next = parseTableAlias(tokens, next)
 	}
 	var rels []fromRelation
-	if !(schema == "" && ctes[table]) {
+	if schema != "" || !ctes[table] {
 		rels = append(rels, fromRelation{schema: schema, table: table, alias: alias})
 	}
 
@@ -630,9 +630,10 @@ func checkSelectBlock(
 	if p >= len(tokens) {
 		return
 	}
-	if tokens[p] == (pgstmt.Token{Kind: pgstmt.Word, Text: "all"}) {
+	switch tokens[p] {
+	case pgstmt.Token{Kind: pgstmt.Word, Text: "all"}:
 		p++
-	} else if tokens[p] == (pgstmt.Token{Kind: pgstmt.Word, Text: "distinct"}) {
+	case pgstmt.Token{Kind: pgstmt.Word, Text: "distinct"}:
 		p++
 		if p < len(tokens) && tokens[p] == (pgstmt.Token{Kind: pgstmt.Word, Text: "on"}) {
 			p++
@@ -952,7 +953,7 @@ func parseFromRelations(tokens []pgstmt.Token, ctes map[string]bool) []fromRelat
 		i = skipTablesample(tokens, next)
 		alias, afterAlias := parseTableAlias(tokens, i)
 		i = afterAlias
-		if !(schema == "" && ctes[table]) {
+		if schema != "" || !ctes[table] {
 			out = append(out, fromRelation{schema: schema, table: table, alias: alias})
 		}
 		expectSource = false
