@@ -3,8 +3,16 @@
 All notable changes are listed here. The project follows semantic versioning; before
 v1.0 a minor version may contain breaking changes.
 
-## [Unreleased]
+## v0.7.2 — 2026-12-11
 
+- **Upgrade notes (7 behavior tightenings in this security & correctness patch)**:
+  1. **`sqlcheck.CheckLoginRole` (`tabula check-login-role`)**: Fails if the login role or any `MemberOf` role holds `EXECUTE` on `pg_catalog.query_to_xml*`, `pg_catalog.cursor_to_xml*`, or `dblink*`. Because PostgreSQL roles always inherit `PUBLIC` grants, revoke `EXECUTE` on those functions from `PUBLIC` in application databases (in shared databases where another role legitimately calls them, run `REVOKE ... FROM PUBLIC` and `GRANT ... TO <other_role>` atomically in one transaction).
+  2. **Session guards (`SessionGuard`, `GuardNoSessionEscape`, `GuardReadOnlyTransaction`)**: When any guard restriction is active, reject ambiguous `\'` in ordinary single-quoted strings (use `E'...'` or bound parameters), DDL statements (`CREATE`, `ALTER`, `DROP`, `GRANT`, `REVOKE`, `TRUNCATE`, `LOAD`), `CALL`, `EXECUTE`, dynamic-SQL / XML-dump / `dblink` functions, and changes to `standard_conforming_strings` or `backslash_quote`.
+  3. **Unconditional identifier validation (`Define`, `DefineView`)**: Table, view, column, and `TableSpec.Order` identifiers are validated unconditionally at registration time; column or relation names containing dots, spaces, or uppercase characters must be SQL-quoted (for example `db:"\"Z Title\""`).
+  4. **Element-typed array schema verification (`sqlcheck.DefaultTypeFamilies`)**: `VerifySchema` inspects PostgreSQL element-typed array types (`bigint[]`, `text[]`, etc.) instead of wildcard `"ARRAY"`; mismatched Go slice element types now fail verification.
+  5. **Upsert shape verification on `Table.Definition()`**: `DefineUpsert` now registers its `StatementShape` and query ownership on the owning table's `Definition()`; verifying tables with `Returning` upserts via `reg.Defined()` requires `sqlcheck.VerifyStatementsUsing` with a protocol-capable verifier such as `pgxdriver.SQLVerifier`.
+  6. **Primary-key-only tables**: Tables with zero updatable columns omit `update` / `update_returning` statements and empty-column `UPDATE` privileges, and calling `Rows.Save` / `Rows.SaveReturning` returns `ErrOperationDenied` instead of issuing invalid SQL.
+  7. **Nested savepoint mutual exclusion (`pgxdriver.Session.Savepoint`)**: Parent and sibling `Shared` session handles return `ErrSessionBusy` while a child `Savepoint` callback is active; issue queries inside the callback through the child session parameter.
 - **Security hardening**:
   - **Session guard defense-in-depth & `CheckLoginRole` dynamic-SQL audit**: Reject calls to built-in dynamic-SQL / XML-dump / `dblink` functions (`query_to_xml*`, `cursor_to_xml*`, `table_to_xml*`, `schema_to_xml*`, `database_to_xml*`, `dblink*`), DDL statements (`CREATE`, `ALTER`, `DROP`, `GRANT`, `REVOKE`, `TRUNCATE`, `LOAD`), `CALL`, `EXECUTE`, and 3-part catalog updates (`UPDATE [ONLY] <db>.pg_catalog.pg_settings`) whenever a session guard restriction is active. Extend `sqlcheck.CheckLoginRole` (`tabula check-login-role`) to verify that neither the login role nor its `MemberOf` roles hold `EXECUTE` privilege on `pg_catalog.query_to_xml*`, `pg_catalog.cursor_to_xml*`, or `dblink*`. Clarify in [SECURITY.md](SECURITY.md) that client-side SQL text guards are defense-in-depth only; PostgreSQL role privileges, RLS, and `DenyLegacySQL` + `SQLAuthority` are the authoritative security boundary.
   - **`Direct` read-only pool isolation**: Execute every `stdsql.Direct` and `pgxdriver.Direct` read inside an explicit `BEGIN READ ONLY` transaction, run `RESET ALL` before returning connections to the pool (closing connections that fail to reset in `pgxdriver`), reject `options` connection parameters overriding `default_transaction_read_only`, and enforce `CheckRawArgs` (blocking `pgx.QueryRewriter`) on raw `Direct` reads.
@@ -20,13 +28,6 @@ v1.0 a minor version may contain breaking changes.
   - **Snapshot blank-line round-trip (`sqlcheck.ParseSnapshot`)**: Preserve blank lines inside multi-line SQL statements and literals across `RenderSnapshot` / `ParseSnapshot` round-trips.
   - **Per-shape source filtering (`tabula/plan`)**: Filter `finishShape` sources, scope checks, `ForceRLS`, and `SchemaUsage` to occurrences actually rendered by each compiled shape, fixing cross-table lists with `ExactCount` / `WithExists` and optional subquery filters referencing other tables (and avoiding unused `$1` scope holes).
   - **Soft-delete marker range validation**: Reject overflowing integer values and negative-to-unsigned conversions in `SoftDelete.DeletedValue` / `AliveValue` at table definition time instead of silently truncating.
-- **Upgrade notes**:
-  - `sqlcheck.CheckLoginRole` (`tabula check-login-role`) now fails if the login role or any `MemberOf` role holds `EXECUTE` on `pg_catalog.query_to_xml*`, `pg_catalog.cursor_to_xml*`, or `dblink*`; revoke `EXECUTE` on those functions from `PUBLIC` in application databases.
-  - Session guards now reject ambiguous `\'` in ordinary single-quoted strings (use `E'...'` or parameters), DDL/`CALL`/`EXECUTE` statements, and `standard_conforming_strings`/`backslash_quote` changes when any guard restriction is active.
-  - `Define` and `DefineView` now validate relation and column identifiers unconditionally; column names containing dots, spaces, or uppercase characters must be SQL-quoted (e.g. `db:"\"Z Title\""`).
-  - `sqlcheck.DefaultTypeFamilies()` now checks array element types (`bigint[]`, `text[]`, etc.) instead of wildcard `"ARRAY"`; mismatched slice element types will now fail `VerifySchema`.
-  - `DefineUpsert` now records its `StatementShape` on `Table.Definition()`; verifying tables with `Returning` upserts via `reg.Defined()` requires `sqlcheck.VerifyStatementsUsing` with a protocol-capable verifier such as `pgxdriver.SQLVerifier`.
-  - Calling `Rows.Save` / `Rows.SaveReturning` on a table with no updatable columns now returns `ErrOperationDenied` instead of issuing invalid SQL.
 
 ## v0.7.1 — 2026-12-03
 
