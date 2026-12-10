@@ -58,13 +58,24 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	}
 	opCtx, done := sess.StartObserve(opCtx, copySQL, nil)
 
-	tableIdent := parseIdentifier(tbl.Name())
+	tableIdent, err := parseIdentifier(tbl.Name())
+	if err != nil {
+		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", tbl.Name(), err)
+	}
+	copyCols := make([]string, len(cols))
+	for i, col := range cols {
+		parts, err := parseIdentifier(col)
+		if err != nil || len(parts) != 1 {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", tbl.Name(), col)
+		}
+		copyCols[i] = parts[0]
+	}
 	src := &copySource[T, K, S]{
 		rows:  rows,
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := sess.Tx().(pgxTx).tx.CopyFrom(opCtx, tableIdent, cols, src)
+	n, err := sess.Tx().(pgxTx).tx.CopyFrom(opCtx, tableIdent, copyCols, src)
 	if err != nil {
 		err = txcore.WrapReadOnlyErr(err)
 		done(n, err)
@@ -74,15 +85,60 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	return n, nil
 }
 
-func parseIdentifier(name string) pgx.Identifier {
-	parts := strings.Split(name, ".")
-	ident := make(pgx.Identifier, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			ident = append(ident, p)
+func parseIdentifier(name string) (pgx.Identifier, error) {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return nil, errors.New("empty identifier")
+	}
+	var ident pgx.Identifier
+	for i := 0; i < len(s); {
+		if s[i] == '"' {
+			i++
+			var b strings.Builder
+			closed := false
+			for i < len(s) {
+				if s[i] == '"' {
+					if i+1 < len(s) && s[i+1] == '"' {
+						b.WriteByte('"')
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if !closed || b.Len() == 0 {
+				return nil, fmt.Errorf("invalid quoted identifier %q", name)
+			}
+			ident = append(ident, b.String())
+		} else {
+			start := i
+			for i < len(s) && s[i] != '.' {
+				if s[i] == '"' {
+					return nil, fmt.Errorf("invalid identifier %q", name)
+				}
+				i++
+			}
+			part := strings.TrimSpace(s[start:i])
+			if part == "" {
+				return nil, fmt.Errorf("empty identifier part in %q", name)
+			}
+			ident = append(ident, strings.ToLower(part))
+		}
+		if i < len(s) {
+			if s[i] != '.' {
+				return nil, fmt.Errorf("unexpected character in identifier %q", name)
+			}
+			i++
+			if i == len(s) {
+				return nil, fmt.Errorf("trailing dot in identifier %q", name)
+			}
 		}
 	}
-	return ident
+	return ident, nil
 }
 
 type copySource[T, K, S any] struct {

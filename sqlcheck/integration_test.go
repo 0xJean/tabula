@@ -67,9 +67,8 @@ func TestVerifyAgainstPostgres(t *testing.T) {
 		Scope: tabula.ScopeGlobal(),
 	})
 	tbl.DefineUpsert("upsert_id", tabula.UpsertSpec{
-		Conflict:  []string{"id"},
-		Update:    []string{"code", "note", "version"},
-		Returning: []string{"id"},
+		Conflict: []string{"id"},
+		Update:   []string{"code", "note", "version"},
 	})
 
 	t.Run("snapshot round-trip verifies against real postgres", func(t *testing.T) {

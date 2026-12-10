@@ -114,6 +114,9 @@ func (r *Rows[T, K, S]) Save(ctx context.Context, row T) error {
 	if err := r.checkRowWrite(updateOp, &row); err != nil {
 		return err
 	}
+	if len(r.t.stmt.setColumns) == 0 {
+		return ErrOperationDenied
+	}
 	if err := r.unchanged(ctx, row); err != nil {
 		return err
 	}
@@ -130,6 +133,9 @@ func (r *Rows[T, K, S]) SaveReturning(ctx context.Context, row *T, columns ...st
 	}
 	if err := r.checkRowWrite(updateOp, row); err != nil {
 		return err
+	}
+	if len(r.t.stmt.setColumns) == 0 {
+		return ErrOperationDenied
 	}
 	if err := r.unchanged(ctx, *row); err != nil {
 		return err

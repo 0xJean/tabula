@@ -57,7 +57,13 @@ func (t *Table[T, K, S]) DefineUpsert(key string, spec UpsertSpec, opts ...State
 	if err != nil {
 		panic(err)
 	}
-	t.registerStatement(key, plan.sql, "")
+	if plan.hasShape {
+		if err := t.registerTablePlanShape(key, plan.sql, plan.shape); err != nil {
+			panic(err)
+		}
+	} else {
+		t.registerStatement(key, plan.sql, "")
+	}
 	if t.omitDefaultStatements {
 		t.appendPrivileges(plan.privileges)
 	}

@@ -429,18 +429,20 @@ func (t *Table[T, K, S]) derive() {
 		t.stmt.unscopedLockMany = "SELECT " + t.stmt.columns + " FROM " + t.name + manyUnscoped + " ORDER BY " + keyCol + " ASC FOR UPDATE"
 	}
 
-	sets := make([]string, 0, len(t.stmt.setColumns))
-	cas := ""
-	for _, i := range t.stmt.setColumns {
-		holder := "$" + strconv.Itoa(next)
-		sets = append(sets, names[i]+" = "+holder)
-		if i == t.version {
-			cas = " AND " + names[i] + " = " + holder + " - 1"
+	if len(t.stmt.setColumns) > 0 {
+		sets := make([]string, 0, len(t.stmt.setColumns))
+		cas := ""
+		for _, i := range t.stmt.setColumns {
+			holder := "$" + strconv.Itoa(next)
+			sets = append(sets, names[i]+" = "+holder)
+			if i == t.version {
+				cas = " AND " + names[i] + " = " + holder + " - 1"
+			}
+			next++
 		}
-		next++
+		t.stmt.update = "UPDATE " + t.name + " SET " + strings.Join(sets, ", ") + where + cas
+		t.stmt.updateRet = t.stmt.update + " RETURNING " + t.stmt.columns
 	}
-	t.stmt.update = "UPDATE " + t.name + " SET " + strings.Join(sets, ", ") + where + cas
-	t.stmt.updateRet = t.stmt.update + " RETURNING " + t.stmt.columns
 	t.stmt.deleteStmt = "DELETE FROM " + t.name + where
 	t.stmt.unscopedDelete = "DELETE FROM " + t.name + byKey + alive
 	t.stmt.metaGet = stmtMeta{key: t.name + ".get"}

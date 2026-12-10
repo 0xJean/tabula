@@ -223,6 +223,25 @@ func compileSourceFamily[T, S any](
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
+		if c.params.scoped && c.scopeType.GoType == nil && len(c.usedSources) > 0 {
+			hasScoped := false
+			for src := range c.usedSources {
+				if src.scope == tabula.ByScopeColumn() {
+					hasScoped = true
+					break
+				}
+			}
+			if !hasScoped {
+				c, err = newQueryCompiler(false, d.Issuer, sources)
+				if err != nil {
+					return nil, err
+				}
+				query, meta, err = render(c, form, predicates)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", key, err)
+				}
+			}
+		}
 		c.hasSecret = c.hasSecret || family.meta.Secret
 		shape, err := c.finishShape(key, query, scopeType, meta)
 		if err != nil {
@@ -405,7 +424,16 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 		}
 	}
 	columnTypes := maps.Clone(c.reads)
-	for _, src := range c.from {
+	activeFrom := c.from
+	if len(c.usedSources) > 0 {
+		activeFrom = make([]*occurrence, 0, len(c.usedSources))
+		for _, src := range c.from {
+			if c.usedSources[src] {
+				activeFrom = append(activeFrom, src)
+			}
+		}
+	}
+	for _, src := range activeFrom {
 		schemas = append(schemas, src.table.Schema)
 		switch src.scope {
 		case tabula.ByRLS():
@@ -457,6 +485,6 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 		shape:   frozen,
 		layout:  c.params.frozen(),
 		columns: columnTypes,
-		sources: slices.Clone(c.from),
+		sources: slices.Clone(activeFrom),
 	}, nil
 }

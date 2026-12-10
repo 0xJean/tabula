@@ -33,8 +33,10 @@ func (d *Table[T, K, S]) record() {
 		}
 	}
 	if !d.readOnly && d.mode.allows(updateOp) {
-		stmts["update"] = d.stmt.update
-		stmts["update_returning"] = d.stmt.updateRet
+		if d.stmt.update != "" {
+			stmts["update"] = d.stmt.update
+			stmts["update_returning"] = d.stmt.updateRet
+		}
 		stmts["lock"] = d.stmt.lock
 		if d.stmt.lockMany != "" {
 			stmts["lock_many"] = d.stmt.lockMany

@@ -2,6 +2,7 @@ package tabula
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -199,23 +200,54 @@ func coerceDeleteLiteral(v any, target reflect.Type) (reflect.Value, string, err
 	if target.Kind() == reflect.String && rv.Kind() != reflect.String {
 		return reflect.Value{}, "", fmt.Errorf("expected string for %s, got %s", target, rv.Type())
 	}
-	if integer(target) && !integer(rv.Type()) {
-		return reflect.Value{}, "", fmt.Errorf("expected integer for %s, got %s", target, rv.Type())
+	if integer(target) {
+		if !integer(rv.Type()) {
+			return reflect.Value{}, "", fmt.Errorf("expected integer for %s, got %s", target, rv.Type())
+		}
+		dst := reflect.New(target).Elem()
+		switch target.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			var n int64
+			switch rv.Kind() {
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				n = rv.Int()
+			default:
+				u := rv.Uint()
+				if u > math.MaxInt64 {
+					return reflect.Value{}, "", fmt.Errorf("value %d overflows %s", u, target)
+				}
+				n = int64(u)
+			}
+			if dst.OverflowInt(n) {
+				return reflect.Value{}, "", fmt.Errorf("value %d overflows %s", n, target)
+			}
+			dst.SetInt(n)
+			return dst, strconv.FormatInt(n, 10), nil
+		default:
+			var u uint64
+			switch rv.Kind() {
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				n := rv.Int()
+				if n < 0 {
+					return reflect.Value{}, "", fmt.Errorf("negative value %d cannot convert to unsigned %s", n, target)
+				}
+				u = uint64(n)
+			default:
+				u = rv.Uint()
+			}
+			if dst.OverflowUint(u) {
+				return reflect.Value{}, "", fmt.Errorf("value %d overflows %s", u, target)
+			}
+			dst.SetUint(u)
+			return dst, strconv.FormatUint(u, 10), nil
+		}
 	}
 	converted := rv.Convert(target)
-	if target.Kind() == reflect.String {
-		s := converted.String()
-		if strings.ContainsRune(s, 0) {
-			return reflect.Value{}, "", fmt.Errorf("string literal contains NUL byte")
-		}
-		return converted, "'" + strings.ReplaceAll(s, "'", "''") + "'", nil
+	s := converted.String()
+	if strings.ContainsRune(s, 0) {
+		return reflect.Value{}, "", fmt.Errorf("string literal contains NUL byte")
 	}
-	switch target.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return converted, strconv.FormatInt(converted.Int(), 10), nil
-	default:
-		return converted, strconv.FormatUint(converted.Uint(), 10), nil
-	}
+	return converted, "'" + strings.ReplaceAll(s, "'", "''") + "'", nil
 }
 
 func (t *Table[T, K, S]) isRowDeleted(row *T) bool {
