@@ -3,8 +3,9 @@ module github.com/0xJean/tabula/pgxdriver
 go 1.26.0
 
 require (
-	github.com/0xJean/tabula v0.7.1
+	github.com/0xJean/tabula v0.7.2
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/lib/pq v1.12.3
 	github.com/stretchr/testify v1.12.1
 )
 
