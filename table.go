@@ -71,6 +71,7 @@ type statements struct {
 
 type column[T any] struct {
 	name            string
+	physName        string
 	fieldName       string
 	prefix          string
 	role            planrt.ColumnRole
@@ -176,10 +177,8 @@ func compileTable[T, K, S any](r *Registry[S], spec TableSpec[T, K], plansOnly b
 			return nil, err
 		}
 	}
-	if plansOnly || r.SQLAuthority().DeniesLegacySQL() {
-		if err := t.checkFixedIdentifiers(); err != nil {
-			return nil, err
-		}
+	if err := t.checkFixedIdentifiers(); err != nil {
+		return nil, err
 	}
 	if err := t.bindUpdateColumns(spec.UpdateColumns, fail); err != nil {
 		return nil, err

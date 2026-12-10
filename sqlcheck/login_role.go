@@ -212,6 +212,44 @@ func CheckLoginRole(ctx context.Context, db *sql.DB, exp LoginRoleExpectation) (
 			}
 		}
 
+		rolesToAudit := make([]string, 0, 1+len(exp.MemberOf))
+		rolesToAudit = append(rolesToAudit, exp.Role)
+		for _, m := range exp.MemberOf {
+			if m != exp.Role {
+				rolesToAudit = append(rolesToAudit, m)
+			}
+		}
+		rolesJSON, err := scopeArray(rolesToAudit)
+		if err != nil {
+			return nil, fmt.Errorf("sqlcheck.CheckLoginRole roles: %w", err)
+		}
+		type fnPriv struct{ role, fn string }
+		dynFuncs, err := readRows(ctx, tx, `
+			SELECT r.rolname, n.nspname || '.' || p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+			FROM pg_catalog.jsonb_array_elements_text($1::jsonb) AS target(name)
+			JOIN pg_catalog.pg_roles r ON r.rolname = target.name
+			JOIN pg_catalog.pg_proc p ON (
+				(p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN (
+					'query_to_xml', 'query_to_xmlschema', 'query_to_xml_and_xmlschema',
+					'cursor_to_xml', 'cursor_to_xmlschema'
+				))
+				OR p.proname IN (
+					'dblink', 'dblink_exec', 'dblink_send_query', 'dblink_open', 'dblink_connect', 'dblink_connect_u'
+				)
+			)
+			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			WHERE pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')`,
+			func(r *sql.Rows) (fnPriv, error) {
+				var f fnPriv
+				return f, r.Scan(&f.role, &f.fn)
+			}, rolesJSON)
+		if err != nil {
+			return nil, fmt.Errorf("check dynamic SQL function privileges for %s: %w", exp.Role, err)
+		}
+		for _, f := range dynFuncs {
+			failures = append(failures, fmt.Sprintf("role %s: has EXECUTE privilege on dynamic SQL function %s", f.role, f.fn))
+		}
+
 		slices.Sort(failures)
 		return failures, nil
 	})

@@ -53,9 +53,14 @@ func (d *descriptor[T, S]) planOwner() *planrt.Owner[T, S] {
 		return nil
 	}
 	cols := make([]planrt.Column[T], len(d.cols))
+	byName := make(map[string]int, len(d.cols)*2)
 	for i, c := range d.cols {
+		phys := c.physName
+		if phys == "" {
+			phys = c.name
+		}
 		cols[i] = planrt.Column[T]{
-			Name:            c.name,
+			Name:            phys,
 			Role:            c.role,
 			Once:            c.once,
 			Secret:          c.secret,
@@ -65,6 +70,10 @@ func (d *descriptor[T, S]) planOwner() *planrt.Owner[T, S] {
 			NeedsColumnType: c.needsColumnType,
 			Target:          c.target,
 			Field:           c.field,
+		}
+		byName[phys] = i
+		if c.name != phys {
+			byName[c.name] = i
 		}
 	}
 	var defaults map[reflect.Type]planrt.DefaultType
@@ -80,7 +89,7 @@ func (d *descriptor[T, S]) planOwner() *planrt.Owner[T, S] {
 		Entry:          d.entry.id,
 		Name:           d.name,
 		Columns:        cols,
-		ByName:         maps.Clone(d.byName),
+		ByName:         byName,
 		HasScopeID:     reg.scopeID != nil,
 		DefaultTypes:   defaults,
 		RegisterShapes: d.registerPlanShapes,

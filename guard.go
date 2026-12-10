@@ -20,9 +20,7 @@ var checkSessionEscape = compileSessionGuard(SessionGuardConfig{
 var checkReadOnlyTransaction = compileSessionGuard(SessionGuardConfig{}, true)
 
 func GuardNoSessionEscape(query string) error {
-	var buf [128]pgstmt.Token
-	toks, _ := pgstmt.LexInto(buf[:0], query, false)
-	return checkSessionEscape.check(toks)
+	return checkSessionEscape.checkQuery(query)
 }
 
 func GuardReadOnly(query string) error {
@@ -35,9 +33,7 @@ func GuardReadOnly(query string) error {
 }
 
 func GuardReadOnlyTransaction(query string) error {
-	var buf [128]pgstmt.Token
-	toks, _ := pgstmt.LexInto(buf[:0], query, false)
-	if err := checkReadOnlyTransaction.check(toks); err != nil {
+	if err := checkReadOnlyTransaction.checkQuery(query); err != nil {
 		return readOnlyGuardError{err: err}
 	}
 	return nil

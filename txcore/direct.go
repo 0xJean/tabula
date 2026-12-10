@@ -128,6 +128,11 @@ func (s *directSession[S]) Scan(ctx context.Context, query string, args []any, d
 	if s.authority.DeniesLegacySQL() {
 		return tabula.ErrLegacySQL
 	}
+	if s.hooks.CheckRawArgs != nil {
+		if err := s.hooks.CheckRawArgs(args); err != nil {
+			return err
+		}
+	}
 	return s.scan(ctx, query, args, dest...)
 }
 
@@ -145,6 +150,11 @@ func (s *directSession[S]) scan(ctx context.Context, query string, args []any, d
 func (s *directSession[S]) Each(ctx context.Context, query string, args []any, visit func(func(...any) error) error) error {
 	if s.authority.DeniesLegacySQL() {
 		return tabula.ErrLegacySQL
+	}
+	if s.hooks.CheckRawArgs != nil {
+		if err := s.hooks.CheckRawArgs(args); err != nil {
+			return err
+		}
 	}
 	return s.each(ctx, query, args, visit)
 }

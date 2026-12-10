@@ -1041,12 +1041,11 @@ func stripProjectionAlias(item []pgstmt.Token) []pgstmt.Token {
 
 func canPrecedeBareAlias(prev pgstmt.Token) bool {
 	switch prev.Kind {
-	case pgstmt.Literal, pgstmt.Quoted:
+	case pgstmt.Literal, pgstmt.Quoted, pgstmt.Number:
 		return true
 	case pgstmt.Symbol:
 		return prev.Text == ")" || prev.Text == "]" ||
-			(len(prev.Text) >= 2 && prev.Text[0] == '$') ||
-			(len(prev.Text) == 1 && prev.Text[0] >= '0' && prev.Text[0] <= '9')
+			(len(prev.Text) >= 2 && prev.Text[0] == '$')
 	case pgstmt.Word:
 		return !isPrefixOperatorKeyword(prev.Text)
 	default:

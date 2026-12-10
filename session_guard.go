@@ -29,11 +29,19 @@ func NewSessionGuard(cfg SessionGuardConfig) (func(string) error, error) {
 	}
 	cfg.VariablePrefixes = prefixes
 	compiled := compileSessionGuard(cfg, false)
-	return func(query string) error {
-		var buf [128]pgstmt.Token
-		toks, _ := pgstmt.LexInto(buf[:0], query, false)
-		return compiled.check(toks)
-	}, nil
+	return compiled.checkQuery, nil
+}
+
+func (g compiledSessionGuard) checkQuery(query string) error {
+	if !g.restricted && !g.cfg.ForbidVariableReads {
+		return nil
+	}
+	var buf [128]pgstmt.Token
+	toks, ok := pgstmt.LexInto(buf[:0], query, true)
+	if !ok {
+		return fmt.Errorf("%w: invalid or ambiguous string literal", ErrForbiddenStatement)
+	}
+	return g.check(toks)
 }
 
 func tokenLower(tok pgstmt.Token) string {
@@ -75,6 +83,9 @@ func compileSessionGuard(cfg SessionGuardConfig, readOnlyTx bool) compiledSessio
 
 func (g compiledSessionGuard) protected(name string) bool {
 	name = asciiLowerFast(name)
+	if g.restricted && (name == "standard_conforming_strings" || name == "backslash_quote") {
+		return true
+	}
 	if g.readOnlyTx && (name == "transaction_read_only" || name == "default_transaction_read_only") {
 		return true
 	}
@@ -82,6 +93,20 @@ func (g compiledSessionGuard) protected(name string) bool {
 		return true
 	}
 	return protectedVariable(g.cfg.VariablePrefixes, name)
+}
+
+func isDynamicSQLFunction(name string) bool {
+	switch name {
+	case "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema",
+		"cursor_to_xml", "cursor_to_xmlschema",
+		"table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema",
+		"schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
+		"database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema",
+		"dblink", "dblink_exec", "dblink_send_query", "dblink_open", "dblink_connect", "dblink_connect_u":
+		return true
+	default:
+		return false
+	}
 }
 
 func (g compiledSessionGuard) check(t []pgstmt.Token) error {
@@ -109,6 +134,9 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 				return fmt.Errorf("%w: set_config", ErrForbiddenStatement)
 			}
 		}
+		if g.restricted && isDynamicSQLFunction(at(i)) && at(i+1) == "(" {
+			return fmt.Errorf("%w: %s", ErrForbiddenStatement, at(i))
+		}
 		if g.restricted && at(i) == "update" && settingsRelation(t, i+1) {
 			return fmt.Errorf("%w: pg_settings update", ErrForbiddenStatement)
 		}
@@ -127,10 +155,15 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 			continue
 		}
 		start = false
-		if g.restricted && tok == (pgstmt.Token{Kind: pgstmt.Word, Text: "do"}) {
-			return fmt.Errorf("%w: DO", ErrForbiddenStatement)
-		}
 		op := at(i)
+		if g.restricted && tok.Kind == pgstmt.Word {
+			switch op {
+			case "do":
+				return fmt.Errorf("%w: DO", ErrForbiddenStatement)
+			case "create", "alter", "drop", "grant", "revoke", "truncate", "load", "call", "execute":
+				return fmt.Errorf("%w: %s", ErrForbiddenStatement, op)
+			}
+		}
 		if g.guardsState && tok.Kind == pgstmt.Word {
 			switch op {
 			case "commit", "end", "abort":
@@ -153,10 +186,7 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 			return fmt.Errorf("%w: discard all", ErrForbiddenStatement)
 		}
 		if g.cfg.ForbidVariableReads && op == "show" {
-			name := at(i + 1)
-			for j := i + 2; at(j) == "."; j += 2 {
-				name += "." + at(j+1)
-			}
+			name, _ := collectDottedName(t, i+1)
 			if name == "all" || protectedVariable(g.cfg.VariablePrefixes, name) {
 				return fmt.Errorf("%w: show %s", ErrForbiddenStatement, name)
 			}
@@ -168,18 +198,15 @@ func (g compiledSessionGuard) check(t []pgstmt.Token) error {
 		if op == "set" && hasSetModifier(t[n:]) {
 			n++
 		}
-		name := at(n)
-		for j := n + 1; at(j) == "."; j += 2 {
-			name += "." + at(j+1)
-		}
+		name, nextIdx := collectDottedName(t, n)
 		if g.readOnlyTx && op == "set" {
 			if name == "transaction" ||
-				name == "characteristics" && at(n+1) == "as" && at(n+2) == "transaction" && setsAccessMode(t[n+3:]) {
+				name == "characteristics" && at(nextIdx) == "as" && at(nextIdx+1) == "transaction" && setsAccessMode(t[nextIdx+2:]) {
 				return fmt.Errorf("%w: set transaction", ErrForbiddenStatement)
 			}
 		}
 		if (op == "reset" && name == "all" && g.guardsState) ||
-			(g.cfg.ForbidSessionAuthorization && name == "session" && at(n+1) == "authorization") ||
+			(g.cfg.ForbidSessionAuthorization && name == "session" && at(nextIdx) == "authorization") ||
 			g.protected(name) {
 			return fmt.Errorf("%w: %s %s", ErrForbiddenStatement, op, name)
 		}
@@ -285,6 +312,33 @@ func hasSetModifier(args []pgstmt.Token) bool {
 	return false
 }
 
+func collectDottedName(t []pgstmt.Token, start int) (string, int) {
+	if start >= len(t) {
+		return "", start
+	}
+	name := tokenLower(t[start])
+	j := start + 1
+	for j < len(t) {
+		if t[j] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) {
+			if j+1 < len(t) {
+				name += "." + tokenLower(t[j+1])
+				j += 2
+				continue
+			}
+			name += "."
+			j++
+			break
+		}
+		if t[j].Kind == pgstmt.Number && strings.HasPrefix(t[j].Text, ".") {
+			name += t[j].Text
+			j++
+			continue
+		}
+		break
+	}
+	return name, j
+}
+
 func protectedVariable(prefixes []string, name string) bool {
 	name = asciiLowerFast(name)
 	for _, p := range prefixes {
@@ -305,7 +359,10 @@ func settingsRelation(t []pgstmt.Token, j int) bool {
 	if j < len(t) && t[j] == (pgstmt.Token{Kind: pgstmt.Word, Text: "only"}) {
 		j++
 	}
-	if name(j) == "pg_catalog" && j+1 < len(t) && t[j+1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) {
+	if name(j) != "" && j+3 < len(t) && t[j+1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) &&
+		name(j+2) == "pg_catalog" && t[j+3] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) {
+		j += 4
+	} else if name(j) == "pg_catalog" && j+1 < len(t) && t[j+1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) {
 		j += 2
 	}
 	return name(j) == "pg_settings"
