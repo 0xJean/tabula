@@ -146,7 +146,7 @@ func TestAuditItem11_PKOnlyTableVerifyAgainstPostgres(t *testing.T) {
 	}))
 }
 
-func TestAuditItem12_CopyFromQuotedTableAndColumns(t *testing.T) {
+func TestAuditItem12_CopyFromQuotedAndNonASCIIIdentifiers(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")
 	require.NotEmpty(t, dsn)
 	ctx := t.Context()

@@ -936,9 +936,7 @@ func renderQuerySource(ctx *statementContext, source ReadSource, lateral bool) (
 	}
 	alias := c.queryAlias()
 	b.physicalAliases[src.rel] = alias
-	if c.usedSources != nil {
-		c.usedSources[src.rel] = true
-	}
+	c.usedSources[src.rel] = true
 	if c.queryReads != nil {
 		c.queryReads[src.rel.table] = true
 	}
