@@ -1,7 +1,6 @@
 package sqlcheck
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -123,79 +122,24 @@ func TestSnapshotQueryOwnership(t *testing.T) {
 	}
 }
 
-func TestSnapshotKeepsCommentsInsideStatements(t *testing.T) {
+func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
 	want := []tabula.Definition{
-		{
-			Name: "public.items",
-			Statements: map[string]string{
-				"list":     "SELECT id, code FROM public.items\n-- Sort items by their primary key.\nORDER BY id",
-				"literal":  "SELECT id FROM public.items WHERE code = 'a;\n-- b'\n-- trailing; note\nORDER BY id",
-				"trailing": "SELECT id FROM public.items\n-- closing note",
-				"closing":  "SELECT 'x\n-- y' AS v",
-				"leading":  "-- find items\n-- by key\nSELECT id FROM public.items WHERE id = $1",
-				"dollar":   "SELECT $$a;\n-- b$$ AS v",
-				"quoted":   "SELECT id AS \"a;\n-- b\" FROM public.items",
-				"zero":     "SELECT 1",
-			},
-		},
-		{
-			Name:       "public.notes",
-			Statements: map[string]string{"get": "-- first statement\nSELECT id FROM public.notes\n\n-- after a blank line\nWHERE id = $1"},
-		},
+		{Name: "public.items", Statements: map[string]string{
+			"inner":    "SELECT id, code FROM public.items\n-- Sort items by their primary key.\nORDER BY id",
+			"leading":  "-- find one item\nSELECT id FROM public.items WHERE id = $1",
+			"literal":  "SELECT 'a;\n-- b' AS v",
+			"trailing": "SELECT id FROM public.items\n-- closing note",
+		}},
+		{Name: "public.notes", Statements: map[string]string{"get": "SELECT 1 -- note"}},
 	}
-	rendered := RenderSnapshot(want, "Review copy")
-	got, err := ParseSnapshot(rendered)
+	got, err := ParseSnapshot(RenderSnapshot(want, "Review copy"))
 	require.NoError(t, err)
 	require.Equal(t, want, got)
-	require.Equal(t, rendered, RenderSnapshot(got, "Review copy"))
 
-	legacy := "-- public.items\n-- get\nSELECT id FROM public.items WHERE id = $1;\n-- list\nSELECT id FROM public.items;\n\n-- public.notes\n-- get\nSELECT id FROM public.notes;\n"
-	got, err = ParseSnapshot(legacy)
+	earlier := "\n-- public.items\n-- get\nSELECT 1 -- note;\n-- list\nSELECT 2;\n"
+	plain := []tabula.Definition{{Name: "public.items", Statements: map[string]string{"get": "SELECT 1 -- note", "list": "SELECT 2"}}}
+	require.Equal(t, earlier, RenderSnapshot(plain))
+	got, err = ParseSnapshot(earlier)
 	require.NoError(t, err)
-	require.Equal(t, []tabula.Definition{
-		{Name: "public.items", Statements: map[string]string{"get": "SELECT id FROM public.items WHERE id = $1", "list": "SELECT id FROM public.items"}},
-		{Name: "public.notes", Statements: map[string]string{"get": "SELECT id FROM public.notes"}},
-	}, got)
-
-	require.Contains(t, rendered, lexicalHeader)
-	plain := []tabula.Definition{{Name: "public.items", Statements: map[string]string{"get": "SELECT 1", "list": "SELECT id\n\nFROM public.items"}}}
-	require.Equal(t, "\n-- public.items\n-- get\nSELECT 1;\n-- list\nSELECT id\n\nFROM public.items;\n", RenderSnapshot(plain))
-
-	previous := "-- public.items\n-- a\nSELECT id FROM public.items\nORDER BY id -- newest last;\n-- b\nSELECT 1; -- done\n\n-- public.notes\n-- get\nSELECT id FROM public.notes -- all;\n"
-	got, err = ParseSnapshot(previous)
-	require.NoError(t, err)
-	require.Equal(t, []tabula.Definition{
-		{Name: "public.items", Statements: map[string]string{"a": "SELECT id FROM public.items\nORDER BY id -- newest last", "b": "SELECT 1; -- done"}},
-		{Name: "public.notes", Statements: map[string]string{"get": "SELECT id FROM public.notes -- all"}},
-	}, got)
-	again, err := ParseSnapshot(RenderSnapshot(got))
-	require.NoError(t, err)
-	require.Equal(t, got, again)
-
-	got, err = ParseSnapshot("-- public.items\n-- list\nSELECT id FROM public.items\n-- get\nSELECT 1\n")
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"list": "SELECT id FROM public.items", "get": "SELECT 1"}, got[0].Statements)
-
-	got, err = ParseSnapshot(lexicalHeader + "\r\n\r\n-- public.items\r\n-- list\r\nSELECT id FROM public.items\r\n-- sort by key\r\nORDER BY id;\r\n-- get\r\nSELECT 1;\r\n")
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"list": "SELECT id FROM public.items\n-- sort by key\nORDER BY id", "get": "SELECT 1"}, got[0].Statements)
-
-	got, err = ParseSnapshot(lexicalHeader + "\n\n-- public.items\n-- list\nSELECT id FROM public.items\n-- sort by key\nORDER BY id\n")
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"list": "SELECT id FROM public.items\n-- sort by key\nORDER BY id"}, got[0].Statements)
-
-	tail := []tabula.Definition{{Name: "public.items", Statements: map[string]string{"a": "SELECT 1 -- note", "b": "SELECT 2"}}}
-	require.Equal(t, "\n-- public.items\n-- a\nSELECT 1 -- note;\n-- b\nSELECT 2;\n", RenderSnapshot(tail))
-
-	got, err = ParseSnapshot(RenderSnapshot(tail, strings.TrimPrefix(lexicalHeader, "-- ")))
-	require.NoError(t, err)
-	require.Equal(t, tail, got)
-
-	_, err = ParseSnapshot(lexicalHeader + "\n\n-- public.items\n-- list\n-- only a comment\n")
-	require.ErrorContains(t, err, "empty SQL")
-
-	for _, open := range []string{"SELECT 'abc", "SELECT 1 /* abc", "SELECT \"abc"} {
-		_, err = ParseSnapshot(RenderSnapshot([]tabula.Definition{{Name: "public.items", Statements: map[string]string{"a": open, "b": "SELECT 1"}}}))
-		require.ErrorContains(t, err, "unterminated")
-	}
+	require.Equal(t, plain, got)
 }

@@ -39,9 +39,8 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 			writeQueryHeader(&b, d)
 		}
 	}
-	reserved := slices.Contains(headerLines, strings.TrimPrefix(lexicalHeader, "-- "))
-	lexical := reserved || needsLexicalTerminators(sorted)
-	if lexical && !reserved {
+	lexical := needsLexicalTerminators(sorted)
+	if lexical {
 		b.WriteString(lexicalHeader + "\n")
 	}
 	for _, d := range sorted {
@@ -55,7 +54,11 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			b.WriteString("-- " + key + "\n" + d.Statements[key] + statementTerminator(d.Statements[key], lexical))
+			terminator := ";\n"
+			if lexical && !statementTerminated(d.Statements[key]+";") {
+				terminator = "\n;\n"
+			}
+			b.WriteString("-- " + key + "\n" + d.Statements[key] + terminator)
 		}
 	}
 	return b.String()

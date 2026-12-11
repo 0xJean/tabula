@@ -129,6 +129,7 @@ func newTestCompiler(scoped bool, srcs ...*occurrence) (*typedCompiler, error) {
 	}
 	for _, src := range srcs {
 		c.queryReads[src.table] = true
+		c.usedSources[src] = true
 	}
 	return c, nil
 }

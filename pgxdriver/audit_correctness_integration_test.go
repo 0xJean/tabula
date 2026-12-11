@@ -168,6 +168,8 @@ func TestAuditItem12_CopyFromQuotedTableAndColumns(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `CREATE TABLE `+schema+`."z.dots" (id bigint PRIMARY KEY, "a""b" text NOT NULL)`)
 	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `CREATE TABLE `+schema+`.Éitems (id bigint PRIMARY KEY, label text NOT NULL)`)
+	require.NoError(t, err)
 
 	type zItem struct {
 		ID    int64  `db:"id,key"`
@@ -178,7 +180,12 @@ func TestAuditItem12_CopyFromQuotedTableAndColumns(t *testing.T) {
 		ID  int64  `db:"id,key"`
 		Val string `db:"\"a\"\"b\""`
 	}
+	type foldedItem struct {
+		ID    int64  `db:"id,key"`
+		Label string `db:"label"`
+	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	foldedTbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: schema + `.Éitems`})
 	zTbl := tabula.Define(reg, tabula.TableSpec[zItem, int64]{Name: schema + `."Z Items"`})
 	dotTbl := tabula.Define(reg, tabula.TableSpec[zDot, int64]{Name: schema + `."z.dots"`})
 
@@ -204,6 +211,13 @@ func TestAuditItem12_CopyFromQuotedTableAndColumns(t *testing.T) {
 		gotDot, err := dotTbl.Bind(s).Get(ctx, 10)
 		require.NoError(t, err)
 		require.Equal(t, &zDot{ID: 10, Val: "quoted"}, gotDot)
+
+		n, err = pgxdriver.CopyFrom(ctx, s, foldedTbl, []foldedItem{{ID: 20, Label: "folded"}})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), n)
+		gotFolded, err := foldedTbl.Bind(s).Get(ctx, 20)
+		require.NoError(t, err)
+		require.Equal(t, &foldedItem{ID: 20, Label: "folded"}, gotFolded)
 		return nil
 	}))
 }

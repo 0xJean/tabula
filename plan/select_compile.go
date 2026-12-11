@@ -409,7 +409,6 @@ func (q ReadSelect) isSimpleBlock() bool {
 
 func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form string) (string, tabula.StatementShape, error) {
 	c := ctx.compiler
-	c.tracksSources = c.usedSources != nil
 	unordered := q
 	unordered.order = nil
 	orderAggregates := len(q.group) == 0 && readHasAggregate(q) && !readHasAggregate(unordered)

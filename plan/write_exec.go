@@ -79,7 +79,7 @@ func (b *BoundWritePlan[S]) ExecFor(ctx context.Context, choice WriteChoice, val
 	if err != nil {
 		return 0, err
 	}
-	return b.execute(ctx, shape, writeBindings(shape, values, b.plan.family.live))
+	return b.execute(ctx, shape, withPrivateBindings(values, b.plan.family.live, shape))
 }
 
 func (b *BoundWritePlan[S]) execute(ctx context.Context, shape *compiledShape, values []Binding) (int64, error) {
@@ -177,7 +177,7 @@ func (b *BoundReturningPlan[T, S]) prepare(choice WriteChoice, values []Binding)
 	if err != nil {
 		return writeChunk{}, err
 	}
-	values = writeBindings(shape, values, b.family.live)
+	values = withPrivateBindings(values, b.family.live, shape)
 	if err := validateWriteBindings(b.d, b.s, shape, tabula.CallReturningEach, values); err != nil {
 		return writeChunk{}, err
 	}
@@ -303,16 +303,6 @@ func (b *BoundReturningPlan[T, S]) AllBatch(ctx context.Context, rows [][]Bindin
 	return b.all(ctx, chunks)
 }
 
-func writeBindings(shape *compiledShape, values, private []Binding) []Binding {
-	out := slices.Clone(values)
-	for _, value := range private {
-		if _, used := shape.layout.positions[value.input]; used {
-			out = append(out, value)
-		}
-	}
-	return out
-}
-
 func validateWriteBindings[T, S any](owner *descriptor[T, S], session tabula.Session[S], shape *compiledShape, method tabula.CallMethod, values []Binding) error {
 	if owner == nil || shape == nil || shape.compiled == nil || shape.layout == nil {
 		return tabula.ErrStatementAuthority
@@ -418,7 +408,7 @@ func (batch *writeBatch) prepare(family *rowFamily, unscoped bool, rows [][]Bind
 				return nil, fmt.Errorf("tabula: batch row %d is missing bindings", offset+i+1)
 			}
 		}
-		chunks = append(chunks, writeChunk{shape, writeBindings(shape, values, family.live)})
+		chunks = append(chunks, writeChunk{shape, withPrivateBindings(values, family.live, shape)})
 		offset += size
 	}
 	return chunks, nil

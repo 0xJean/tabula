@@ -12,13 +12,11 @@ func FuzzParseSnapshot(f *testing.F) {
 	f.Add("-- tabula:statement-queries {\"Definition\":\"v\",\"Statements\":{\"list.find\":\"list\"}}\n\n-- v\n-- list.find\nSELECT 1;\n")
 	f.Add("SELECT 1;")
 	f.Add("-- t\n-- k\n;\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- public.items\n-- list\nSELECT id FROM public.items\n-- sort by key\nORDER BY id;\n-- tail\nSELECT 1\n-- note\n;\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- public.items\n-- a\n-- lead\nSELECT 1;\n-- b\nSELECT 2\n-- tail\n;\n\n-- public.notes\n-- get\n-- lead\nSELECT 3;\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- \n--")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- \n--\n--")
-	f.Add("-- public.items\n-- a\nSELECT 1 -- x;\n-- b\nSELECT 2;\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- public.items\n-- a\nSELECT 'x\n-- y' AS v;\n-- b\nSELECT 1;\n")
 	f.Add("-- public.items\n-- blank\nSELECT id\n\nFROM public.items\nWHERE note <> 'a\n\nb';\n")
+	f.Add("-- tabula:statement-terminators lexical\n\n-- public.items\n-- list\n-- lead\nSELECT 'a;\n-- b' FROM public.items\n-- sort by key\nORDER BY id\n-- tail\n;\n-- get\nSELECT 1;\n")
+	f.Add("\n-- b\n-- k\nSELECT 1;\n\n-- a\n-- k\nSELECT '\n--;\n")
+	f.Add("-- tabula:statement-terminators lexical\n\n--\n--\n")
+	f.Add("-- tabula:statement-terminators lexical\n\n-- b\n-- k\nSELECT 1;\n\n-- a\n-- k\nSELECT '\n-- c\n")
 	f.Fuzz(func(t *testing.T, raw string) {
 		defs, err := ParseSnapshot(raw)
 		if err != nil || len(defs) == 0 {
