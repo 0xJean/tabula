@@ -51,12 +51,17 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 	parenDepth := 0
 	seenSemi := false
 	hasCode := false
+	prevEscape := false
+	sawNewline := false
 	n := len(q)
 
 	for i := 0; i < n; {
 		start := i
 		c := q[i]
 		if isSpace(c) {
+			if prevEscape && (c == '\n' || c == '\r') {
+				sawNewline = true
+			}
 			i++
 			continue
 		}
@@ -76,6 +81,9 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 			if !ok {
 				return nil, errors.New("unterminated block comment")
 			}
+			if prevEscape && strings.ContainsAny(q[start:next], "\n\r") {
+				sawNewline = true
+			}
 			out = append(out, Span{Kind: Comment, Text: q[start:next], Start: start, End: next})
 			i = next
 			continue
@@ -91,6 +99,8 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 				return nil, errors.New("statement separator ';' is not allowed")
 			}
 			seenSemi = true
+			prevEscape = false
+			sawNewline = false
 			i++
 			out = append(out, Span{Kind: Symbol, Text: ";", Start: start, End: i})
 			continue
@@ -101,7 +111,9 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 		hasCode = true
 
 		if c == '"' || c == '\'' || ((c == 'e' || c == 'E') && i+1 < n && q[i+1] == '\'') {
-			kind, _, next, closed, err := scanQuoted(q, start, named, false)
+			forceEscape := c == '\'' && prevEscape && sawNewline
+			isEscape := forceEscape || c == 'e' || c == 'E'
+			kind, _, next, closed, err := scanQuoted(q, start, named, false, forceEscape)
 			if err != nil {
 				return nil, err
 			}
@@ -110,8 +122,12 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 			}
 			out = append(out, Span{Kind: kind, Text: q[start:next], Start: start, End: next})
 			i = next
+			prevEscape = isEscape && closed
+			sawNewline = false
 			continue
 		}
+		prevEscape = false
+		sawNewline = false
 		if c == '$' {
 			if _, _, next, matched, closed := scanDollarQuote(q, start); matched {
 				if !closed {
@@ -166,6 +182,19 @@ func scanSpans(q string, mode spanMode) ([]Span, error) {
 				i++
 			}
 			out = append(out, Span{Kind: Word, Text: foldASCIIWord(q[start:i]), Start: start, End: i})
+			continue
+		}
+		if c == '.' && i+1 < n && q[i+1] == '.' {
+			out = append(out,
+				Span{Kind: Symbol, Text: ".", Start: start, End: start + 1},
+				Span{Kind: Symbol, Text: ".", Start: start + 1, End: start + 2},
+			)
+			i += 2
+			continue
+		}
+		if end, ok := scanNumber(q, start); ok {
+			out = append(out, Span{Kind: Number, Text: q[start:end], Start: start, End: end})
+			i = end
 			continue
 		}
 		i++

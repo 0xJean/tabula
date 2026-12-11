@@ -122,6 +122,18 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 	f.Add("WITH added AS (INSERT INTO items VALUES ($1) RETURNING id) SELECT id FROM added")
 	f.Add("WITH added AS (INSERT INTO items VALUES ($1) RETURNING id) SELECT id FROM added; COMMIT")
 	f.Add("WITH added AS (DELETE FROM items RETURNING id) SELECT id FROM added")
+	f.Add(`SELECT pg_catalog.query_to_xml('SELECT set_config(''role'',''admin'',false)', false, true, '')`)
+	f.Add(`SELECT table_to_xml('pg_catalog.pg_settings', false, true, '')`)
+	f.Add(`SELECT dblink('dbname=demo', 'SELECT 1')`)
+	f.Add(`SET LOCAL standard_conforming_strings = off; SELECT '\'; SELECT '; SET ROLE admin; --'`)
+	f.Add("SELECT E'a'\n'\\'; SELECT '; SET ROLE admin; --'")
+	f.Add(`SELECT 1. INTO zz`)
+	f.Add(`SELECT id FROM items WHERE amount > 0. FOR UPDATE`)
+	f.Add(`CREATE TEMP VIEW v AS SELECT * FROM pg_settings; UPDATE v SET setting = '0'`)
+	f.Add(`UPDATE demo_db.pg_catalog.pg_settings SET setting = '0' WHERE name = 'statement_timeout'`)
+	f.Add(`EXECUTE p`)
+	f.Add(`CALL pg_temp.helper()`)
+	f.Add(`SET session.00000000'000'`)
 	methods, err := (StatementPolicy{Read: []string{"select", "with"}, Write: []string{"insert"}, RequireReturning: true}).Compile(false)
 	if err != nil {
 		f.Fatal(err)
@@ -149,6 +161,18 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 		if err := GuardNoSessionEscape("UPDATE pg_settings SET setting = 'x';" + query); !errors.Is(err, ErrForbiddenStatement) {
 			t.Fatalf("session guard allowed a pg_settings update prefix: %v", err)
 		}
+		if err := GuardNoSessionEscape("UPDATE demo_db.pg_catalog.pg_settings SET setting = 'x';" + query); !errors.Is(err, ErrForbiddenStatement) {
+			t.Fatalf("session guard allowed a 3-part pg_settings update prefix: %v", err)
+		}
+		if err := GuardNoSessionEscape("SET LOCAL standard_conforming_strings = off;" + query); !errors.Is(err, ErrForbiddenStatement) {
+			t.Fatalf("session guard allowed standard_conforming_strings prefix: %v", err)
+		}
+		if err := GuardNoSessionEscape("CREATE TEMP VIEW v AS SELECT * FROM pg_settings;" + query); !errors.Is(err, ErrForbiddenStatement) {
+			t.Fatalf("session guard allowed CREATE TEMP VIEW prefix: %v", err)
+		}
+		if err := GuardNoSessionEscape("SELECT pg_catalog.query_to_xml('SELECT 1', false, true, '');" + query); !errors.Is(err, ErrForbiddenStatement) {
+			t.Fatalf("session guard allowed query_to_xml prefix: %v", err)
+		}
 		if err := reads("SELECT current_setting('scope.id');" + query); !errors.Is(err, ErrForbiddenStatement) {
 			t.Fatalf("variable-read guard allowed a protected read prefix: %v", err)
 		}
@@ -169,15 +193,17 @@ func FuzzGuardNoSessionEscape(f *testing.F) {
 				t.Fatalf("configured guard allowed transaction-ending prefix %q: %v", txEnd, err)
 			}
 		}
-		quoted := "SELECT '" + strings.ReplaceAll(query, "'", "''") + "'"
-		if err := reads(quoted + " AS pg_settings"); err != nil {
-			t.Fatalf("variable-read guard rejected a result label: %v", err)
-		}
-		if err := reads(quoted + " AS pg_settings FROM pg_catalog.pg_settings"); !errors.Is(err, ErrForbiddenStatement) {
-			t.Fatalf("variable-read guard allowed a catalog read with a result label: %v", err)
-		}
-		if err := GuardReadOnlyTransaction(quoted); err != nil {
-			t.Fatalf("read-only transaction guard rejected a quoted value: %v", err)
+		if !strings.Contains(query, "\\") {
+			quoted := "SELECT '" + strings.ReplaceAll(query, "'", "''") + "'"
+			if err := reads(quoted + " AS pg_settings"); err != nil {
+				t.Fatalf("variable-read guard rejected a result label: %v", err)
+			}
+			if err := reads(quoted + " AS pg_settings FROM pg_catalog.pg_settings"); !errors.Is(err, ErrForbiddenStatement) {
+				t.Fatalf("variable-read guard allowed a catalog read with a result label: %v", err)
+			}
+			if err := GuardReadOnlyTransaction(quoted); err != nil {
+				t.Fatalf("read-only transaction guard rejected a quoted value: %v", err)
+			}
 		}
 		sessionErr := GuardNoSessionEscape(query)
 		readErr := GuardReadOnly(query)

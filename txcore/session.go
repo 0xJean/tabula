@@ -575,17 +575,15 @@ func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Con
 	if fn == nil {
 		return errors.New(s.prefix() + ".Savepoint: callback is required")
 	}
-	start := func() (Tx, error) {
-		if err := s.tryLock(); err != nil {
-			return nil, err
-		}
-		defer s.mu.Unlock()
-		return begin(ctx)
-	}
-	nested, err := start()
-	if err != nil {
+	if err := s.tryLock(); err != nil {
 		return err
 	}
+	nested, err := begin(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	lease := &operationLease{parent: s.operation}
 	child := &Session[S]{
 		hooks:         s.hooks,
 		authority:     s.authority,
@@ -595,7 +593,7 @@ func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Con
 		guardCache:    s.guardCache,
 		guard:         s.guard,
 		mu:            s.mu,
-		operation:     s.operation,
+		operation:     lease,
 		checkCallback: s.checkCallback,
 		tx:            nested,
 		scope:         s.scope,
@@ -610,19 +608,26 @@ func (s *Session[S]) SavepointNested(ctx context.Context, begin func(context.Con
 		wrapChild:     s.wrapChild,
 	}
 	child.SealOwner(child)
+	s.mu.operation = lease
+	s.mu.Unlock()
 	release := false
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.mu.abandonOperations(s.operation)
+		lease.closed.Store(true)
 		child.closed.Store(true)
+		s.mu.abandonOperations(lease)
+		s.mu.operation = lease.parent
+		s.mu.closeCursor(tabula.ErrSessionClosed)
 		if closed := s.checkState(); closed != nil {
 			if err == nil {
 				err = closed
 			}
+			if !s.mu.closed.Load() {
+				_ = nested.Rollback(context.WithoutCancel(ctx))
+			}
 			return
 		}
-		s.mu.closeCursor(tabula.ErrSessionClosed)
 		if release {
 			err = nested.Commit(ctx)
 			if err == nil {

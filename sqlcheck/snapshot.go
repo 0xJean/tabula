@@ -57,8 +57,8 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
-			if err := flushStmt(); err != nil {
-				return nil, err
+			if curKey != "" && len(sqlLines) > 0 {
+				sqlLines = append(sqlLines, line)
 			}
 			continue
 		}
@@ -132,6 +132,15 @@ func isTableHeader(lines []string, i int) bool {
 		return false
 	}
 	next := strings.TrimSpace(lines[i+1])
-	after := strings.TrimSpace(lines[i+2])
-	return isCommentLine(next) && after != "" && !isCommentLine(after)
+	if !isCommentLine(next) {
+		return false
+	}
+	for j := i + 2; j < len(lines); j++ {
+		after := strings.TrimSpace(lines[j])
+		if after == "" {
+			continue
+		}
+		return !isCommentLine(after)
+	}
+	return false
 }

@@ -602,22 +602,38 @@ func (r *Rows[T, K, S]) fixedMeta(key string, scopedVariant bool) stmtMeta {
 	return meta
 }
 
-func (t *Table[T, K, S]) checkFixedIdentifiers() error {
-	relation, err := pgstmt.ScanFragment(t.name)
-	if err != nil || !fixedRelationName(relation) {
-		return fmt.Errorf("%w: expected a table identifier", ErrLegacySQL)
+func (d *descriptor[T, S]) validateIdentifiers() (map[string]bool, error) {
+	_, sqlTable, err := planrt.ParseRelationName(d.name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: expected a table identifier", ErrLegacySQL)
 	}
-	columns := make(map[string]bool, len(t.cols))
-	for _, col := range t.cols {
-		tokens, err := pgstmt.ScanFragment(col.name)
-		if err != nil || len(tokens) != 1 || !planrt.Ident(planrt.CatalogIdentifier(tokens[0])) {
-			return fmt.Errorf("%w: expected a column identifier", ErrLegacySQL)
+	d.name = sqlTable
+	columns := make(map[string]bool, len(d.cols))
+	byName := make(map[string]int, len(d.cols)*2)
+	for i := range d.cols {
+		phys, sqlCol, err := planrt.ParseColumnName(d.cols[i].name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: expected a column identifier", ErrLegacySQL)
 		}
-		name := planrt.CatalogIdentifier(tokens[0])
-		if columns[name] {
-			return fmt.Errorf("%w: duplicate physical column %s", ErrLegacySQL, name)
+		if columns[phys] {
+			return nil, fmt.Errorf("%w: duplicate physical column %s", ErrLegacySQL, phys)
 		}
-		columns[name] = true
+		columns[phys] = true
+		d.cols[i].name = sqlCol
+		d.cols[i].physName = phys
+		byName[sqlCol] = i
+		if phys != sqlCol {
+			byName[phys] = i
+		}
+	}
+	d.byName = byName
+	return columns, nil
+}
+
+func (t *Table[T, K, S]) checkFixedIdentifiers() error {
+	columns, err := t.validateIdentifiers()
+	if err != nil {
+		return err
 	}
 	if t.order == "" {
 		return nil

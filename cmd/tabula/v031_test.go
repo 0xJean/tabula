@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -135,11 +136,25 @@ func TestCheckLoginRoleCLI_Integration(t *testing.T) {
 		t.Skip("TABULA_TEST_DSN not set")
 	}
 	ctx := t.Context()
-	db, err := sql.Open("postgres", dsn)
+	adminDB, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adminDB.Close() })
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	dbName := "tabula_cli_lr_db_" + suffix
+	_, err = adminDB.ExecContext(ctx, "CREATE DATABASE "+dbName)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = adminDB.Exec("DROP DATABASE IF EXISTS " + dbName + " WITH (FORCE)") })
+
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	u.Path = "/" + dbName
+	testDSN := u.String()
+
+	db, err := sql.Open("postgres", testDSN)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	schema := "tabula_cli_lr_" + suffix
 	login := "tabula_cli_login_" + suffix
 	worker := "tabula_cli_worker_" + suffix
@@ -149,24 +164,29 @@ func TestCheckLoginRoleCLI_Integration(t *testing.T) {
 		"CREATE ROLE " + worker + " NOLOGIN",
 		"CREATE ROLE " + login + " LOGIN NOINHERIT",
 		"GRANT " + worker + " TO " + login,
+		"REVOKE EXECUTE ON FUNCTION pg_catalog.query_to_xml(text, boolean, boolean, text) FROM PUBLIC",
+		"REVOKE EXECUTE ON FUNCTION pg_catalog.query_to_xmlschema(text, boolean, boolean, text) FROM PUBLIC",
+		"REVOKE EXECUTE ON FUNCTION pg_catalog.query_to_xml_and_xmlschema(text, boolean, boolean, text) FROM PUBLIC",
+		"REVOKE EXECUTE ON FUNCTION pg_catalog.cursor_to_xml(refcursor, integer, boolean, boolean, text) FROM PUBLIC",
+		"REVOKE EXECUTE ON FUNCTION pg_catalog.cursor_to_xmlschema(refcursor, boolean, boolean, text) FROM PUBLIC",
 	} {
 		_, err := db.ExecContext(ctx, q)
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE")
-		_, _ = db.Exec("DROP ROLE IF EXISTS " + login)
-		_, _ = db.Exec("DROP ROLE IF EXISTS " + worker)
+		_, _ = adminDB.Exec("DROP ROLE IF EXISTS " + login)
+		_, _ = adminDB.Exec("DROP ROLE IF EXISTS " + worker)
 	})
 
 	var out, diag bytes.Buffer
-	code := run(ctx, []string{"check-login-role", "--dsn", dsn, "--role", login, "--member-of", worker, "--schemas", schema}, &out, &diag)
+	code := run(ctx, []string{"check-login-role", "--dsn", testDSN, "--role", login, "--member-of", worker, "--schemas", schema}, &out, &diag)
 	require.Equal(t, 0, code, diag.String())
 	require.Contains(t, out.String(), "passed hygiene checks")
 
 	out.Reset()
 	diag.Reset()
-	code = run(ctx, []string{"check-login-role", "--dsn", dsn, "--role", login, "--member-of", "other_role", "--schemas", schema}, &out, &diag)
+	code = run(ctx, []string{"check-login-role", "--dsn", testDSN, "--role", login, "--member-of", "other_role", "--schemas", schema}, &out, &diag)
 	require.Equal(t, 1, code)
 	require.Contains(t, diag.String(), "login role violations found")
 }

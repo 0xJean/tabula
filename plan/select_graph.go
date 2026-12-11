@@ -311,6 +311,7 @@ func (q ReadSelect) renderSet(ctx *statementContext) (statementResult, error) {
 				result.fields[j].origins = append(result.fields[j].origins, f.origins...)
 				result.fields[j].secret = result.fields[j].secret || f.secret
 			}
+			result.effects.Bits |= next.effects.Bits
 		}
 		sql = append(sql, "("+next.sql+")")
 		arms = append(arms, next)
