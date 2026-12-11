@@ -3,15 +3,15 @@ package sqlcheck
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/0xJean/tabula"
-	"github.com/0xJean/tabula/internal/pgstmt"
 )
 
 const (
-	queryHeader   = "-- tabula:statement-queries "
-	lexicalHeader = "-- tabula:statement-terminators lexical"
+	queryHeader = "-- tabula:statement-queries "
+	linesHeader = "--tabula:statement-lines "
 )
 
 type snapshotQueries struct {
@@ -35,8 +35,6 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 		curDef   *tabula.Definition
 		curKey   string
 		sqlLines []string
-		lexical  bool
-		closed   bool
 	)
 	flushStmt := func() error {
 		if curKey == "" {
@@ -46,9 +44,6 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 			return fmt.Errorf("sqlcheck.ParseSnapshot: statement %q before any table header", curKey)
 		}
 		raw := strings.TrimSpace(strings.Join(sqlLines, "\n"))
-		if lexical && !lexicallyComplete(raw) {
-			return fmt.Errorf("sqlcheck.ParseSnapshot: unterminated literal, quoted identifier or comment in %s.%s", curDef.Name, curKey)
-		}
 		raw = strings.TrimSuffix(raw, ";")
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -60,11 +55,11 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 		curDef.Statements[curKey] = raw
 		curKey = ""
 		sqlLines = nil
-		closed = false
 		return nil
 	}
 
-	for i, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			if curKey != "" && len(sqlLines) > 0 {
@@ -72,12 +67,12 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 			}
 			continue
 		}
-		if isCommentLine(trimmed) && (!lexical || curKey == "" || closed) {
+		if isCommentLine(trimmed) {
 			comment := strings.TrimSpace(strings.TrimPrefix(trimmed, "--"))
 			if err := flushStmt(); err != nil {
 				return nil, err
 			}
-			if isTableHeader(lines, i, lexical) {
+			if isTableHeader(lines, i) {
 				owners, recorded := queries[comment]
 				if recorded && owners.Statements == nil {
 					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: ambiguous query ownership for duplicate definition %q", comment)
@@ -95,7 +90,6 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 				continue
 			}
 			if curDef == nil {
-				lexical = lexical || trimmed == lexicalHeader
 				if data, ok := strings.CutPrefix(trimmed, queryHeader); ok {
 					var h snapshotQueries
 					if err := json.Unmarshal([]byte(data), &h); err != nil {
@@ -109,13 +103,23 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 				continue
 			}
 			curKey = comment
+			if count, counted := lineCount(lines, i+1); counted {
+				n, err := strconv.Atoi(count)
+				if err != nil || strconv.Itoa(n) != count || n < 1 || n > len(lines)-i-2 || curKey == "" {
+					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: invalid statement line count at line %d", i+2)
+				}
+				sqlLines = lines[i+2 : i+2+n]
+				i += 1 + n
+				if err := flushStmt(); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		if curDef == nil || curKey == "" {
 			return nil, fmt.Errorf("sqlcheck.ParseSnapshot: unexpected SQL at line %d without table/key header", i+1)
 		}
 		sqlLines = append(sqlLines, line)
-		closed = lexical && strings.Contains(line, ";") && statementTerminated(strings.Join(sqlLines, "\n"))
 	}
 	if err := flushStmt(); err != nil {
 		return nil, err
@@ -139,16 +143,13 @@ func isCommentLine(trimmed string) bool {
 	return strings.HasPrefix(trimmed, "-- ") || trimmed == "--"
 }
 
-func isTableHeader(lines []string, i int, lexical bool) bool {
+func isTableHeader(lines []string, i int) bool {
 	if i+2 >= len(lines) {
 		return false
 	}
 	next := strings.TrimSpace(lines[i+1])
 	if !isCommentLine(next) {
 		return false
-	}
-	if lexical {
-		return next != "--" && (i == 0 || strings.TrimSpace(lines[i-1]) == "")
 	}
 	for j := i + 2; j < len(lines); j++ {
 		after := strings.TrimSpace(lines[j])
@@ -160,27 +161,21 @@ func isTableHeader(lines []string, i int, lexical bool) bool {
 	return false
 }
 
-func statementTerminated(text string) bool {
-	tokens, complete := pgstmt.LexInto(nil, text, false)
-	return complete && len(tokens) > 0 && tokens[len(tokens)-1] == pgstmt.Token{Kind: pgstmt.Symbol, Text: ";"}
-}
-
-func lexicallyComplete(text string) bool {
-	_, complete := pgstmt.LexInto(nil, text, false)
-	return complete
-}
-
-func needsLexicalTerminators(defs []tabula.Definition) bool {
-	found := false
-	for _, d := range defs {
-		for _, query := range d.Statements {
-			if !lexicallyComplete(query) {
-				return false
-			}
-			for line := range strings.SplitSeq(query, "\n") {
-				found = found || isCommentLine(strings.TrimSpace(line))
-			}
+func needsLineCount(query string) bool {
+	if strings.HasPrefix(strings.TrimSpace(query), linesHeader) {
+		return true
+	}
+	for line := range strings.SplitSeq(query, "\n") {
+		if isCommentLine(strings.TrimSpace(line)) {
+			return true
 		}
 	}
-	return found
+	return false
+}
+
+func lineCount(lines []string, i int) (string, bool) {
+	if i >= len(lines) {
+		return "", false
+	}
+	return strings.CutPrefix(strings.TrimSpace(lines[i]), linesHeader)
 }

@@ -125,10 +125,13 @@ func TestSnapshotQueryOwnership(t *testing.T) {
 func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
 	want := []tabula.Definition{
 		{Name: "public.items", Statements: map[string]string{
-			"inner":    "SELECT id, code FROM public.items\n-- Sort items by their primary key.\nORDER BY id",
-			"leading":  "-- find one item\nSELECT id FROM public.items WHERE id = $1",
-			"literal":  "SELECT 'a;\n-- b' AS v",
-			"trailing": "SELECT id FROM public.items\n-- closing note",
+			"inner":                    "SELECT id, code FROM public.items\n-- Sort items by their primary key.\nORDER BY id",
+			"leading":                  "-- find one item\nSELECT id FROM public.items WHERE id = $1",
+			"literal":                  "SELECT 'a;\n-- b' AS v",
+			"stacked":                  "SELECT 1;\n-- trailing comment",
+			"plain":                    "SELECT 2",
+			"tabula:statement-lines 1": "SELECT 3",
+			"unclosed":                 "SELECT '\n-- c",
 		}},
 		{Name: "public.notes", Statements: map[string]string{"get": "SELECT 1 -- note"}},
 	}
@@ -142,4 +145,7 @@ func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
 	got, err = ParseSnapshot(earlier)
 	require.NoError(t, err)
 	require.Equal(t, plain, got)
+
+	_, err = ParseSnapshot("-- public.items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n")
+	require.ErrorContains(t, err, "invalid statement line count")
 }

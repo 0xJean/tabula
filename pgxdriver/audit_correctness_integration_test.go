@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -146,7 +147,7 @@ func TestAuditItem11_PKOnlyTableVerifyAgainstPostgres(t *testing.T) {
 	}))
 }
 
-func TestAuditItem12_CopyFromQuotedAndNonASCIIIdentifiers(t *testing.T) {
+func TestAuditItem12_CopyFromQuotedTableAndColumns(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")
 	require.NotEmpty(t, dsn)
 	ctx := t.Context()
@@ -168,8 +169,6 @@ func TestAuditItem12_CopyFromQuotedAndNonASCIIIdentifiers(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `CREATE TABLE `+schema+`."z.dots" (id bigint PRIMARY KEY, "a""b" text NOT NULL)`)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `CREATE TABLE `+schema+`.Éitems (id bigint PRIMARY KEY, label text NOT NULL)`)
-	require.NoError(t, err)
 
 	type zItem struct {
 		ID    int64  `db:"id,key"`
@@ -180,12 +179,7 @@ func TestAuditItem12_CopyFromQuotedAndNonASCIIIdentifiers(t *testing.T) {
 		ID  int64  `db:"id,key"`
 		Val string `db:"\"a\"\"b\""`
 	}
-	type foldedItem struct {
-		ID    int64  `db:"id,key"`
-		Label string `db:"label"`
-	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
-	foldedTbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: schema + `.Éitems`})
 	zTbl := tabula.Define(reg, tabula.TableSpec[zItem, int64]{Name: schema + `."Z Items"`})
 	dotTbl := tabula.Define(reg, tabula.TableSpec[zDot, int64]{Name: schema + `."z.dots"`})
 
@@ -211,13 +205,62 @@ func TestAuditItem12_CopyFromQuotedAndNonASCIIIdentifiers(t *testing.T) {
 		gotDot, err := dotTbl.Bind(s).Get(ctx, 10)
 		require.NoError(t, err)
 		require.Equal(t, &zDot{ID: 10, Val: "quoted"}, gotDot)
-
-		n, err = pgxdriver.CopyFrom(ctx, s, foldedTbl, []foldedItem{{ID: 20, Label: "folded"}})
-		require.NoError(t, err)
-		require.Equal(t, int64(1), n)
-		gotFolded, err := foldedTbl.Bind(s).Get(ctx, 20)
-		require.NoError(t, err)
-		require.Equal(t, &foldedItem{ID: 20, Label: "folded"}, gotFolded)
 		return nil
 	}))
+}
+
+func TestCopyFromFoldsUnquotedNonASCIIIdentifiersLikeTheServer(t *testing.T) {
+	dsn := os.Getenv("TABULA_TEST_DSN")
+	require.NotEmpty(t, dsn)
+	ctx := t.Context()
+	admin, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+
+	type foldedItem struct {
+		ID    int64  `db:"id,key"`
+		Label string `db:"Élabel"`
+	}
+	for _, encoding := range []string{"UTF8", "LATIN1"} {
+		t.Run(encoding, func(t *testing.T) {
+			locale := "C"
+			err := admin.QueryRow(ctx, `SELECT collcollate FROM pg_catalog.pg_collation
+WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN ('C', 'POSIX') ORDER BY collcollate LIMIT 1`, encoding).Scan(&locale)
+			if !errors.Is(err, pgx.ErrNoRows) {
+				require.NoError(t, err)
+			}
+			t.Logf("database locale: %s", locale)
+			database := fmt.Sprintf("tabula_fold_%d", time.Now().UnixNano())
+			_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s ENCODING '%s' LC_COLLATE '%s' LC_CTYPE '%s' TEMPLATE template0`, database, encoding, locale, locale))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, err := admin.Exec(context.Background(), `DROP DATABASE `+database+` WITH (FORCE)`)
+				require.NoError(t, err)
+			})
+			cfg, err := pgxpool.ParseConfig(dsn)
+			require.NoError(t, err)
+			cfg.ConnConfig.Database = database
+			cfg.ConnConfig.RuntimeParams["client_encoding"] = "UTF8"
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			require.NoError(t, err)
+			t.Cleanup(pool.Close)
+			_, err = pool.Exec(ctx, `CREATE TABLE Éitems (id bigint PRIMARY KEY, Élabel text NOT NULL)`)
+			require.NoError(t, err)
+
+			reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+			tbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: `Éitems`})
+			runner, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{})
+			require.NoError(t, err)
+			require.NoError(t, runner.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error {
+				require.NoError(t, tbl.Bind(s).Insert(ctx, &foldedItem{ID: 1, Label: "inserted"}))
+				n, err := pgxdriver.CopyFrom(ctx, s, tbl, []foldedItem{{ID: 2, Label: "copied"}})
+				require.NoError(t, err)
+				require.Equal(t, int64(1), n)
+				got, err := tbl.Bind(s).Get(ctx, 2)
+				require.NoError(t, err)
+				require.Equal(t, &foldedItem{ID: 2, Label: "copied"}, got)
+				return nil
+			}))
+		})
+	}
 }

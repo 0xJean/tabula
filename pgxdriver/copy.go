@@ -5,7 +5,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,6 +49,18 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	if err := sess.ApplyScope(ctx); err != nil {
 		return 0, err
 	}
+	tx := sess.Tx().(pgxTx).tx
+	idents, err := resolveIdentifiers(ctx, tx, append([]string{tbl.Name()}, cols...))
+	if err != nil {
+		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", tbl.Name(), err)
+	}
+	copyCols := make([]string, len(cols))
+	for i, parts := range idents[1:] {
+		if len(parts) != 1 {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", tbl.Name(), cols[i])
+		}
+		copyCols[i] = parts[0]
+	}
 
 	opCtx := ctx
 	if sess.TabulaObserved() != 0 {
@@ -58,24 +72,12 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	}
 	opCtx, done := sess.StartObserve(opCtx, copySQL, nil)
 
-	tableIdent, err := parseIdentifier(tbl.Name())
-	if err != nil {
-		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", tbl.Name(), err)
-	}
-	copyCols := make([]string, len(cols))
-	for i, col := range cols {
-		parts, err := parseIdentifier(col)
-		if err != nil || len(parts) != 1 {
-			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", tbl.Name(), col)
-		}
-		copyCols[i] = parts[0]
-	}
 	src := &copySource[T, K, S]{
 		rows:  rows,
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := sess.Tx().(pgxTx).tx.CopyFrom(opCtx, tableIdent, copyCols, src)
+	n, err := tx.CopyFrom(opCtx, idents[0], copyCols, src)
 	if err != nil {
 		err = txcore.WrapReadOnlyErr(err)
 		done(n, err)
@@ -83,6 +85,27 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	}
 	done(n, nil)
 	return n, nil
+}
+
+func resolveIdentifiers(ctx context.Context, tx pgx.Tx, names []string) ([]pgx.Identifier, error) {
+	if slices.ContainsFunc(names, func(name string) bool {
+		return strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0
+	}) {
+		rows, err := tx.Query(ctx, "SELECT pg_catalog.parse_ident(name) FROM pg_catalog.unnest($1::text[]) WITH ORDINALITY AS names(name, position) ORDER BY position", names)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[pgx.Identifier])
+	}
+	idents := make([]pgx.Identifier, len(names))
+	for i, name := range names {
+		ident, err := parseIdentifier(name)
+		if err != nil {
+			return nil, err
+		}
+		idents[i] = ident
+	}
+	return idents, nil
 }
 
 func parseIdentifier(name string) (pgx.Identifier, error) {
@@ -126,7 +149,7 @@ func parseIdentifier(name string) (pgx.Identifier, error) {
 			if part == "" {
 				return nil, fmt.Errorf("empty identifier part in %q", name)
 			}
-			ident = append(ident, asciiLower(part))
+			ident = append(ident, strings.ToLower(part))
 		}
 		if i < len(s) {
 			if s[i] != '.' {
@@ -175,13 +198,3 @@ func (c *copySource[T, K, S]) Values() ([]any, error) {
 }
 
 func (c *copySource[T, K, S]) Err() error { return c.err }
-
-func asciiLower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
-		}
-	}
-	return string(b)
-}

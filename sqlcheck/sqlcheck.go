@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/0xJean/tabula"
@@ -39,10 +40,6 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 			writeQueryHeader(&b, d)
 		}
 	}
-	lexical := needsLexicalTerminators(sorted)
-	if lexical {
-		b.WriteString(lexicalHeader + "\n")
-	}
 	for _, d := range sorted {
 		if len(d.Statements) == 0 {
 			continue
@@ -54,11 +51,12 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			terminator := ";\n"
-			if lexical && !statementTerminated(d.Statements[key]+";") {
-				terminator = "\n;\n"
+			query := d.Statements[key]
+			b.WriteString("-- " + key + "\n")
+			if needsLineCount(query) {
+				b.WriteString(linesHeader + strconv.Itoa(strings.Count(query, "\n")+1) + "\n")
 			}
-			b.WriteString("-- " + key + "\n" + d.Statements[key] + terminator)
+			b.WriteString(query + ";\n")
 		}
 	}
 	return b.String()

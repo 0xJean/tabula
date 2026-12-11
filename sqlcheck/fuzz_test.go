@@ -13,10 +13,10 @@ func FuzzParseSnapshot(f *testing.F) {
 	f.Add("SELECT 1;")
 	f.Add("-- t\n-- k\n;\n")
 	f.Add("-- public.items\n-- blank\nSELECT id\n\nFROM public.items\nWHERE note <> 'a\n\nb';\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- public.items\n-- list\n-- lead\nSELECT 'a;\n-- b' FROM public.items\n-- sort by key\nORDER BY id\n-- tail\n;\n-- get\nSELECT 1;\n")
+	f.Add("-- public.items\n-- one\n--tabula:statement-lines 2\nSELECT 1;\n-- trailing comment;\n-- two\nSELECT 2;\n\n-- public.notes\n-- get\n--tabula:statement-lines 3\n-- lead\n\nSELECT '\n")
 	f.Add("\n-- b\n-- k\nSELECT 1;\n\n-- a\n-- k\nSELECT '\n--;\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n--\n--\n")
-	f.Add("-- tabula:statement-terminators lexical\n\n-- b\n-- k\nSELECT 1;\n\n-- a\n-- k\nSELECT '\n-- c\n")
+	f.Add("-- t\n-- k\n--tabula:statement-lines 1\n--tabula:statement-lines 9\n")
+	f.Add("-- d\n-- k\n--tabula:statement-lines 9223372036854775807\nSELECT 1;\n")
 	f.Fuzz(func(t *testing.T, raw string) {
 		defs, err := ParseSnapshot(raw)
 		if err != nil || len(defs) == 0 {
