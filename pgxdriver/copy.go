@@ -126,7 +126,7 @@ func parseIdentifier(name string) (pgx.Identifier, error) {
 			if part == "" {
 				return nil, fmt.Errorf("empty identifier part in %q", name)
 			}
-			ident = append(ident, strings.ToLower(part))
+			ident = append(ident, asciiLower(part))
 		}
 		if i < len(s) {
 			if s[i] != '.' {
@@ -175,3 +175,13 @@ func (c *copySource[T, K, S]) Values() ([]any, error) {
 }
 
 func (c *copySource[T, K, S]) Err() error { return c.err }
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}

@@ -48,7 +48,7 @@ func (b *rowExecution[T, S]) call(filters []string, form string, method tabula.C
 	if err != nil {
 		return tabula.AuthorizedStatement{}, err
 	}
-	bindings = append(slices.Clip(bindings), b.family.live...)
+	bindings = append(slices.Clip(bindings), liveFor(b.family.live, shape)...)
 	return b.bindShape(shape, method, bindings)
 }
 
@@ -359,7 +359,7 @@ func (b *BoundReadPlan[T, S]) Page(ctx context.Context, choice RowChoice, values
 	if err != nil {
 		return nil, err
 	}
-	call, err := b.bindShape(shape, tabula.CallEach, append(values, b.family.live...))
+	call, err := b.bindShape(shape, tabula.CallEach, append(values, liveFor(b.family.live, shape)...))
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +399,7 @@ func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values
 	if err != nil {
 		return nil, 0, err
 	}
-	values = append(values, b.family.live...)
+	values = append(values, liveFor(b.family.live, data, count)...)
 	bindings, err := readPairBindings(values, data, count)
 	if err != nil {
 		return nil, 0, err
@@ -529,4 +529,17 @@ func (b *BoundExistsPlan[S]) Exists(ctx context.Context, filters []string, value
 		return false, tabula.ErrStatementAuthority
 	}
 	return b.exists(ctx, filters, values)
+}
+
+func liveFor(live []Binding, shapes ...*compiledShape) []Binding {
+	var out []Binding
+	for _, value := range live {
+		for _, shape := range shapes {
+			if _, ok := shape.layout.positions[value.input]; ok {
+				out = append(out, value)
+				break
+			}
+		}
+	}
+	return out
 }

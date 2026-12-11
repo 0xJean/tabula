@@ -3,6 +3,14 @@
 All notable changes are listed here. The project follows semantic versioning; before
 v1.0 a minor version may contain breaking changes.
 
+## Unreleased
+
+- **Correctness fixes**:
+  - **Snapshot comments inside statements (`sqlcheck.RenderSnapshot`, `sqlcheck.ParseSnapshot`)**: A `-- ` comment line at the start of or inside a statement stays part of that statement instead of being read as a statement key or definition name. When any statement contains a comment line, `RenderSnapshot` writes the header `-- tabula:statement-terminators lexical` and puts the terminating `;` on its own line after a trailing line comment. Under that header `ParseSnapshot` reads a comment line as a statement key only after the previous statement's terminating `;`, ignoring a `;` inside a comment, literal or quoted identifier, and reads a definition name only after a blank line. Snapshots without comment lines render byte for byte as before, and snapshots without the header, including every snapshot rendered by an earlier release, parse by the earlier rules. Re-render a committed snapshot whose statements contain comment lines. `ParseSnapshot` now rejects a statement with an unterminated literal, quoted identifier or block comment.
+  - **Optional filters over status soft-delete relations (`tabula/plan`)**: `BoundReadPlan.List`, `Page`, `Count` and row execution bind the private live-status value only to statement variants that render it. Turning off an optional filter whose subquery reads a `SoftDelete{DeletedValue: ...}` relation no longer fails with `binding does not belong to this list`.
+  - **`ExactCount` and `WithExists` on a single-row summary without `FROM` (`tabula/plan`)**: A read list whose outer `SELECT` has no `FROM` and reads tables only through scalar subqueries registers with `ExactCount` and `WithExists`, for global, scope-column and row-level-security relations. The count and exists variants render no relation, so they carry no relation access, forced row-level security or scope input, and no longer fail with `missing access metadata` or `missing scope predicate`.
+  - **Unquoted non-ASCII identifiers in `pgxdriver.CopyFrom`**: Fold only ASCII letters of unquoted table and column identifiers, matching PostgreSQL's identifier folding in a UTF-8 database, so `CopyFrom` targets the same relation as `Insert`.
+
 ## v0.7.2 — 2026-12-11
 
 - **Upgrade notes (7 behavior tightenings in this security & correctness patch)**:

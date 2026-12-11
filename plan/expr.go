@@ -196,6 +196,7 @@ func hasWindow(p expressionPart) bool {
 type typedCompiler struct {
 	queryReads     map[physicalName]bool
 	usedSources    map[*occurrence]bool
+	tracksSources  bool
 	queryShapes    []tabula.StatementShape
 	block          *queryBlock
 	inputPrefix    string

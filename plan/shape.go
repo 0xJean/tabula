@@ -223,7 +223,7 @@ func compileSourceFamily[T, S any](
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		if c.params.scoped && c.scopeType.GoType == nil && len(c.usedSources) > 0 {
+		if c.params.scoped && c.scopeType.GoType == nil && (c.tracksSources || len(c.usedSources) > 0) {
 			hasScoped := false
 			for src := range c.usedSources {
 				if src.scope == tabula.ByScopeColumn() {
@@ -425,7 +425,7 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 	}
 	columnTypes := maps.Clone(c.reads)
 	activeFrom := c.from
-	if len(c.usedSources) > 0 {
+	if c.tracksSources || len(c.usedSources) > 0 {
 		activeFrom = make([]*occurrence, 0, len(c.usedSources))
 		for _, src := range c.from {
 			if c.usedSources[src] {
