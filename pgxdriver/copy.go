@@ -49,18 +49,6 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	if err := sess.ApplyScope(ctx); err != nil {
 		return 0, err
 	}
-	tx := sess.Tx().(pgxTx).tx
-	idents, err := resolveIdentifiers(ctx, tx, append([]string{tbl.Name()}, cols...))
-	if err != nil {
-		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", tbl.Name(), err)
-	}
-	copyCols := make([]string, len(cols))
-	for i, parts := range idents[1:] {
-		if len(parts) != 1 {
-			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", tbl.Name(), cols[i])
-		}
-		copyCols[i] = parts[0]
-	}
 
 	opCtx := ctx
 	if sess.TabulaObserved() != 0 {
@@ -77,21 +65,32 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := tx.CopyFrom(opCtx, idents[0], copyCols, src)
+	n, err := copyRows(opCtx, sess.Tx().(pgxTx).tx, tbl.Name(), cols, src)
+	done(n, err)
+	return n, err
+}
+
+func copyRows(ctx context.Context, tx pgx.Tx, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
+	idents, err := resolveIdentifiers(ctx, tx, append([]string{table}, cols...))
 	if err != nil {
-		err = txcore.WrapReadOnlyErr(err)
-		done(n, err)
-		return n, err
+		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
 	}
-	done(n, nil)
-	return n, nil
+	copyCols := make([]string, len(cols))
+	for i, parts := range idents[1:] {
+		if len(parts) != 1 {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", table, cols[i])
+		}
+		copyCols[i] = parts[0]
+	}
+	n, err := tx.CopyFrom(ctx, idents[0], copyCols, src)
+	return n, txcore.WrapReadOnlyErr(err)
 }
 
 func resolveIdentifiers(ctx context.Context, tx pgx.Tx, names []string) ([]pgx.Identifier, error) {
 	if slices.ContainsFunc(names, func(name string) bool {
 		return strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0
 	}) {
-		rows, err := tx.Query(ctx, "SELECT pg_catalog.parse_ident(name) FROM pg_catalog.unnest($1::text[]) WITH ORDINALITY AS names(name, position) ORDER BY position", names)
+		rows, err := tx.Query(ctx, "SELECT pg_catalog.parse_ident(name) FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS names(name, position) ORDER BY position", names)
 		if err != nil {
 			return nil, err
 		}

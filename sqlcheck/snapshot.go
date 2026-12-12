@@ -104,12 +104,12 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 			}
 			curKey = comment
 			if count, counted := lineCount(lines, i+1); counted {
-				n, err := strconv.Atoi(count)
-				if err != nil || strconv.Itoa(n) != count || n < 1 || n > len(lines)-i-2 || curKey == "" {
+				body, ok := countedStatement(lines[i+2:], count)
+				if !ok || curKey == "" {
 					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: invalid statement line count at line %d", i+2)
 				}
-				sqlLines = lines[i+2 : i+2+n]
-				i += 1 + n
+				sqlLines = body
+				i += 1 + len(body)
 				if err := flushStmt(); err != nil {
 					return nil, err
 				}
@@ -178,4 +178,12 @@ func lineCount(lines []string, i int) (string, bool) {
 		return "", false
 	}
 	return strings.CutPrefix(strings.TrimSpace(lines[i]), linesHeader)
+}
+
+func countedStatement(lines []string, count string) ([]string, bool) {
+	n, err := strconv.Atoi(count)
+	if err != nil || strconv.Itoa(n) != count || n < 1 || n > len(lines) {
+		return nil, false
+	}
+	return lines[:n], strings.HasSuffix(strings.TrimSpace(lines[n-1]), ";")
 }

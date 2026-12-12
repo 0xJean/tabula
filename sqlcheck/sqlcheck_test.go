@@ -146,6 +146,12 @@ func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, plain, got)
 
-	_, err = ParseSnapshot("-- public.items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n")
-	require.ErrorContains(t, err, "invalid statement line count")
+	for _, truncated := range []string{
+		"-- public.items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n",
+		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n",
+		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n\n-- public.notes\n-- get\nSELECT 2;\n",
+	} {
+		_, err = ParseSnapshot(truncated)
+		require.ErrorContains(t, err, "invalid statement line count")
+	}
 }

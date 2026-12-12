@@ -17,6 +17,7 @@ func FuzzParseSnapshot(f *testing.F) {
 	f.Add("\n-- b\n-- k\nSELECT 1;\n\n-- a\n-- k\nSELECT '\n--;\n")
 	f.Add("-- t\n-- k\n--tabula:statement-lines 1\n--tabula:statement-lines 9\n")
 	f.Add("-- d\n-- k\n--tabula:statement-lines 9223372036854775807\nSELECT 1;\n")
+	f.Add("-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n")
 	f.Fuzz(func(t *testing.T, raw string) {
 		defs, err := ParseSnapshot(raw)
 		if err != nil || len(defs) == 0 {

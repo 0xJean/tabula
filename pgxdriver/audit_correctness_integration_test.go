@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -224,14 +225,19 @@ func TestCopyFromFoldsUnquotedNonASCIIIdentifiersLikeTheServer(t *testing.T) {
 	for _, encoding := range []string{"UTF8", "LATIN1"} {
 		t.Run(encoding, func(t *testing.T) {
 			locale := "C"
-			err := admin.QueryRow(ctx, `SELECT collcollate FROM pg_catalog.pg_collation
+			folds := encoding == "LATIN1" && os.Getenv("TABULA_TEST_LATIN1_LOCALE") != ""
+			switch {
+			case folds:
+				locale = os.Getenv("TABULA_TEST_LATIN1_LOCALE")
+			case encoding == "LATIN1":
+				err := admin.QueryRow(ctx, `SELECT collcollate FROM pg_catalog.pg_collation
 WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN ('C', 'POSIX') ORDER BY collcollate LIMIT 1`, encoding).Scan(&locale)
-			if !errors.Is(err, pgx.ErrNoRows) {
-				require.NoError(t, err)
+				if !errors.Is(err, pgx.ErrNoRows) {
+					require.NoError(t, err)
+				}
 			}
-			t.Logf("database locale: %s", locale)
 			database := fmt.Sprintf("tabula_fold_%d", time.Now().UnixNano())
-			_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s ENCODING '%s' LC_COLLATE '%s' LC_CTYPE '%s' TEMPLATE template0`, database, encoding, locale, locale))
+			_, err := admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s ENCODING '%s' LC_COLLATE '%s' LC_CTYPE '%s' TEMPLATE template0`, database, encoding, locale, locale))
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				_, err := admin.Exec(context.Background(), `DROP DATABASE `+database+` WITH (FORCE)`)
@@ -241,15 +247,25 @@ WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN (
 			require.NoError(t, err)
 			cfg.ConnConfig.Database = database
 			cfg.ConnConfig.RuntimeParams["client_encoding"] = "UTF8"
+			cfg.MaxConns = 1
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
 			require.NoError(t, err)
 			t.Cleanup(pool.Close)
 			_, err = pool.Exec(ctx, `CREATE TABLE Éitems (id bigint PRIMARY KEY, Élabel text NOT NULL)`)
 			require.NoError(t, err)
+			_, err = pool.Exec(ctx, `CREATE TEMP TABLE text (id integer)`)
+			require.NoError(t, err)
+			var folded string
+			require.NoError(t, pool.QueryRow(ctx, `SELECT relname FROM pg_catalog.pg_class WHERE oid = 'Éitems'::pg_catalog.regclass`).Scan(&folded))
+			t.Logf("locale %s stores Éitems as %s", locale, folded)
+			if folds {
+				require.Equal(t, "éitems", folded)
+			}
 
 			reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 			tbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: `Éitems`})
-			runner, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{})
+			trace := &pgxTraceRec{}
+			runner, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{Tracer: trace})
 			require.NoError(t, err)
 			require.NoError(t, runner.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error {
 				require.NoError(t, tbl.Bind(s).Insert(ctx, &foldedItem{ID: 1, Label: "inserted"}))
@@ -260,6 +276,16 @@ WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN (
 				require.NoError(t, err)
 				require.Equal(t, &foldedItem{ID: 2, Label: "copied"}, got)
 				return nil
+			}))
+
+			err = runner.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error {
+				require.Error(t, tbl.Bind(s).Insert(ctx, &foldedItem{ID: 1, Label: "again"}))
+				_, err := pgxdriver.CopyFrom(ctx, s, tbl, []foldedItem{{ID: 3, Label: "aborted"}})
+				return err
+			})
+			require.Equal(t, "25P02", tabula.SQLState(err))
+			require.True(t, slices.ContainsFunc(trace.snapshot(), func(event pgxTraceEvent) bool {
+				return event.info.Action == "copy" && tabula.SQLState(event.err) == "25P02"
 			}))
 		})
 	}
