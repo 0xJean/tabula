@@ -5,7 +5,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -58,31 +60,85 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	}
 	opCtx, done := sess.StartObserve(opCtx, copySQL, nil)
 
-	tableIdent, err := parseIdentifier(tbl.Name())
-	if err != nil {
-		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", tbl.Name(), err)
-	}
-	copyCols := make([]string, len(cols))
-	for i, col := range cols {
-		parts, err := parseIdentifier(col)
-		if err != nil || len(parts) != 1 {
-			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", tbl.Name(), col)
-		}
-		copyCols[i] = parts[0]
-	}
 	src := &copySource[T, K, S]{
 		rows:  rows,
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := sess.Tx().(pgxTx).tx.CopyFrom(opCtx, tableIdent, copyCols, src)
-	if err != nil {
-		err = txcore.WrapReadOnlyErr(err)
-		done(n, err)
-		return n, err
+	n, err := sess.copyRows(opCtx, tbl, tbl.Name(), cols, src)
+	done(n, err)
+	return n, err
+}
+
+type copyIdentifiers struct {
+	table   string
+	columns []string
+	target  pgx.Identifier
+	fields  []string
+}
+
+func (sess *Session[S]) copyRows(ctx context.Context, descriptor any, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
+	tx := sess.Tx().(pgxTx).tx
+	names, ok := sess.copyNames[descriptor]
+	if !ok || names.table != table || !slices.Equal(names.columns, cols) {
+		remote := nonASCII(table) || slices.ContainsFunc(cols, nonASCII)
+		idents, err := resolveIdentifiers(ctx, tx, table, cols, remote)
+		if err != nil {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
+		}
+		if len(idents) != len(cols)+1 {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: unexpected identifier count", table)
+		}
+		copyCols := make([]string, len(cols))
+		for i, parts := range idents[1:] {
+			if len(parts) != 1 {
+				return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", table, cols[i])
+			}
+			copyCols[i] = parts[0]
+		}
+		names = copyIdentifiers{table: table, columns: cols, target: idents[0], fields: copyCols}
+		if remote {
+			if sess.copyNames == nil {
+				sess.copyNames = make(map[any]copyIdentifiers)
+			}
+			sess.copyNames[descriptor] = names
+		}
 	}
-	done(n, nil)
-	return n, nil
+	n, err := tx.CopyFrom(ctx, names.target, names.fields, src)
+	return n, txcore.WrapReadOnlyErr(err)
+}
+
+func nonASCII(name string) bool {
+	for index := 0; index < len(name); index++ {
+		if name[index] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveIdentifiers(ctx context.Context, tx pgx.Tx, table string, cols []string, remote bool) ([]pgx.Identifier, error) {
+	if remote {
+		names := append([]string{table}, cols...)
+		rows, err := tx.Query(ctx, "SELECT pg_catalog.parse_ident(name) FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS names(name, position) ORDER BY position", names)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[pgx.Identifier])
+	}
+	idents := make([]pgx.Identifier, len(cols)+1)
+	for i := range idents {
+		name := table
+		if i > 0 {
+			name = cols[i-1]
+		}
+		ident, err := parseIdentifier(name)
+		if err != nil {
+			return nil, err
+		}
+		idents[i] = ident
+	}
+	return idents, nil
 }
 
 func parseIdentifier(name string) (pgx.Identifier, error) {

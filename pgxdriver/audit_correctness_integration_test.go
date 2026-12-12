@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -19,6 +22,50 @@ import (
 	"github.com/0xJean/tabula/pgxdriver"
 	"github.com/0xJean/tabula/sqlcheck"
 )
+
+type countingCopyTx struct {
+	pgx.Tx
+	lookups int
+}
+
+func (tx *countingCopyTx) Query(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(query, "pg_catalog.parse_ident") {
+		tx.lookups++
+	}
+	return tx.Tx.Query(ctx, query, args...)
+}
+
+func TestCopyFromReusesIdentifiersWithinSession(t *testing.T) {
+	ctx := t.Context()
+	dsn := os.Getenv("TABULA_TEST_DSN")
+	require.NotEmpty(t, dsn)
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	type item struct {
+		ID int64 `db:"id,key"`
+	}
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	first := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "Éitems"})
+	second := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "énotes"})
+	for range 2 {
+		func() {
+			tx, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(ctx)
+			counted := &countingCopyTx{Tx: tx}
+			session := pgxdriver.NewSession(counted, struct{}{}, pgxdriver.NoScopePolicy())
+			_, err = tx.Exec(ctx, "CREATE TEMP TABLE Éitems (id bigint); CREATE TEMP TABLE énotes (id bigint)")
+			require.NoError(t, err)
+			for _, tbl := range []*tabula.Table[item, int64, struct{}]{first, second, first, second} {
+				n, err := pgxdriver.CopyFrom(ctx, session, tbl, []item{{ID: 1}})
+				require.NoError(t, err)
+				require.EqualValues(t, 1, n)
+			}
+			require.Equal(t, 2, counted.lookups)
+		}()
+	}
+}
 
 func TestAuditItem8_SavepointNestedBlocksParentSession(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")
@@ -206,4 +253,85 @@ func TestAuditItem12_CopyFromQuotedTableAndColumns(t *testing.T) {
 		require.Equal(t, &zDot{ID: 10, Val: "quoted"}, gotDot)
 		return nil
 	}))
+}
+
+func TestCopyFromFoldsUnquotedNonASCIIIdentifiersLikeTheServer(t *testing.T) {
+	dsn := os.Getenv("TABULA_TEST_DSN")
+	require.NotEmpty(t, dsn)
+	ctx := t.Context()
+	admin, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+
+	type foldedItem struct {
+		ID    int64  `db:"id,key"`
+		Label string `db:"Élabel"`
+	}
+	for _, encoding := range []string{"UTF8", "LATIN1"} {
+		t.Run(encoding, func(t *testing.T) {
+			locale := "C"
+			folds := encoding == "LATIN1" && os.Getenv("TABULA_TEST_LATIN1_LOCALE") != ""
+			switch {
+			case folds:
+				locale = os.Getenv("TABULA_TEST_LATIN1_LOCALE")
+			case encoding == "LATIN1":
+				err := admin.QueryRow(ctx, `SELECT collcollate FROM pg_catalog.pg_collation
+WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN ('C', 'POSIX') ORDER BY collcollate LIMIT 1`, encoding).Scan(&locale)
+				if !errors.Is(err, pgx.ErrNoRows) {
+					require.NoError(t, err)
+				}
+			}
+			database := fmt.Sprintf("tabula_fold_%d", time.Now().UnixNano())
+			_, err := admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s ENCODING '%s' LC_COLLATE '%s' LC_CTYPE '%s' TEMPLATE template0`, database, encoding, locale, locale))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, err := admin.Exec(context.Background(), `DROP DATABASE `+database+` WITH (FORCE)`)
+				require.NoError(t, err)
+			})
+			cfg, err := pgxpool.ParseConfig(dsn)
+			require.NoError(t, err)
+			cfg.ConnConfig.Database = database
+			cfg.ConnConfig.RuntimeParams["client_encoding"] = "UTF8"
+			cfg.MaxConns = 1
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			require.NoError(t, err)
+			t.Cleanup(pool.Close)
+			_, err = pool.Exec(ctx, `CREATE TABLE Éitems (id bigint PRIMARY KEY, Élabel text NOT NULL)`)
+			require.NoError(t, err)
+			_, err = pool.Exec(ctx, `CREATE TEMP TABLE text (id integer)`)
+			require.NoError(t, err)
+			var folded string
+			require.NoError(t, pool.QueryRow(ctx, `SELECT relname FROM pg_catalog.pg_class WHERE oid = 'Éitems'::pg_catalog.regclass`).Scan(&folded))
+			t.Logf("locale %s stores Éitems as %s", locale, folded)
+			if folds {
+				require.Equal(t, "éitems", folded)
+			}
+
+			reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+			tbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: `Éitems`})
+			trace := &pgxTraceRec{}
+			runner, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{Tracer: trace})
+			require.NoError(t, err)
+			require.NoError(t, runner.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error {
+				require.NoError(t, tbl.Bind(s).Insert(ctx, &foldedItem{ID: 1, Label: "inserted"}))
+				n, err := pgxdriver.CopyFrom(ctx, s, tbl, []foldedItem{{ID: 2, Label: "copied"}})
+				require.NoError(t, err)
+				require.Equal(t, int64(1), n)
+				got, err := tbl.Bind(s).Get(ctx, 2)
+				require.NoError(t, err)
+				require.Equal(t, &foldedItem{ID: 2, Label: "copied"}, got)
+				return nil
+			}))
+
+			err = runner.Within(ctx, struct{}{}, func(ctx context.Context, s *pgxdriver.Session[struct{}]) error {
+				require.Error(t, tbl.Bind(s).Insert(ctx, &foldedItem{ID: 1, Label: "again"}))
+				_, err := pgxdriver.CopyFrom(ctx, s, tbl, []foldedItem{{ID: 3, Label: "aborted"}})
+				return err
+			})
+			require.Equal(t, "25P02", tabula.SQLState(err))
+			require.True(t, slices.ContainsFunc(trace.snapshot(), func(event pgxTraceEvent) bool {
+				return event.info.Action == "copy" && tabula.SQLState(event.err) == "25P02"
+			}))
+		})
+	}
 }

@@ -1,12 +1,41 @@
 package sqlcheck
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/0xJean/tabula"
 )
+
+func TestSnapshotLegacyMarker(t *testing.T) {
+	legacy := "\n-- items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n-- next\nSELECT 42;\n"
+	want := []tabula.Definition{{Name: "items", Statements: map[string]string{"get": "--tabula:statement-lines 3\nSELECT 1", "next": "SELECT 42"}}}
+	got, err := ParseSnapshot(legacy)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestSnapshotRejectsDamagedCounts(t *testing.T) {
+	for _, tc := range []struct{ name, sql, count string }{
+		{"missing", "SELECT 1\n-- second\nUNION SELECT 2", ""},
+		{"oversized", "SELECT 1\n-- second\nUNION SELECT 2", "5"},
+		{"literal", "SELECT 'a;\n-- second\nb'", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := []tabula.Definition{{Name: "items", Statements: map[string]string{"get": tc.sql, "next": "SELECT 42"}}}
+			raw := RenderSnapshot(want, "Review copy")
+			got, err := ParseSnapshot(strings.ReplaceAll(raw, "\n", "\r\n"))
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			damaged := strings.Replace(raw, "--tabula:statement-lines 3", "--tabula:statement-lines "+tc.count, 1)
+			require.NotEqual(t, raw, damaged)
+			_, err = ParseSnapshot(damaged)
+			require.Error(t, err)
+		})
+	}
+}
 
 func TestRenderSnapshotAndFirstDifference(t *testing.T) {
 	defs := []tabula.Definition{
@@ -119,5 +148,53 @@ func TestSnapshotQueryOwnership(t *testing.T) {
 	} {
 		_, err := ParseSnapshot(header + "\n\n-- v\n-- a\nSELECT 1;\n")
 		require.ErrorContains(t, err, "query header")
+	}
+}
+
+func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
+	want := []tabula.Definition{
+		{Name: "public.items", Statements: map[string]string{
+			"inner":                    "SELECT id, code FROM public.items\n-- Sort items by their primary key.\nORDER BY id",
+			"leading":                  "-- find one item\nSELECT id FROM public.items WHERE id = $1",
+			"literal":                  "SELECT 'a;\n-- b' AS v",
+			"stacked":                  "SELECT 1;\n-- trailing comment",
+			"plain":                    "SELECT 2",
+			"tabula:statement-lines 1": "SELECT 3",
+			"unclosed":                 "SELECT '\n-- c",
+		}},
+		{Name: "public.notes", Statements: map[string]string{"get": "SELECT 1 -- note"}},
+	}
+	got, err := ParseSnapshot(RenderSnapshot(want, "Review copy"))
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	earlier := "\n-- public.items\n-- get\nSELECT 1 -- note;\n-- list\nSELECT 2;\n"
+	plain := []tabula.Definition{{Name: "public.items", Statements: map[string]string{"get": "SELECT 1 -- note", "list": "SELECT 2"}}}
+	require.Equal(t, earlier, RenderSnapshot(plain))
+	got, err = ParseSnapshot(earlier)
+	require.NoError(t, err)
+	require.Equal(t, plain, got)
+
+	for _, truncated := range []string{
+		"-- public.items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n",
+		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n",
+		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n\n-- public.notes\n-- get\nSELECT 2;\n",
+	} {
+		header := statementHeader("-- one\nSELECT 1\nUNION SELECT 2")
+		_, err = ParseSnapshot(snapshotHeader + strings.Replace(truncated, "--tabula:statement-lines 3", header, 1))
+		require.ErrorContains(t, err, "invalid statement line count")
+	}
+}
+
+func TestSnapshotCountedBodyIntegrity(t *testing.T) {
+	raw := RenderSnapshot([]tabula.Definition{{Name: "items", Statements: map[string]string{"get": "-- one\nSELECT 1;\n-- end"}}})
+	for _, damaged := range []string{
+		strings.Replace(raw, "1;", "2;", 1),
+		strings.Replace(raw, "-- end;\n", "", 1),
+		strings.Replace(raw, "--tabula:statement-lines 3 ", "--tabula:statement-lines ", 1),
+	} {
+		require.NotEqual(t, raw, damaged)
+		_, err := ParseSnapshot(damaged)
+		require.Error(t, err)
 	}
 }

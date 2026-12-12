@@ -450,7 +450,11 @@ binary `COPY` protocol while reusing your `Table` descriptor and codecs:
 n, err := pgxdriver.CopyFrom(ctx, pgxSession, entries, batch)
 ```
 
+Reuse the table descriptor within a session to share the first successful lookup of non-ASCII identifiers. Each new session resolves its own names with PostgreSQL using the database encoding and locale.
+
 ## 9. CI verification with `tabula check`
+
+Keep the `--tabula:snapshot 2` first line when present. The renderer adds it when SQL contains lines that could be mistaken for snapshot metadata. Regenerate the file after editing SQL so that the counts and CRC32 values match. The checksum detects accidental edits and provides no authentication. Files without the version line use the legacy grammar.
 
 Commit the rendered SQL snapshot from your tests (`sqlcheck.RenderSnapshot(reg.Defined())`),
 then run the CLI built from the same Tabula revision against a migrated test database:

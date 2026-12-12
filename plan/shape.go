@@ -223,7 +223,7 @@ func compileSourceFamily[T, S any](
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		if c.params.scoped && c.scopeType.GoType == nil && len(c.usedSources) > 0 {
+		if c.params.scoped && c.scopeType.GoType == nil {
 			hasScoped := false
 			for src := range c.usedSources {
 				if src.scope == tabula.ByScopeColumn() {
@@ -424,13 +424,10 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 		}
 	}
 	columnTypes := maps.Clone(c.reads)
-	activeFrom := c.from
-	if len(c.usedSources) > 0 {
-		activeFrom = make([]*occurrence, 0, len(c.usedSources))
-		for _, src := range c.from {
-			if c.usedSources[src] {
-				activeFrom = append(activeFrom, src)
-			}
+	activeFrom := make([]*occurrence, 0, len(c.usedSources))
+	for _, src := range c.from {
+		if c.usedSources[src] {
+			activeFrom = append(activeFrom, src)
 		}
 	}
 	for _, src := range activeFrom {
@@ -487,4 +484,17 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 		columns: columnTypes,
 		sources: slices.Clone(activeFrom),
 	}, nil
+}
+
+func withPrivateBindings(values, private []Binding, shapes ...*compiledShape) []Binding {
+	out := slices.Clip(values)
+	for _, value := range private {
+		if slices.ContainsFunc(shapes, func(shape *compiledShape) bool {
+			_, used := shape.layout.positions[value.input]
+			return used
+		}) {
+			out = append(out, value)
+		}
+	}
+	return out
 }

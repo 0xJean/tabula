@@ -138,6 +138,7 @@ func (pgxBeginner) ReadOnlyOptions() pgx.TxOptions     { return pgx.TxOptions{Ac
 
 type Session[S any] struct {
 	*txcore.Session[S]
+	copyNames map[any]copyIdentifiers
 }
 
 func wrapSession[S any](core *txcore.Session[S]) *Session[S] {

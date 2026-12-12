@@ -3,6 +3,14 @@
 All notable changes are listed here. The project follows semantic versioning; before
 v1.0 a minor version may contain breaking changes.
 
+## Unreleased
+
+- **Correctness fixes**:
+  - **Snapshot comment lines inside statements (`sqlcheck.RenderSnapshot`, `sqlcheck.ParseSnapshot`)**: Snapshots that need statement boundaries start with `--tabula:snapshot 2`. Affected statements carry a line count and CRC32 of the SQL. The parser checks both before accepting the statement. Unversioned snapshots keep the legacy interpretation of SQL comments that resemble line counts. Regenerate snapshots containing comment lines or produced with the unreleased unversioned count format. Use the matching CLI to read versioned snapshots.
+  - **Optional filters over status soft-delete relations (`tabula/plan`)**: `BoundReadPlan.List`, `Page`, `Count` and row execution bind the private live-status value only to statement variants that render it. Turning off an optional filter whose subquery reads a `SoftDelete{DeletedValue: ...}` relation no longer fails with `binding does not belong to this list`.
+  - **`ExactCount` and `WithExists` on a single-row summary without `FROM` (`tabula/plan`)**: A read list whose outer `SELECT` has no `FROM` and reads tables only through scalar subqueries registers with `ExactCount` and `WithExists`, for global, scope-column and row-level-security relations. The count and exists variants render no relation, so they carry no relation access, forced row-level security or scope input, and no longer fail with `missing access metadata` or `missing scope predicate`.
+  - **Unquoted non-ASCII identifiers in `pgxdriver.CopyFrom`**: Each session resolves non-ASCII table and column names through `pg_catalog.parse_ident` on first use of the descriptor and reuses successful results for subsequent copies. ASCII names are parsed locally. Failed lookups are traced as failed copies and are never cached.
+
 ## v0.7.2 — 2026-12-11
 
 - **Upgrade notes (7 behavior tightenings in this security & correctness patch)**:

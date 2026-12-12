@@ -44,6 +44,8 @@ scripts/check.sh --unit     # --static + unit tests (-race) + 1s fuzzing
 TABULA_TEST_DSN='postgres://...' scripts/check.sh --all  # full gate including PG integration & coverage
 ```
 
+Set `TABULA_TEST_LATIN1_LOCALE` to a server locale such as `fr_FR.ISO-8859-1` to make the LATIN1 `CopyFrom` test require a locale that folds non-ASCII letters. Without it the test uses the first LATIN1 locale the server lists, or `C`, and logs how the server stored the name.
+
 The full gate also runs the workspace integration package in `testdata/integration`. It checks both drivers with minimum append and update grants, verifies registered plans, exercises serial inserts, and revokes individual column and sequence grants to check denials. It also checks callback ownership and exports real PostgreSQL statement failures through OpenTelemetry and structured logs.
 
 The typed read tests compare projected fields and PostgreSQL parameter types, exercise zero, one and multiple matching rows, and run existence checks under narrow column grants. They reuse a single binding across statements and separate sessions with both drivers.

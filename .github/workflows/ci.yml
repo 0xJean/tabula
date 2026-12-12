@@ -83,6 +83,41 @@ jobs:
           psql "postgres://tabula:tabula@localhost:5432/tabula_demo?sslmode=disable" -f examples/multitenant/migrations/001_notes.sql
           TABULA_DEMO_PORT=5432 go run ./examples/multitenant
 
+  single-byte-locale:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: tabula
+          POSTGRES_PASSWORD: tabula
+          POSTGRES_DB: tabula
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tabula"
+          --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      TABULA_TEST_DSN: postgres://tabula:tabula@localhost:5432/tabula?sslmode=disable
+      TABULA_TEST_LATIN1_LOCALE: fr_FR.ISO-8859-1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache-dependency-path: "**/go.sum"
+      - name: Use all modules in this checkout
+        run: scripts/workspace.sh
+      - name: Add a single-byte locale that folds non-ASCII letters
+        run: |
+          postgres="${{ job.services.postgres.id }}"
+          docker exec "$postgres" localedef -i fr_FR -c -f ISO-8859-1 -A /usr/share/locale/locale.alias fr_FR.ISO-8859-1 || [ $? -eq 1 ]
+          docker restart "$postgres"
+          timeout 60 bash -c "until docker exec $postgres pg_isready -U tabula; do sleep 1; done"
+      - name: Copy into a table with a non-ASCII name under that locale
+        working-directory: pgxdriver
+        run: go test -race -count=1 -tags=integration -run '^TestCopyFromFoldsUnquotedNonASCIIIdentifiersLikeTheServer$' .
+
   quality:
     runs-on: ubuntu-latest
     strategy:
