@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,50 @@ import (
 	"github.com/0xJean/tabula/pgxdriver"
 	"github.com/0xJean/tabula/sqlcheck"
 )
+
+type countingCopyTx struct {
+	pgx.Tx
+	lookups int
+}
+
+func (tx *countingCopyTx) Query(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(query, "pg_catalog.parse_ident") {
+		tx.lookups++
+	}
+	return tx.Tx.Query(ctx, query, args...)
+}
+
+func TestCopyFromReusesIdentifiersWithinSession(t *testing.T) {
+	ctx := t.Context()
+	dsn := os.Getenv("TABULA_TEST_DSN")
+	require.NotEmpty(t, dsn)
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	type item struct {
+		ID int64 `db:"id,key"`
+	}
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	first := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "Éitems"})
+	second := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "énotes"})
+	for range 2 {
+		func() {
+			tx, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(ctx)
+			counted := &countingCopyTx{Tx: tx}
+			session := pgxdriver.NewSession(counted, struct{}{}, pgxdriver.NoScopePolicy())
+			_, err = tx.Exec(ctx, "CREATE TEMP TABLE Éitems (id bigint); CREATE TEMP TABLE énotes (id bigint)")
+			require.NoError(t, err)
+			for _, tbl := range []*tabula.Table[item, int64, struct{}]{first, second, first, second} {
+				n, err := pgxdriver.CopyFrom(ctx, session, tbl, []item{{ID: 1}})
+				require.NoError(t, err)
+				require.EqualValues(t, 1, n)
+			}
+			require.Equal(t, 2, counted.lookups)
+		}()
+	}
+}
 
 func TestAuditItem8_SavepointNestedBlocksParentSession(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")

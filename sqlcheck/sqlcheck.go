@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/0xJean/tabula"
@@ -32,6 +31,7 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 	sorted := slices.Clone(defs)
 	slices.SortFunc(sorted, func(a, b tabula.Definition) int { return strings.Compare(a.Name, b.Name) })
 	var b strings.Builder
+	versioned := false
 	for _, line := range headerLines {
 		b.WriteString("-- " + line + "\n")
 	}
@@ -54,10 +54,15 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 			query := d.Statements[key]
 			b.WriteString("-- " + key + "\n")
 			if needsLineCount(query) {
-				b.WriteString(linesHeader + strconv.Itoa(strings.Count(query, "\n")+1) + "\n")
+				versioned = true
+				b.WriteString(statementHeader(normalizeSnapshotLines(query)) + "\n")
 			}
-			b.WriteString(query + ";\n")
+			b.WriteString(query)
+			b.WriteString(";\n")
 		}
+	}
+	if versioned {
+		return snapshotHeader + b.String()
 	}
 	return b.String()
 }

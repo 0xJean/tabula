@@ -65,39 +65,73 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := copyRows(opCtx, sess.Tx().(pgxTx).tx, tbl.Name(), cols, src)
+	n, err := sess.copyRows(opCtx, tbl, tbl.Name(), cols, src)
 	done(n, err)
 	return n, err
 }
 
-func copyRows(ctx context.Context, tx pgx.Tx, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
-	idents, err := resolveIdentifiers(ctx, tx, append([]string{table}, cols...))
-	if err != nil {
-		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
-	}
-	copyCols := make([]string, len(cols))
-	for i, parts := range idents[1:] {
-		if len(parts) != 1 {
-			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", table, cols[i])
+type copyIdentifiers struct {
+	table   string
+	columns []string
+	target  pgx.Identifier
+	fields  []string
+}
+
+func (sess *Session[S]) copyRows(ctx context.Context, descriptor any, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
+	tx := sess.Tx().(pgxTx).tx
+	names, ok := sess.copyNames[descriptor]
+	if !ok || names.table != table || !slices.Equal(names.columns, cols) {
+		remote := nonASCII(table) || slices.ContainsFunc(cols, nonASCII)
+		idents, err := resolveIdentifiers(ctx, tx, table, cols, remote)
+		if err != nil {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
 		}
-		copyCols[i] = parts[0]
+		if len(idents) != len(cols)+1 {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: unexpected identifier count", table)
+		}
+		copyCols := make([]string, len(cols))
+		for i, parts := range idents[1:] {
+			if len(parts) != 1 {
+				return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", table, cols[i])
+			}
+			copyCols[i] = parts[0]
+		}
+		names = copyIdentifiers{table: table, columns: cols, target: idents[0], fields: copyCols}
+		if remote {
+			if sess.copyNames == nil {
+				sess.copyNames = make(map[any]copyIdentifiers)
+			}
+			sess.copyNames[descriptor] = names
+		}
 	}
-	n, err := tx.CopyFrom(ctx, idents[0], copyCols, src)
+	n, err := tx.CopyFrom(ctx, names.target, names.fields, src)
 	return n, txcore.WrapReadOnlyErr(err)
 }
 
-func resolveIdentifiers(ctx context.Context, tx pgx.Tx, names []string) ([]pgx.Identifier, error) {
-	if slices.ContainsFunc(names, func(name string) bool {
-		return strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0
-	}) {
+func nonASCII(name string) bool {
+	for index := 0; index < len(name); index++ {
+		if name[index] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveIdentifiers(ctx context.Context, tx pgx.Tx, table string, cols []string, remote bool) ([]pgx.Identifier, error) {
+	if remote {
+		names := append([]string{table}, cols...)
 		rows, err := tx.Query(ctx, "SELECT pg_catalog.parse_ident(name) FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS names(name, position) ORDER BY position", names)
 		if err != nil {
 			return nil, err
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[pgx.Identifier])
 	}
-	idents := make([]pgx.Identifier, len(names))
-	for i, name := range names {
+	idents := make([]pgx.Identifier, len(cols)+1)
+	for i := range idents {
+		name := table
+		if i > 0 {
+			name = cols[i-1]
+		}
 		ident, err := parseIdentifier(name)
 		if err != nil {
 			return nil, err
