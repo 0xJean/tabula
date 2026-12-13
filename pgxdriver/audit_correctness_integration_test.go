@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -25,14 +26,30 @@ import (
 
 type countingCopyTx struct {
 	pgx.Tx
-	lookups int
+	lookups [][]string
+	queries []string
+}
+
+func (tx *countingCopyTx) record(query string, args []any) {
+	tx.queries = append(tx.queries, query)
+	if strings.Contains(query, "pg_catalog.parse_ident") {
+		tx.lookups = append(tx.lookups, args[0].([]string))
+	}
 }
 
 func (tx *countingCopyTx) Query(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
-	if strings.Contains(query, "pg_catalog.parse_ident") {
-		tx.lookups++
-	}
+	tx.record(query, args)
 	return tx.Tx.Query(ctx, query, args...)
+}
+
+func (tx *countingCopyTx) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	tx.record(query, args)
+	return tx.Tx.QueryRow(ctx, query, args...)
+}
+
+func (tx *countingCopyTx) Exec(ctx context.Context, query string, args ...any) (pgconn.CommandTag, error) {
+	tx.record(query, args)
+	return tx.Tx.Exec(ctx, query, args...)
 }
 
 func checkCopyIdentifierLookups(t *testing.T, pool *pgxpool.Pool, encoding string) {
@@ -41,10 +58,16 @@ func checkCopyIdentifierLookups(t *testing.T, pool *pgxpool.Pool, encoding strin
 	type item struct {
 		ID int64 `db:"id,key"`
 	}
+	type entry struct {
+		ID    int64  `db:"id,key"`
+		Label string `db:"ÉLabel"`
+		Note  string `db:"\"ÉNote\""`
+	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	plain := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "Entries"})
-	first := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "ÉItems"})
-	second := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "éNotes"})
+	first := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: `ÉGroups."É.""Items"`})
+	second := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: `"É.""Regions".ÉNotes`})
+	column := tabula.Define(reg, tabula.TableSpec[entry, int64]{Name: `"ÉEntries"`})
 	for range 2 {
 		func() {
 			tx, err := pool.Begin(ctx)
@@ -52,7 +75,10 @@ func checkCopyIdentifierLookups(t *testing.T, pool *pgxpool.Pool, encoding strin
 			defer tx.Rollback(ctx)
 			counted := &countingCopyTx{Tx: tx}
 			session := pgxdriver.NewSession(counted, struct{}{}, pgxdriver.NoScopePolicy())
-			_, err = tx.Exec(ctx, "CREATE TEMP TABLE entries (id bigint); CREATE TEMP TABLE Éitems (id bigint); CREATE TEMP TABLE énotes (id bigint)")
+			_, err = tx.Exec(ctx, `CREATE TEMP TABLE entries (id bigint);
+CREATE SCHEMA ÉGroups; CREATE TABLE ÉGroups."É.""Items" (id bigint);
+CREATE SCHEMA "É.""Regions"; CREATE TABLE "É.""Regions".ÉNotes (id bigint);
+CREATE TEMP TABLE "ÉEntries" (id bigint, ÉLabel text, "ÉNote" text)`)
 			require.NoError(t, err)
 			for i, tbl := range []*tabula.Table[item, int64, struct{}]{plain, first, second, first, second} {
 				n, err := pgxdriver.CopyFrom(ctx, session, tbl, []item{{ID: 1}})
@@ -62,10 +88,68 @@ func checkCopyIdentifierLookups(t *testing.T, pool *pgxpool.Pool, encoding strin
 				if encoding != "UTF8" {
 					want = min(i, 2)
 				}
-				require.Equal(t, want, counted.lookups, "after COPY %s", tbl.Name())
+				require.Len(t, counted.lookups, want, "after COPY %s", tbl.Name())
+				require.Len(t, counted.queries, want, "after COPY %s", tbl.Name())
+			}
+			n, err := pgxdriver.CopyFrom(ctx, session, column, []entry{{ID: 1, Label: "copied", Note: "quoted"}})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+			if encoding == "UTF8" {
+				require.Empty(t, counted.lookups)
+			} else {
+				require.Equal(t, [][]string{{"Égroups"}, {"Énotes"}, {"Élabel"}}, counted.lookups)
 			}
 		}()
 	}
+}
+
+func checkQuotedCopyIdentifiers(t *testing.T, pool *pgxpool.Pool, encoding string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+	role := fmt.Sprintf("tabula_copy_writer_%d", time.Now().UnixNano())
+	_, err = tx.Exec(ctx, fmt.Sprintf(`CREATE ROLE %[1]s NOLOGIN;
+CREATE TABLE public."Éitems" (id bigint, "É.""Label" text);
+CREATE TABLE public.Énotes (id bigint);
+REVOKE EXECUTE ON FUNCTION pg_catalog.parse_ident(text, boolean) FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO %[1]s;
+GRANT INSERT ON public."Éitems", public.Énotes TO %[1]s;
+SET LOCAL ROLE %[1]s`, role))
+	require.NoError(t, err)
+	var canParse bool
+	require.NoError(t, tx.QueryRow(ctx, `SELECT pg_catalog.has_function_privilege('pg_catalog.parse_ident(text,boolean)', 'EXECUTE')`).Scan(&canParse))
+	require.False(t, canParse)
+
+	type item struct {
+		ID    int64  `db:"id,key"`
+		Label string `db:"\"É.\"\"Label\""`
+	}
+	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
+	tbl := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: `public."Éitems"`})
+	counted := &countingCopyTx{Tx: tx}
+	session := pgxdriver.NewSession(counted, struct{}{}, pgxdriver.NoScopePolicy())
+	n, err := pgxdriver.CopyFrom(ctx, session, tbl, []item{{ID: 1, Label: "copied"}})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Empty(t, counted.queries)
+
+	type note struct {
+		ID int64 `db:"id,key"`
+	}
+	notes := tabula.Define(reg, tabula.TableSpec[note, int64]{Name: `public.Énotes`})
+	n, err = pgxdriver.CopyFrom(ctx, session, notes, []note{{ID: 1}})
+	if encoding == "UTF8" {
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+		require.Empty(t, counted.queries)
+		return
+	}
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "42501", pgErr.Code)
+	require.Equal(t, [][]string{{"Énotes"}}, counted.lookups)
 }
 
 func TestAuditItem8_SavepointNestedBlocksParentSession(t *testing.T) {
@@ -297,6 +381,7 @@ WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN (
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
 			require.NoError(t, err)
 			t.Cleanup(pool.Close)
+			checkQuotedCopyIdentifiers(t, pool, encoding)
 			checkCopyIdentifierLookups(t, pool, encoding)
 			_, err = pool.Exec(ctx, `CREATE TABLE Éitems (id bigint PRIMARY KEY, Élabel text NOT NULL)`)
 			require.NoError(t, err)

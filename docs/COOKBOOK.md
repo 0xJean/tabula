@@ -450,13 +450,13 @@ binary `COPY` protocol while reusing your `Table` descriptor and codecs:
 n, err := pgxdriver.CopyFrom(ctx, pgxSession, entries, batch)
 ```
 
-On UTF8 databases, `CopyFrom` uses the names already normalized by the table descriptor. ASCII names also take this local path on every database. Neither case needs a name lookup.
+On UTF8 databases, `CopyFrom` uses the names already normalized by the table descriptor. On every database, the driver handles ASCII segments and double-quoted segments locally. For example, `public."Éitems"` with column `"Élabel"` needs no name lookup even on LATIN1.
 
-For other or unknown server encodings, a non-ASCII table or column name triggers one `pg_catalog.parse_ident` query for the whole descriptor. Reusing that descriptor in the same transaction reuses the successful result. A new transaction, a separate `NewSession` wrapper, or a nested pgx savepoint starts with an empty cache.
+For other or unknown server encodings, the driver sends only unquoted non-ASCII schema, table and column segments to PostgreSQL for case folding in one query. In addition to the usual COPY grants, this lookup requires `EXECUTE` on `pg_catalog.parse_ident(text, boolean)` and `pg_catalog.unnest(anyarray)`. Reusing that descriptor in the same transaction reuses the successful result. A new transaction, a separate `NewSession` wrapper, or a nested pgx savepoint starts with an empty cache.
 
 ## 9. CI verification with `tabula check`
 
-Keep the `--tabula:snapshot 2` first line when present. The renderer adds it when SQL contains lines that could be mistaken for snapshot metadata. Regenerate the file after editing SQL so that the counts and CRC32 values match. The checksum detects accidental edits and provides no authentication. Files without the version line use the legacy grammar.
+Keep the `--tabula:snapshot 2` first line when present. The renderer adds it when SQL contains lines that could be mistaken for snapshot metadata. Every statement in this format needs a `--tabula:statement-lines` line with a line count and a `checksum:` prefix on the CRC32 value. Regenerate the file after editing SQL. The checksum detects accidental edits and provides no authentication. Files without the version line use the legacy grammar.
 
 Commit the rendered SQL snapshot from your tests (`sqlcheck.RenderSnapshot(reg.Defined())`),
 then run the CLI built from the same Tabula revision against a migrated test database:

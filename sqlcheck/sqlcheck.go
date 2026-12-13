@@ -31,7 +31,10 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 	sorted := slices.Clone(defs)
 	slices.SortFunc(sorted, func(a, b tabula.Definition) int { return strings.Compare(a.Name, b.Name) })
 	var b strings.Builder
-	versioned := false
+	versioned := slices.ContainsFunc(sorted, needsStatementBoundaries)
+	if versioned {
+		b.WriteString(snapshotHeader)
+	}
 	for _, line := range headerLines {
 		b.WriteString("-- " + line + "\n")
 	}
@@ -53,16 +56,12 @@ func RenderSnapshot(defs []tabula.Definition, headerLines ...string) string {
 		for _, key := range keys {
 			query := d.Statements[key]
 			b.WriteString("-- " + key + "\n")
-			if needsLineCount(query) {
-				versioned = true
-				b.WriteString(statementHeader(normalizeSnapshotLines(query)) + "\n")
+			if versioned {
+				b.WriteString(statementHeader(strings.ReplaceAll(query, "\r\n", "\n")) + "\n")
 			}
 			b.WriteString(query)
 			b.WriteString(";\n")
 		}
-	}
-	if versioned {
-		return snapshotHeader + b.String()
 	}
 	return b.String()
 }

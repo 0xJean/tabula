@@ -1,6 +1,7 @@
 package sqlcheck
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -15,6 +16,58 @@ func TestSnapshotLegacyMarker(t *testing.T) {
 	got, err := ParseSnapshot(legacy)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+	require.Equal(t, legacy, RenderSnapshot(got))
+	got, err = ParseSnapshot("-- items\n-- get\nSELECT 'a\r\r\nb';\n")
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 'a\r\nb'", got[0].Statements["get"])
+}
+
+func TestSnapshotV2RequiresEveryBoundary(t *testing.T) {
+	want := []tabula.Definition{
+		{Name: "items", Statements: map[string]string{"first": "SELECT 0", "get": "-- lead\nSELECT 1", "next": "SELECT 2"},
+			StatementQueries: map[string]string{"get": "detail"}},
+		{Name: "notes", Statements: map[string]string{"list": "SELECT 3"}},
+	}
+	raw := RenderSnapshot(want, "Review copy", "Generated SQL")
+	got, err := ParseSnapshot(raw)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	for _, def := range want {
+		for key, query := range def.Statements {
+			t.Run(key, func(t *testing.T) {
+				marker := statementHeader(query) + "\n"
+				require.Contains(t, raw, "-- "+key+"\n"+marker)
+				damaged := strings.Replace(raw, marker, "", 1)
+				got, err := ParseSnapshot(damaged)
+				require.Error(t, err, "silently parsed as %v", got)
+				require.Nil(t, got)
+			})
+		}
+	}
+	require.Regexp(t, `(?m)^--tabula:statement-lines 2 checksum:[0-9a-f]{8}$`, raw)
+	for _, damaged := range []string{
+		strings.Replace(raw, "checksum:", "", 1),
+		strings.TrimSuffix(raw, statementHeader("SELECT 3")+"\nSELECT 3;\n"),
+		snapshotHeader,
+		snapshotHeader + "\n-- items\n",
+	} {
+		_, err = ParseSnapshot(damaged)
+		require.Error(t, err)
+	}
+}
+
+func TestSnapshotWithoutVersionKeepsLegacyOwnership(t *testing.T) {
+	raw := RenderSnapshot([]tabula.Definition{{Name: "items", Statements: map[string]string{"get": "-- lead\nSELECT 1"}}})
+	require.True(t, strings.HasPrefix(raw, snapshotHeader))
+	legacy := regexp.MustCompile(`(?m)^--tabula:statement-lines .*\n`).ReplaceAllString(strings.TrimPrefix(raw, snapshotHeader), "")
+	require.Equal(t, "\n-- items\n-- get\n-- lead\nSELECT 1;\n", legacy)
+	got, err := ParseSnapshot(legacy)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "get", got[0].Name)
+	require.Equal(t, map[string]string{"lead": "SELECT 1"}, got[0].Statements)
+	_, err = ParseSnapshot(snapshotHeader + legacy)
+	require.ErrorContains(t, err, "missing statement line count")
 }
 
 func TestSnapshotRejectsDamagedCounts(t *testing.T) {
@@ -181,7 +234,7 @@ func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
 		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n\n-- public.notes\n-- get\nSELECT 2;\n",
 	} {
 		header := statementHeader("-- one\nSELECT 1\nUNION SELECT 2")
-		_, err = ParseSnapshot(snapshotHeader + strings.Replace(truncated, "--tabula:statement-lines 3", header, 1))
+		_, err = ParseSnapshot(snapshotHeader + "\n" + strings.Replace(truncated, "--tabula:statement-lines 3", header, 1))
 		require.ErrorContains(t, err, "invalid statement line count")
 	}
 }

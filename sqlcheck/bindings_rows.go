@@ -14,7 +14,7 @@ func definitionStatement(d tabula.Definition, key, name string) Statement {
 	stmt := Statement{Name: name, SQL: d.Statements[key]}
 	if shape, ok := d.StatementShapes[key]; ok {
 		stmt.Shape = &shape
-		stmt.NoAccess = stmt.builtInAdvisoryLock()
+		stmt.NoAccess = stmt.knownNoAccess()
 		for _, a := range shape.Access {
 			stmt.Access = append(stmt.Access, PolicyAccess{Table: a.Relation, Command: a.Command})
 		}
@@ -96,12 +96,26 @@ func (site SQLSite) bindRowPlan(b SQLBinding, defs map[string][]tabula.Definitio
 }
 
 func (s Statement) needsPolicyAccess() bool {
-	return s.Shape != nil && len(s.Shape.Access) == 0 && len(s.Access) == 0 && !s.NoAccess && !s.builtInAdvisoryLock()
+	return s.Shape != nil && len(s.Shape.Access) == 0 && len(s.Access) == 0 && !s.NoAccess && !s.knownNoAccess()
 }
 
-func (s Statement) builtInAdvisoryLock() bool {
-	return s.Shape != nil && s.Shape.Effects == tabula.EffectRead|tabula.EffectAdvisoryLock &&
-		len(s.Shape.Routines) == 0 && len(s.Shape.Access) == 0
+func (s Statement) knownNoAccess() bool {
+	if s.Shape == nil || len(s.Shape.Routines) != 0 || len(s.Shape.Access) != 0 {
+		return false
+	}
+	if s.Shape.Effects == tabula.EffectRead|tabula.EffectAdvisoryLock {
+		return true
+	}
+	if s.Shape.Effects != tabula.EffectRead || !s.Shape.RelationFreeSummary {
+		return false
+	}
+	switch s.SQL {
+	case `SELECT pg_catalog.count(*) AS "count"`,
+		`SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*)) AS "groups"`,
+		`SELECT EXISTS (SELECT 1) AS "exists"`:
+		return true
+	}
+	return false
 }
 
 func (s *Statement) bindPolicyAccess(b SQLBinding) error {

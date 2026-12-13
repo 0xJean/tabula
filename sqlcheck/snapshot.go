@@ -29,19 +29,8 @@ func writeQueryHeader(b *strings.Builder, d tabula.Definition) {
 	b.WriteByte('\n')
 }
 
-func normalizeSnapshotLines(content string) string {
-	if !strings.Contains(content, "\r") {
-		return content
-	}
-	lines := strings.Split(content, "\n")
-	for index := range len(lines) - 1 {
-		lines[index] = strings.TrimRight(lines[index], "\r")
-	}
-	return strings.Join(lines, "\n")
-}
-
 func ParseSnapshot(content string) ([]tabula.Definition, error) {
-	content = normalizeSnapshotLines(content)
+	content = strings.ReplaceAll(content, "\r\n", "\n")
 	versioned := strings.HasPrefix(content, snapshotHeader)
 	lines := strings.Split(content, "\n")
 	queries := make(map[string]snapshotQueries)
@@ -51,15 +40,14 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 		curKey   string
 		sqlLines []string
 	)
-	flushStmt := func() error {
+	flushStmt := func(raw string) error {
 		if curKey == "" {
 			return nil
 		}
 		if curDef == nil {
 			return fmt.Errorf("sqlcheck.ParseSnapshot: statement %q before any table header", curKey)
 		}
-		raw := strings.TrimSpace(strings.Join(sqlLines, "\n"))
-		raw = strings.TrimSuffix(raw, ";")
+		raw = strings.TrimSuffix(strings.TrimSpace(raw), ";")
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			return fmt.Errorf("sqlcheck.ParseSnapshot: empty SQL for %s.%s", curDef.Name, curKey)
@@ -88,10 +76,10 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 		}
 		if isCommentLine(trimmed) {
 			comment := strings.TrimSpace(strings.TrimPrefix(trimmed, "--"))
-			if err := flushStmt(); err != nil {
+			if err := flushStmt(strings.Join(sqlLines, "\n")); err != nil {
 				return nil, err
 			}
-			if isTableHeader(lines, i) {
+			if isTableHeader(lines, i, versioned) {
 				owners, recorded := queries[comment]
 				if recorded && owners.Statements == nil {
 					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: ambiguous query ownership for duplicate definition %q", comment)
@@ -122,14 +110,16 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 				continue
 			}
 			curKey = comment
-			if versioned && i+1 < len(lines) && strings.HasPrefix(lines[i+1], strings.TrimSpace(linesHeader)) {
-				body, ok := countedStatement(lines[i+2:], lines[i+1])
-				if !ok || curKey == "" {
-					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: invalid statement line count at line %d", i+2)
+			if versioned {
+				if i+1 >= len(lines) || !strings.HasPrefix(lines[i+1], linesHeader) {
+					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: missing statement line count at line %d", i+2)
 				}
-				sqlLines = body
-				i += 1 + len(body)
-				if err := flushStmt(); err != nil {
+				body, n := countedStatement(lines[i+2:], lines[i+1])
+				if n == 0 || curKey == "" {
+					return nil, fmt.Errorf("sqlcheck.ParseSnapshot: invalid statement line count or checksum at line %d", i+2)
+				}
+				i += 1 + n
+				if err := flushStmt(body); err != nil {
 					return nil, err
 				}
 			}
@@ -140,10 +130,16 @@ func ParseSnapshot(content string) ([]tabula.Definition, error) {
 		}
 		sqlLines = append(sqlLines, line)
 	}
-	if err := flushStmt(); err != nil {
+	if err := flushStmt(strings.Join(sqlLines, "\n")); err != nil {
 		return nil, err
 	}
+	if versioned && len(defs) == 0 {
+		return nil, fmt.Errorf("sqlcheck.ParseSnapshot: missing definitions in versioned snapshot")
+	}
 	for _, def := range defs {
+		if versioned && len(def.Statements) == 0 {
+			return nil, fmt.Errorf("sqlcheck.ParseSnapshot: missing statements for %q", def.Name)
+		}
 		for key := range def.StatementShapes {
 			if def.StatementQueries[key] == "" || def.Statements[key] == "" {
 				return nil, fmt.Errorf("sqlcheck.ParseSnapshot: typed shape %q lacks SQL or ownership in %q", key, def.Name)
@@ -162,7 +158,10 @@ func isCommentLine(trimmed string) bool {
 	return strings.HasPrefix(trimmed, "-- ") || trimmed == "--"
 }
 
-func isTableHeader(lines []string, i int) bool {
+func isTableHeader(lines []string, i int, versioned bool) bool {
+	if versioned {
+		return i > 0 && strings.TrimSpace(lines[i-1]) == ""
+	}
 	if i+2 >= len(lines) {
 		return false
 	}
@@ -180,31 +179,33 @@ func isTableHeader(lines []string, i int) bool {
 	return false
 }
 
-func needsLineCount(query string) bool {
-	if !strings.Contains(query, "--") {
-		return false
-	}
-	if strings.HasPrefix(query, strings.TrimSpace(linesHeader)) {
-		return true
-	}
-	for line := range strings.SplitSeq(query, "\n") {
-		if isCommentLine(strings.TrimSpace(line)) {
-			return true
+func needsStatementBoundaries(d tabula.Definition) bool {
+	for _, query := range d.Statements {
+		if !strings.Contains(query, "--") {
+			continue
+		}
+		for line := range strings.SplitSeq(query, "\n") {
+			if isCommentLine(strings.TrimSpace(line)) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 func statementHeader(query string) string {
-	return fmt.Sprintf("%s%d %08x", linesHeader, strings.Count(query, "\n")+1, crc32.ChecksumIEEE([]byte(query)))
+	return fmt.Sprintf("%s%d checksum:%08x", linesHeader, strings.Count(query, "\n")+1, crc32.ChecksumIEEE([]byte(query)))
 }
 
-func countedStatement(lines []string, header string) ([]string, bool) {
+func countedStatement(lines []string, header string) (string, int) {
 	count, _, _ := strings.Cut(strings.TrimPrefix(header, linesHeader), " ")
 	n, err := strconv.Atoi(count)
 	if err != nil || n < 1 || n > len(lines) || !strings.HasSuffix(lines[n-1], ";") {
-		return nil, false
+		return "", 0
 	}
-	query := strings.TrimSuffix(strings.Join(lines[:n], "\n"), ";")
-	return lines[:n], header == statementHeader(query)
+	body := strings.Join(lines[:n], "\n")
+	if header != statementHeader(strings.TrimSuffix(body, ";")) {
+		return "", 0
+	}
+	return body, n
 }

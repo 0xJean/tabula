@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/0xJean/tabula"
+	"github.com/0xJean/tabula/sqlcheck"
 )
 
 func TestCLISubcommandValidation(t *testing.T) {
@@ -35,6 +40,26 @@ func TestCLISubcommandValidation(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		require.Equal(t, 2, run(t.Context(), []string{"check", "--dsn", "postgres://localhost/x"}, &out, &errBuf))
 		require.Contains(t, errBuf.String(), "--snapshot")
+	})
+
+	t.Run("missing_v2_statement_marker", func(t *testing.T) {
+		raw := sqlcheck.RenderSnapshot([]tabula.Definition{{Name: "items", Statements: map[string]string{"get": "-- lead\nSELECT 1"}}})
+		marker := regexp.MustCompile(`(?m)^--tabula:statement-lines \d+ checksum:[0-9a-f]{8}\n`)
+		require.Len(t, marker.FindAllString(raw, -1), 1)
+		damaged := marker.ReplaceAllString(raw, "")
+		require.True(t, strings.HasPrefix(damaged, "--tabula:snapshot 2\n"))
+		dir := t.TempDir()
+		for name, content := range map[string]string{"intact.sql": raw, "damaged.sql": damaged} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+		}
+		var out, errBuf bytes.Buffer
+		require.Equal(t, 2, run(t.Context(), []string{"check", "--dsn", "invalid", "--snapshot", filepath.Join(dir, "damaged.sql")}, &out, &errBuf))
+		require.Contains(t, errBuf.String(), "parse snapshot")
+		require.Contains(t, errBuf.String(), "missing statement line count")
+		out.Reset()
+		errBuf.Reset()
+		require.NotEqual(t, 0, run(t.Context(), []string{"check", "--dsn", "invalid", "--snapshot", filepath.Join(dir, "intact.sql")}, &out, &errBuf))
+		require.NotContains(t, errBuf.String(), "parse snapshot")
 	})
 
 	t.Run("empty_snapshot_file", func(t *testing.T) {
