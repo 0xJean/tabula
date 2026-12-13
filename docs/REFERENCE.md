@@ -1245,7 +1245,6 @@ func NoScopePolicy() ScopePolicy[struct{}]
 
 type Session[S any] struct {
 	*txcore.Session[S]
-	// Has unexported fields.
 }
 
 func NewSession[S any](tx pgx.Tx, scope S, policy ScopePolicy[S]) *Session[S]

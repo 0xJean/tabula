@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var _ map[Session[struct{}]]struct{}
+
 func TestSQLStateHelpers(t *testing.T) {
 	require.Equal(t, "23505", tabula.SQLState(fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "23505"})))
 	require.Equal(t, "", tabula.SQLState(errors.New("plain")))

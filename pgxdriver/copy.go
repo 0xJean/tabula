@@ -65,7 +65,7 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := sess.copyRows(opCtx, tbl, tbl.Name(), cols, src)
+	n, err := sess.Tx().(*pgxTx).copyRows(opCtx, tbl, tbl.Name(), cols, src)
 	done(n, err)
 	return n, err
 }
@@ -77,12 +77,11 @@ type copyIdentifiers struct {
 	fields  []string
 }
 
-func (sess *Session[S]) copyRows(ctx context.Context, descriptor any, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
-	tx := sess.Tx().(pgxTx).tx
-	names, ok := sess.copyNames[descriptor]
+func (t *pgxTx) copyRows(ctx context.Context, descriptor any, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
+	names, ok := t.copyNames[descriptor]
 	if !ok || names.table != table || !slices.Equal(names.columns, cols) {
-		remote := nonASCII(table) || slices.ContainsFunc(cols, nonASCII)
-		idents, err := resolveIdentifiers(ctx, tx, table, cols, remote)
+		remote := (nonASCII(table) || slices.ContainsFunc(cols, nonASCII)) && !usesUTF8(t.tx)
+		idents, err := resolveIdentifiers(ctx, t.tx, table, cols, remote)
 		if err != nil {
 			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
 		}
@@ -98,14 +97,19 @@ func (sess *Session[S]) copyRows(ctx context.Context, descriptor any, table stri
 		}
 		names = copyIdentifiers{table: table, columns: cols, target: idents[0], fields: copyCols}
 		if remote {
-			if sess.copyNames == nil {
-				sess.copyNames = make(map[any]copyIdentifiers)
+			if t.copyNames == nil {
+				t.copyNames = make(map[any]copyIdentifiers)
 			}
-			sess.copyNames[descriptor] = names
+			t.copyNames[descriptor] = names
 		}
 	}
-	n, err := tx.CopyFrom(ctx, names.target, names.fields, src)
+	n, err := t.tx.CopyFrom(ctx, names.target, names.fields, src)
 	return n, txcore.WrapReadOnlyErr(err)
+}
+
+func usesUTF8(tx pgx.Tx) bool {
+	conn := tx.Conn()
+	return conn != nil && conn.PgConn().ParameterStatus("server_encoding") == "UTF8"
 }
 
 func nonASCII(name string) bool {
@@ -132,7 +136,7 @@ func resolveIdentifiers(ctx context.Context, tx pgx.Tx, table string, cols []str
 		if i > 0 {
 			name = cols[i-1]
 		}
-		ident, err := parseIdentifier(name)
+		ident, err := splitDescriptorIdentifier(name)
 		if err != nil {
 			return nil, err
 		}
@@ -141,8 +145,7 @@ func resolveIdentifiers(ctx context.Context, tx pgx.Tx, table string, cols []str
 	return idents, nil
 }
 
-func parseIdentifier(name string) (pgx.Identifier, error) {
-	s := strings.TrimSpace(name)
+func splitDescriptorIdentifier(s string) (pgx.Identifier, error) {
 	if s == "" {
 		return nil, errors.New("empty identifier")
 	}
@@ -167,30 +170,30 @@ func parseIdentifier(name string) (pgx.Identifier, error) {
 				i++
 			}
 			if !closed || b.Len() == 0 {
-				return nil, fmt.Errorf("invalid quoted identifier %q", name)
+				return nil, fmt.Errorf("invalid quoted identifier %q", s)
 			}
 			ident = append(ident, b.String())
 		} else {
 			start := i
 			for i < len(s) && s[i] != '.' {
 				if s[i] == '"' {
-					return nil, fmt.Errorf("invalid identifier %q", name)
+					return nil, fmt.Errorf("invalid identifier %q", s)
 				}
 				i++
 			}
-			part := strings.TrimSpace(s[start:i])
+			part := s[start:i]
 			if part == "" {
-				return nil, fmt.Errorf("empty identifier part in %q", name)
+				return nil, fmt.Errorf("empty identifier part in %q", s)
 			}
-			ident = append(ident, strings.ToLower(part))
+			ident = append(ident, part)
 		}
 		if i < len(s) {
 			if s[i] != '.' {
-				return nil, fmt.Errorf("unexpected character in identifier %q", name)
+				return nil, fmt.Errorf("unexpected character in identifier %q", s)
 			}
 			i++
 			if i == len(s) {
-				return nil, fmt.Errorf("trailing dot in identifier %q", name)
+				return nil, fmt.Errorf("trailing dot in identifier %q", s)
 			}
 		}
 	}

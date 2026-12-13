@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,12 +20,12 @@ type summaryScopedItem struct {
 }
 
 func TestScalarSummaryCountAndExistsWithoutFrom(t *testing.T) {
-	checkScalarSummary[summaryItem](t, tabula.Global())
-	checkScalarSummary[summaryScopedItem](t, tabula.ByScopeColumn())
-	checkScalarSummary[summaryScopedItem](t, tabula.ByRLS())
+	checkScalarSummary[summaryItem](t, "global", tabula.Global())
+	checkScalarSummary[summaryScopedItem](t, "scoped", tabula.ByScopeColumn())
+	checkScalarSummary[summaryScopedItem](t, "rls", tabula.ByRLS())
 }
 
-func checkScalarSummary[T any](t *testing.T, relation tabula.RelationScope) {
+func checkScalarSummary[T any](t *testing.T, scope string, relation tabula.RelationScope) {
 	t.Helper()
 	type outRow struct {
 		Total *int64 `db:"total"`
@@ -47,19 +46,32 @@ func checkScalarSummary[T any](t *testing.T, relation tabula.RelationScope) {
 	}))
 	require.NoError(t, err)
 	def := out.Definition()
-	seen := 0
-	for key, sql := range def.Statements {
-		if strings.HasSuffix(key, ".list.data") {
-			require.Contains(t, sql, `"public"."items"`)
-			require.NotEmpty(t, def.StatementShapes[key].Access)
-			continue
-		}
-		if strings.HasSuffix(key, ".list.count") || strings.HasSuffix(key, ".list.exists") {
-			seen++
-			require.NotContains(t, sql, `"public"."items"`)
-			require.Empty(t, def.StatementShapes[key].Access)
-			require.Empty(t, def.StatementShapes[key].Inputs)
-		}
+	const table = `"public"."items"`
+	prefix := "summary." + scope + ".list."
+	data := def.Statements[prefix+"data"]
+	shape := def.StatementShapes[prefix+"data"]
+	require.Contains(t, data, table)
+	require.Contains(t, shape.Access, tabula.ShapeAccess{Relation: table, Command: "SELECT"})
+	if relation == tabula.ByScopeColumn() {
+		require.Contains(t, data, `"group_id" OPERATOR(pg_catalog.=) CAST($1 AS "pg_catalog"."text")`)
+		require.Equal(t, []tabula.ShapeInput{{Name: "scope", Type: typeID(Text()).Qualified(), Scope: true}}, shape.Inputs)
+	} else {
+		require.Empty(t, shape.Inputs)
 	}
-	require.Equal(t, 2, seen)
+	if relation == tabula.ByRLS() {
+		require.Equal(t, []string{table}, shape.ForceRLS)
+	} else {
+		require.Empty(t, shape.ForceRLS)
+	}
+	require.Equal(t, `SELECT pg_catalog.count(*) AS "count"`, def.Statements[prefix+"count"])
+	require.Equal(t, `SELECT EXISTS (SELECT 1) AS "exists"`, def.Statements[prefix+"exists"])
+	for _, key := range []string{prefix + "count", prefix + "exists"} {
+		require.Contains(t, def.StatementShapes, key)
+		summary := def.StatementShapes[key]
+		require.Empty(t, summary.Access)
+		require.Empty(t, summary.PhysicalColumns)
+		require.Empty(t, summary.AnyColumnSelect)
+		require.Empty(t, summary.Inputs)
+		require.Empty(t, summary.ForceRLS)
+	}
 }

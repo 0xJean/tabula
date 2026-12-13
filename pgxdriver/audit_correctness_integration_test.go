@@ -35,19 +35,16 @@ func (tx *countingCopyTx) Query(ctx context.Context, query string, args ...any) 
 	return tx.Tx.Query(ctx, query, args...)
 }
 
-func TestCopyFromReusesIdentifiersWithinSession(t *testing.T) {
+func checkCopyIdentifierLookups(t *testing.T, pool *pgxpool.Pool, encoding string) {
+	t.Helper()
 	ctx := t.Context()
-	dsn := os.Getenv("TABULA_TEST_DSN")
-	require.NotEmpty(t, dsn)
-	pool, err := pgxpool.New(ctx, dsn)
-	require.NoError(t, err)
-	defer pool.Close()
 	type item struct {
 		ID int64 `db:"id,key"`
 	}
 	reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
-	first := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "Éitems"})
-	second := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "énotes"})
+	plain := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "Entries"})
+	first := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "ÉItems"})
+	second := tabula.Define(reg, tabula.TableSpec[item, int64]{Name: "éNotes"})
 	for range 2 {
 		func() {
 			tx, err := pool.Begin(ctx)
@@ -55,14 +52,18 @@ func TestCopyFromReusesIdentifiersWithinSession(t *testing.T) {
 			defer tx.Rollback(ctx)
 			counted := &countingCopyTx{Tx: tx}
 			session := pgxdriver.NewSession(counted, struct{}{}, pgxdriver.NoScopePolicy())
-			_, err = tx.Exec(ctx, "CREATE TEMP TABLE Éitems (id bigint); CREATE TEMP TABLE énotes (id bigint)")
+			_, err = tx.Exec(ctx, "CREATE TEMP TABLE entries (id bigint); CREATE TEMP TABLE Éitems (id bigint); CREATE TEMP TABLE énotes (id bigint)")
 			require.NoError(t, err)
-			for _, tbl := range []*tabula.Table[item, int64, struct{}]{first, second, first, second} {
+			for i, tbl := range []*tabula.Table[item, int64, struct{}]{plain, first, second, first, second} {
 				n, err := pgxdriver.CopyFrom(ctx, session, tbl, []item{{ID: 1}})
 				require.NoError(t, err)
 				require.EqualValues(t, 1, n)
+				want := 0
+				if encoding != "UTF8" {
+					want = min(i, 2)
+				}
+				require.Equal(t, want, counted.lookups, "after COPY %s", tbl.Name())
 			}
-			require.Equal(t, 2, counted.lookups)
 		}()
 	}
 }
@@ -265,7 +266,7 @@ func TestCopyFromFoldsUnquotedNonASCIIIdentifiersLikeTheServer(t *testing.T) {
 
 	type foldedItem struct {
 		ID    int64  `db:"id,key"`
-		Label string `db:"Élabel"`
+		Label string `db:"ÉLabel"`
 	}
 	for _, encoding := range []string{"UTF8", "LATIN1"} {
 		t.Run(encoding, func(t *testing.T) {
@@ -296,6 +297,7 @@ WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN (
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
 			require.NoError(t, err)
 			t.Cleanup(pool.Close)
+			checkCopyIdentifierLookups(t, pool, encoding)
 			_, err = pool.Exec(ctx, `CREATE TABLE Éitems (id bigint PRIMARY KEY, Élabel text NOT NULL)`)
 			require.NoError(t, err)
 			_, err = pool.Exec(ctx, `CREATE TEMP TABLE text (id integer)`)
@@ -308,7 +310,7 @@ WHERE collencoding = pg_catalog.pg_char_to_encoding($1) AND collcollate NOT IN (
 			}
 
 			reg := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
-			tbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: `Éitems`})
+			tbl := tabula.Define(reg, tabula.TableSpec[foldedItem, int64]{Name: `ÉItems`})
 			trace := &pgxTraceRec{}
 			runner, err := pgxdriver.NewRunner(pool, pgxdriver.NoScopePolicy(), pgxdriver.RunnerOptions{Tracer: trace})
 			require.NoError(t, err)

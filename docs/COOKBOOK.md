@@ -450,7 +450,9 @@ binary `COPY` protocol while reusing your `Table` descriptor and codecs:
 n, err := pgxdriver.CopyFrom(ctx, pgxSession, entries, batch)
 ```
 
-Reuse the table descriptor within a session to share the first successful lookup of non-ASCII identifiers. Each new session resolves its own names with PostgreSQL using the database encoding and locale.
+On UTF8 databases, `CopyFrom` uses the names already normalized by the table descriptor. ASCII names also take this local path on every database. Neither case needs a name lookup.
+
+For other or unknown server encodings, a non-ASCII table or column name triggers one `pg_catalog.parse_ident` query for the whole descriptor. Reusing that descriptor in the same transaction reuses the successful result. A new transaction, a separate `NewSession` wrapper, or a nested pgx savepoint starts with an empty cache.
 
 ## 9. CI verification with `tabula check`
 

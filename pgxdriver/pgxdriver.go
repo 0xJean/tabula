@@ -80,11 +80,11 @@ func ArrayColumn(ft reflect.Type) (func(any) any, error) {
 }
 
 func SetLocalConfig(ctx context.Context, tx pgx.Tx, key, value string) error {
-	return txcore.SetLocalConfig(ctx, "pgxdriver", pgxTx{tx}, key, value)
+	return txcore.SetLocalConfig(ctx, "pgxdriver", &pgxTx{tx: tx}, key, value)
 }
 
 func SetLocalRole(ctx context.Context, tx pgx.Tx, role string) error {
-	return txcore.SetLocalRole(ctx, "pgxdriver", pgxTx{tx}, role)
+	return txcore.SetLocalRole(ctx, "pgxdriver", &pgxTx{tx: tx}, role)
 }
 
 type pgxRows struct{ pgx.Rows }
@@ -94,9 +94,12 @@ func (r pgxRows) Close() error {
 	return nil
 }
 
-type pgxTx struct{ tx pgx.Tx }
+type pgxTx struct {
+	tx        pgx.Tx
+	copyNames map[any]copyIdentifiers
+}
 
-func (t pgxTx) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {
+func (t *pgxTx) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {
 	err := t.tx.QueryRow(ctx, query, args...).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sql.ErrNoRows
@@ -104,7 +107,7 @@ func (t pgxTx) QueryRowScan(ctx context.Context, query string, args []any, dest 
 	return err
 }
 
-func (t pgxTx) Query(ctx context.Context, query string, args []any) (txcore.Rows, error) {
+func (t *pgxTx) Query(ctx context.Context, query string, args []any) (txcore.Rows, error) {
 	rows, err := t.tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -112,7 +115,7 @@ func (t pgxTx) Query(ctx context.Context, query string, args []any) (txcore.Rows
 	return pgxRows{rows}, nil
 }
 
-func (t pgxTx) Exec(ctx context.Context, query string, args []any) (int64, error) {
+func (t *pgxTx) Exec(ctx context.Context, query string, args []any) (int64, error) {
 	tag, err := t.tx.Exec(ctx, query, args...)
 	if err != nil {
 		return 0, err
@@ -120,8 +123,8 @@ func (t pgxTx) Exec(ctx context.Context, query string, args []any) (int64, error
 	return tag.RowsAffected(), nil
 }
 
-func (t pgxTx) Commit(ctx context.Context) error   { return t.tx.Commit(ctx) }
-func (t pgxTx) Rollback(ctx context.Context) error { return t.tx.Rollback(ctx) }
+func (t *pgxTx) Commit(ctx context.Context) error   { return t.tx.Commit(ctx) }
+func (t *pgxTx) Rollback(ctx context.Context) error { return t.tx.Rollback(ctx) }
 
 type pgxBeginner struct{ pool *pgxpool.Pool }
 
@@ -130,7 +133,7 @@ func (b pgxBeginner) BeginTx(ctx context.Context, opts pgx.TxOptions) (txcore.Tx
 	if err != nil {
 		return nil, err
 	}
-	return pgxTx{tx}, nil
+	return &pgxTx{tx: tx}, nil
 }
 
 func (pgxBeginner) IsReadOnly(opts pgx.TxOptions) bool { return opts.AccessMode == pgx.ReadOnly }
@@ -138,7 +141,6 @@ func (pgxBeginner) ReadOnlyOptions() pgx.TxOptions     { return pgx.TxOptions{Ac
 
 type Session[S any] struct {
 	*txcore.Session[S]
-	copyNames map[any]copyIdentifiers
 }
 
 func wrapSession[S any](core *txcore.Session[S]) *Session[S] {
@@ -162,11 +164,11 @@ func (s *Session[S]) Savepoint(ctx context.Context, fn func(context.Context, *Se
 		return errors.New("pgxdriver.Savepoint: callback is required")
 	}
 	return s.SavepointNested(ctx, func(ctx context.Context) (txcore.Tx, error) {
-		nested, err := s.Tx().(pgxTx).tx.Begin(ctx)
+		nested, err := s.Tx().(*pgxTx).tx.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return pgxTx{nested}, nil
+		return &pgxTx{tx: nested}, nil
 	}, func(ctx context.Context, childCore *txcore.Session[S]) error {
 		return fn(ctx, wrapSession(childCore))
 	})
@@ -176,7 +178,7 @@ func NewSession[S any](tx pgx.Tx, scope S, policy ScopePolicy[S]) *Session[S] {
 	if tx == nil {
 		panic("pgxdriver.NewSession: tx is required")
 	}
-	core := txcore.NewSession(pgxTx{tx}, scope, policy, driverHooks, func(c *txcore.Session[S]) tabula.Session[S] {
+	core := txcore.NewSession(&pgxTx{tx: tx}, scope, policy, driverHooks, func(c *txcore.Session[S]) tabula.Session[S] {
 		return wrapSession(c)
 	})
 	return wrapSession(core)
@@ -191,7 +193,7 @@ func (s *RawSession[S]) Tx() pgx.Tx {
 	if s == nil || s.sess == nil || s.sess.Tx() == nil {
 		return nil
 	}
-	return s.sess.Tx().(pgxTx).tx
+	return s.sess.Tx().(*pgxTx).tx
 }
 
 func (s *RawSession[S]) Session() *Session[S] {
