@@ -482,7 +482,7 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 		shape:   frozen,
 		layout:  c.params.frozen(),
 		columns: columnTypes,
-		sources: slices.Clone(activeFrom),
+		sources: activeFrom,
 	}, nil
 }
 

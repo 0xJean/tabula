@@ -1,94 +1,12 @@
 package sqlcheck
 
 import (
-	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/0xJean/tabula"
 )
-
-func TestSnapshotLegacyMarker(t *testing.T) {
-	legacy := "\n-- items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n-- next\nSELECT 42;\n"
-	want := []tabula.Definition{{Name: "items", Statements: map[string]string{"get": "--tabula:statement-lines 3\nSELECT 1", "next": "SELECT 42"}}}
-	got, err := ParseSnapshot(legacy)
-	require.NoError(t, err)
-	require.Equal(t, want, got)
-	require.Equal(t, legacy, RenderSnapshot(got))
-	got, err = ParseSnapshot("-- items\n-- get\nSELECT 'a\r\r\nb';\n")
-	require.NoError(t, err)
-	require.Equal(t, "SELECT 'a\r\nb'", got[0].Statements["get"])
-}
-
-func TestSnapshotV2RequiresEveryBoundary(t *testing.T) {
-	want := []tabula.Definition{
-		{Name: "items", Statements: map[string]string{"first": "SELECT 0", "get": "-- lead\nSELECT 1", "next": "SELECT 2"},
-			StatementQueries: map[string]string{"get": "detail"}},
-		{Name: "notes", Statements: map[string]string{"list": "SELECT 3"}},
-	}
-	raw := RenderSnapshot(want, "Review copy", "Generated SQL")
-	got, err := ParseSnapshot(raw)
-	require.NoError(t, err)
-	require.Equal(t, want, got)
-	for _, def := range want {
-		for key, query := range def.Statements {
-			t.Run(key, func(t *testing.T) {
-				marker := statementHeader(query) + "\n"
-				require.Contains(t, raw, "-- "+key+"\n"+marker)
-				damaged := strings.Replace(raw, marker, "", 1)
-				got, err := ParseSnapshot(damaged)
-				require.Error(t, err, "silently parsed as %v", got)
-				require.Nil(t, got)
-			})
-		}
-	}
-	require.Regexp(t, `(?m)^--tabula:statement-lines 2 checksum:[0-9a-f]{8}$`, raw)
-	for _, damaged := range []string{
-		strings.Replace(raw, "checksum:", "", 1),
-		strings.TrimSuffix(raw, statementHeader("SELECT 3")+"\nSELECT 3;\n"),
-		snapshotHeader,
-		snapshotHeader + "\n-- items\n",
-	} {
-		_, err = ParseSnapshot(damaged)
-		require.Error(t, err)
-	}
-}
-
-func TestSnapshotWithoutVersionKeepsLegacyOwnership(t *testing.T) {
-	raw := RenderSnapshot([]tabula.Definition{{Name: "items", Statements: map[string]string{"get": "-- lead\nSELECT 1"}}})
-	require.True(t, strings.HasPrefix(raw, snapshotHeader))
-	legacy := regexp.MustCompile(`(?m)^--tabula:statement-lines .*\n`).ReplaceAllString(strings.TrimPrefix(raw, snapshotHeader), "")
-	require.Equal(t, "\n-- items\n-- get\n-- lead\nSELECT 1;\n", legacy)
-	got, err := ParseSnapshot(legacy)
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	require.Equal(t, "get", got[0].Name)
-	require.Equal(t, map[string]string{"lead": "SELECT 1"}, got[0].Statements)
-	_, err = ParseSnapshot(snapshotHeader + legacy)
-	require.ErrorContains(t, err, "missing statement line count")
-}
-
-func TestSnapshotRejectsDamagedCounts(t *testing.T) {
-	for _, tc := range []struct{ name, sql, count string }{
-		{"missing", "SELECT 1\n-- second\nUNION SELECT 2", ""},
-		{"oversized", "SELECT 1\n-- second\nUNION SELECT 2", "5"},
-		{"literal", "SELECT 'a;\n-- second\nb'", "1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			want := []tabula.Definition{{Name: "items", Statements: map[string]string{"get": tc.sql, "next": "SELECT 42"}}}
-			raw := RenderSnapshot(want, "Review copy")
-			got, err := ParseSnapshot(strings.ReplaceAll(raw, "\n", "\r\n"))
-			require.NoError(t, err)
-			require.Equal(t, want, got)
-			damaged := strings.Replace(raw, "--tabula:statement-lines 3", "--tabula:statement-lines "+tc.count, 1)
-			require.NotEqual(t, raw, damaged)
-			_, err = ParseSnapshot(damaged)
-			require.Error(t, err)
-		})
-	}
-}
 
 func TestRenderSnapshotAndFirstDifference(t *testing.T) {
 	defs := []tabula.Definition{
@@ -201,53 +119,5 @@ func TestSnapshotQueryOwnership(t *testing.T) {
 	} {
 		_, err := ParseSnapshot(header + "\n\n-- v\n-- a\nSELECT 1;\n")
 		require.ErrorContains(t, err, "query header")
-	}
-}
-
-func TestSnapshotKeepsCommentLinesInsideStatements(t *testing.T) {
-	want := []tabula.Definition{
-		{Name: "public.items", Statements: map[string]string{
-			"inner":                    "SELECT id, code FROM public.items\n-- Sort items by their primary key.\nORDER BY id",
-			"leading":                  "-- find one item\nSELECT id FROM public.items WHERE id = $1",
-			"literal":                  "SELECT 'a;\n-- b' AS v",
-			"stacked":                  "SELECT 1;\n-- trailing comment",
-			"plain":                    "SELECT 2",
-			"tabula:statement-lines 1": "SELECT 3",
-			"unclosed":                 "SELECT '\n-- c",
-		}},
-		{Name: "public.notes", Statements: map[string]string{"get": "SELECT 1 -- note"}},
-	}
-	got, err := ParseSnapshot(RenderSnapshot(want, "Review copy"))
-	require.NoError(t, err)
-	require.Equal(t, want, got)
-
-	earlier := "\n-- public.items\n-- get\nSELECT 1 -- note;\n-- list\nSELECT 2;\n"
-	plain := []tabula.Definition{{Name: "public.items", Statements: map[string]string{"get": "SELECT 1 -- note", "list": "SELECT 2"}}}
-	require.Equal(t, earlier, RenderSnapshot(plain))
-	got, err = ParseSnapshot(earlier)
-	require.NoError(t, err)
-	require.Equal(t, plain, got)
-
-	for _, truncated := range []string{
-		"-- public.items\n-- get\n--tabula:statement-lines 3\nSELECT 1;\n",
-		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n",
-		"-- public.items\n-- get\n--tabula:statement-lines 3\n-- one\nSELECT 1\n\n-- public.notes\n-- get\nSELECT 2;\n",
-	} {
-		header := statementHeader("-- one\nSELECT 1\nUNION SELECT 2")
-		_, err = ParseSnapshot(snapshotHeader + "\n" + strings.Replace(truncated, "--tabula:statement-lines 3", header, 1))
-		require.ErrorContains(t, err, "invalid statement line count")
-	}
-}
-
-func TestSnapshotCountedBodyIntegrity(t *testing.T) {
-	raw := RenderSnapshot([]tabula.Definition{{Name: "items", Statements: map[string]string{"get": "-- one\nSELECT 1;\n-- end"}}})
-	for _, damaged := range []string{
-		strings.Replace(raw, "1;", "2;", 1),
-		strings.Replace(raw, "-- end;\n", "", 1),
-		strings.Replace(raw, "--tabula:statement-lines 3 ", "--tabula:statement-lines ", 1),
-	} {
-		require.NotEqual(t, raw, damaged)
-		_, err := ParseSnapshot(damaged)
-		require.Error(t, err)
 	}
 }

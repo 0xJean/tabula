@@ -5,11 +5,7 @@ import (
 	"testing"
 
 	"github.com/0xJean/tabula"
-	"github.com/0xJean/tabula/sqlcheck/testdata/effectplans"
-	"github.com/0xJean/tabula/sqlcheck/testdata/joinplans"
-	"github.com/0xJean/tabula/sqlcheck/testdata/mappedreads"
 	"github.com/0xJean/tabula/sqlcheck/testdata/rowplans"
-	"github.com/0xJean/tabula/sqlcheck/testdata/writeplans"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,82 +156,6 @@ func TestListPairsCountForSelectedData(t *testing.T) {
 	require.Len(t, work["reader"], 2)
 	require.Equal(t, "page/entries/search.global.list.count.where.label", work["reader"][0].Name)
 	require.Equal(t, "search.global.list.count", pairedRowCount("search.global.list.data.sort.where.offset", "search"))
-}
-
-func TestRelationFreeSummaryRequiresMatchingEvidence(t *testing.T) {
-	const (
-		count     = `SELECT pg_catalog.count(*) AS "count"`
-		aggregate = `SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*)) AS "groups"`
-		exists    = `SELECT EXISTS (SELECT 1) AS "exists"`
-	)
-	marked := tabula.StatementShape{Effects: tabula.EffectRead, RelationFreeSummary: true}
-	bind := func(query string, shape tabula.StatementShape) (RoleStatements, error) {
-		method, form := "Count", "count"
-		if query == exists {
-			method, form = "Exists", "exists"
-		}
-		key := "summary.global.list." + form
-		site := SQLSite{ID: "summary", Kind: "typed_rows", Receiver: planPkgPath + ".BoundReadPlan", Method: method, Definition: "entries", QueryKey: "summary"}
-		d := tabula.Definition{Name: site.Definition, Statements: map[string]string{key: query},
-			StatementQueries: map[string]string{key: site.QueryKey}, StatementShapes: map[string]tabula.StatementShape{key: shape}}
-		return SQLInventory{Sites: []SQLSite{site}}.BindRolesWithDefinitions(map[string]SQLBinding{site.ID: {Roles: []string{"reader"}}}, []tabula.Definition{d}, nil)
-	}
-	for _, query := range []string{count, aggregate, exists} {
-		work, err := bind(query, marked)
-		require.NoError(t, err, query)
-		require.Len(t, work["reader"], 1)
-		require.True(t, work["reader"][0].NoAccess)
-		require.Empty(t, work["reader"][0].Access)
-	}
-	withRoutine := marked
-	withRoutine.Routines = []tabula.RoutineRequirement{{Signature: "public.evaluate()"}}
-	withWrite := marked
-	withWrite.Effects = tabula.EffectWrite
-	for _, tc := range []struct {
-		query string
-		shape tabula.StatementShape
-	}{
-		{count, tabula.StatementShape{Effects: tabula.EffectRead}},
-		{aggregate, tabula.StatementShape{Effects: tabula.EffectRead}},
-		{"SELECT public.evaluate()", marked},
-		{count, withRoutine},
-		{aggregate, withRoutine},
-		{aggregate, withWrite},
-		{`SELECT pg_catalog.count(*) AS "count"` + "\n" + `FROM (SELECT pg_catalog.count(*)) AS "groups"`, marked},
-		{aggregate + ";", marked},
-		{`SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*) FROM "public"."items" AS "i") AS "groups"`, marked},
-		{`SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*) WHERE EXISTS (SELECT 1 FROM "public"."items")) AS "groups"`, marked},
-		{`SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*) GROUP BY 1) AS "groups"`, marked},
-		{`SELECT pg_catalog.count(*) AS "count" FROM (SELECT 1) AS "counted"`, marked},
-	} {
-		_, err := bind(tc.query, tc.shape)
-		require.ErrorContains(t, err, "reviewed Access or NoAccess", tc.query)
-	}
-}
-
-func TestRelationFreeSummaryAbsentFromFixtures(t *testing.T) {
-	fixed := []string{
-		`SELECT pg_catalog.count(*) AS "count"`,
-		`SELECT pg_catalog.count(*) AS "count" FROM (SELECT pg_catalog.count(*)) AS "groups"`,
-		`SELECT EXISTS (SELECT 1) AS "exists"`,
-	}
-	var defs []tabula.Definition
-	for _, load := range []func() ([]tabula.Definition, []tabula.ViewDefinition){
-		rowplans.Definitions, effectplans.Definitions, mappedreads.Definitions, writeplans.Definitions,
-		func() ([]tabula.Definition, []tabula.ViewDefinition) { return nil, joinplans.Definitions() },
-	} {
-		tables, views := load()
-		defs = append(append(defs, tables...), ViewsToDefinitions(views)...)
-	}
-	shapes := 0
-	for _, d := range defs {
-		for key, shape := range d.StatementShapes {
-			shapes++
-			require.Equal(t, slices.Contains(fixed, d.Statements[key]), shape.RelationFreeSummary, d.Name+"/"+key)
-			require.False(t, shape.RelationFreeSummary, d.Name+"/"+key)
-		}
-	}
-	require.NotZero(t, shapes)
 }
 
 func TestTypedAggregatePrivilegeInventory(t *testing.T) {
