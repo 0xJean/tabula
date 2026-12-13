@@ -34,7 +34,11 @@ func (d *descriptor[T, S]) prefix() string {
 func (d *descriptor[T, S]) definedColumns() []DefinedColumn {
 	cols := make([]DefinedColumn, len(d.cols))
 	for i, c := range d.cols {
-		cols[i] = DefinedColumn{Name: c.name, GoType: c.goType.String(), Nullable: c.nullable, Role: c.role.String(), Once: c.once, Secret: c.secret}
+		name := c.physName
+		if name == "" {
+			name = c.name
+		}
+		cols[i] = DefinedColumn{Name: name, GoType: c.goType.String(), Nullable: c.nullable, Role: c.role.String(), Once: c.once, Secret: c.secret}
 	}
 	return cols
 }

@@ -15,6 +15,7 @@ const (
 	Word    byte = 'w'
 	Quoted  byte = 'i'
 	Literal byte = 's'
+	Number  byte = 'n'
 	Symbol  byte = 'p'
 )
 
@@ -115,16 +116,118 @@ var (
 	errUnterminatedString = errors.New("unterminated string literal")
 )
 
-func scanQuoted(q string, start int, portable, decode bool) (kind byte, text string, end int, closed bool, err error) {
+func isHexDigit(c byte) bool {
+	return digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func scanBaseDigits(q string, start int, pred func(byte) bool) (int, bool) {
+	n := len(q)
+	i := start
+	if i < n && q[i] == '_' {
+		i++
+	}
+	if i >= n || !pred(q[i]) {
+		return start, false
+	}
+	i++
+	for i < n {
+		if pred(q[i]) {
+			i++
+			continue
+		}
+		if q[i] == '_' && i+1 < n && pred(q[i+1]) {
+			i += 2
+			continue
+		}
+		break
+	}
+	return i, true
+}
+
+func scanDecDigits(q string, start int) int {
+	n := len(q)
+	i := start
+	for i < n {
+		if digit(q[i]) {
+			i++
+			continue
+		}
+		if q[i] == '_' && i+1 < n && digit(q[i+1]) {
+			i += 2
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func scanNumber(q string, start int) (int, bool) {
+	n := len(q)
+	c := q[start]
+	if c == '.' {
+		if start+1 >= n || !digit(q[start+1]) {
+			return start, false
+		}
+		i := scanDecDigits(q, start+1)
+		return scanExponent(q, i), true
+	}
+	if !digit(c) {
+		return start, false
+	}
+	if c == '0' && start+2 <= n {
+		if start+1 < n {
+			switch q[start+1] {
+			case 'x', 'X':
+				if end, ok := scanBaseDigits(q, start+2, isHexDigit); ok {
+					return end, true
+				}
+			case 'o', 'O':
+				if end, ok := scanBaseDigits(q, start+2, func(b byte) bool { return b >= '0' && b <= '7' }); ok {
+					return end, true
+				}
+			case 'b', 'B':
+				if end, ok := scanBaseDigits(q, start+2, func(b byte) bool { return b == '0' || b == '1' }); ok {
+					return end, true
+				}
+			}
+		}
+	}
+	i := scanDecDigits(q, start)
+	if i < n && q[i] == '.' && (i+1 >= n || q[i+1] != '.') {
+		i++
+		if i < n && digit(q[i]) {
+			i = scanDecDigits(q, i)
+		}
+	}
+	return scanExponent(q, i), true
+}
+
+func scanExponent(q string, pos int) int {
+	n := len(q)
+	if pos >= n || (q[pos] != 'e' && q[pos] != 'E') {
+		return pos
+	}
+	i := pos + 1
+	if i < n && (q[i] == '+' || q[i] == '-') {
+		i++
+	}
+	if i >= n || !digit(q[i]) {
+		return pos
+	}
+	return scanDecDigits(q, i)
+}
+
+func scanQuoted(q string, start int, portable, decode, forceEscape bool) (kind byte, text string, end int, closed bool, err error) {
 	n := len(q)
 	c := q[start]
 	i := start + 1
-	escape := c == 'e' || c == 'E'
+	escape := forceEscape || c == 'e' || c == 'E'
 	kind = Literal
-	if escape {
+	switch c {
+	case 'e', 'E':
 		c = '\''
 		i++
-	} else if c == '"' {
+	case '"':
 		kind = Quoted
 	}
 	bodyStart := i
@@ -212,11 +315,16 @@ func Lex(q string) []Token {
 func LexInto(dst []Token, q string, portable bool) ([]Token, bool) {
 	out := dst
 	complete := true
+	prevEscape := false
+	sawNewline := false
 	n := len(q)
 	for i := 0; i < n; {
 		start := i
 		c := q[i]
 		if isSpace(c) {
+			if prevEscape && (c == '\n' || c == '\r') {
+				sawNewline = true
+			}
 			i++
 			continue
 		}
@@ -230,19 +338,28 @@ func LexInto(dst []Token, q string, portable bool) ([]Token, bool) {
 		if c == '/' && i+1 < n && q[i+1] == '*' {
 			var ok bool
 			i, ok = scanBlockComment(q, start)
+			if prevEscape && strings.ContainsAny(q[start:i], "\n\r") {
+				sawNewline = true
+			}
 			complete = complete && ok
 			continue
 		}
 		if c == '"' || c == '\'' || ((c == 'e' || c == 'E') && i+1 < n && q[i+1] == '\'') {
-			kind, text, next, closed, err := scanQuoted(q, start, portable, true)
+			forceEscape := c == '\'' && prevEscape && sawNewline
+			isEscape := forceEscape || c == 'e' || c == 'E'
+			kind, text, next, closed, err := scanQuoted(q, start, portable, true, forceEscape)
 			if errors.Is(err, errAmbiguousBackslash) {
 				return nil, false
 			}
 			complete = complete && closed
 			out = append(out, Token{kind, text})
 			i = next
+			prevEscape = isEscape && closed
+			sawNewline = false
 			continue
 		}
+		prevEscape = false
+		sawNewline = false
 		if c == '$' {
 			if bodyStart, bodyEnd, next, matched, closed := scanDollarQuote(q, start); matched {
 				complete = complete && closed
@@ -268,6 +385,16 @@ func LexInto(dst []Token, q string, portable bool) ([]Token, bool) {
 				i++
 			}
 			out = append(out, Token{Word, foldASCIIWord(q[start:i])})
+			continue
+		}
+		if c == '.' && i+1 < n && q[i+1] == '.' {
+			out = append(out, Token{Symbol, "."}, Token{Symbol, "."})
+			i += 2
+			continue
+		}
+		if end, ok := scanNumber(q, start); ok {
+			out = append(out, Token{Number, q[start:end]})
+			i = end
 			continue
 		}
 		i++

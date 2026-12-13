@@ -45,21 +45,6 @@ func SetLocalRole(ctx context.Context, tx *sql.Tx, role string) error {
 	return txcore.SetLocalRole(ctx, "stdsql", sqlTx{tx}, role)
 }
 
-type sqlQueryer struct {
-	db interface {
-		QueryRowContext(context.Context, string, ...any) *sql.Row
-		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	}
-}
-
-func (q sqlQueryer) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {
-	return q.db.QueryRowContext(ctx, query, args...).Scan(dest...)
-}
-
-func (q sqlQueryer) Query(ctx context.Context, query string, args []any) (txcore.Rows, error) {
-	return q.db.QueryContext(ctx, query, args...)
-}
-
 type sqlTx struct{ tx *sql.Tx }
 
 func (t sqlTx) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {

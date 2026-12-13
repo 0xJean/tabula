@@ -2,8 +2,12 @@ package pgxdriver
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/0xJean/tabula"
@@ -49,6 +53,14 @@ func DirectWithConfig[S any](ctx context.Context, dsn string, policy ScopePolicy
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = make(map[string]string)
 	}
+	for k, v := range cfg.ConnConfig.RuntimeParams {
+		if strings.EqualFold(k, "default_transaction_read_only") {
+			delete(cfg.ConnConfig.RuntimeParams, k)
+		}
+		if strings.EqualFold(k, "options") && strings.Contains(strings.ToLower(v), "default_transaction_read_only") {
+			return nil, errors.New("pgxdriver.Direct: connection options cannot override default_transaction_read_only")
+		}
+	}
 	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -57,7 +69,7 @@ func DirectWithConfig[S any](ctx context.Context, dsn string, policy ScopePolicy
 	return &DirectPool[S]{
 		pool: pool,
 		core: txcore.NewDirectPool(txcore.DirectPoolConfig[S]{
-			Reader:       pgxQueryer{db: pool},
+			Reader:       pgxDirectReader{pool: pool},
 			Guard:        policy.GuardQuery,
 			Hooks:        driverHooks,
 			IsUnscoped:   policy.IsUnscoped,
@@ -68,4 +80,76 @@ func DirectWithConfig[S any](ctx context.Context, dsn string, policy ScopePolicy
 			Close:        func() error { pool.Close(); return nil },
 		}),
 	}, nil
+}
+
+type pgxDirectReader struct {
+	pool *pgxpool.Pool
+}
+
+func finishDirectPgxTx(tx pgx.Tx, conn *pgxpool.Conn) {
+	resetCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rbErr := tx.Rollback(resetCtx)
+	if rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+		_ = conn.Conn().Close(resetCtx)
+		conn.Release()
+		return
+	}
+	if _, err := conn.Exec(resetCtx, "RESET ALL"); err != nil {
+		_ = conn.Conn().Close(resetCtx)
+	}
+	conn.Release()
+}
+
+func (r pgxDirectReader) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		conn.Release()
+		return err
+	}
+	err = tx.QueryRow(ctx, query, args...).Scan(dest...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = sql.ErrNoRows
+	}
+	finishDirectPgxTx(tx, conn)
+	return err
+}
+
+func (r pgxDirectReader) Query(ctx context.Context, query string, args []any) (txcore.Rows, error) {
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		conn.Release()
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		finishDirectPgxTx(tx, conn)
+		return nil, err
+	}
+	return &directPgxRows{Rows: rows, tx: tx, conn: conn}, nil
+}
+
+type directPgxRows struct {
+	pgx.Rows
+	tx     pgx.Tx
+	conn   *pgxpool.Conn
+	closed bool
+}
+
+func (r *directPgxRows) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	r.Rows.Close()
+	finishDirectPgxTx(r.tx, r.conn)
+	return nil
 }

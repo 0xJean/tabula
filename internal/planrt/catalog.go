@@ -11,7 +11,15 @@ import (
 )
 
 func Ident(s string) bool {
-	return s != "" && len(s) <= 63 && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+	if s == "" || len(s) > 63 || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func Quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
@@ -27,16 +35,74 @@ func CatalogIdentifier(token pgstmt.Span) string {
 	}
 }
 
+func parseIdentSpan(token pgstmt.Span) (phys, sqlName string, ok bool) {
+	switch token.Kind {
+	case pgstmt.Word:
+		if !Ident(token.Text) {
+			return "", "", false
+		}
+		return token.Text, token.Text, true
+	case pgstmt.Quoted:
+		phys = strings.ReplaceAll(token.Text[1:len(token.Text)-1], `""`, `"`)
+		if !Ident(phys) {
+			return "", "", false
+		}
+		return phys, Quote(phys), true
+	default:
+		return "", "", false
+	}
+}
+
 type PhysicalName struct{ Schema, Name string }
 
-func ParsePhysicalName(text string) (PhysicalName, error) {
+func ParseRelationName(text string) (PhysicalName, string, error) {
 	tokens, err := pgstmt.ScanFragment(text)
-	if err != nil || len(tokens) != 3 || tokens[1].Text != "." {
-		return PhysicalName{}, fmt.Errorf("tabula: typed tables need a schema-qualified catalog name")
+	if err != nil {
+		return PhysicalName{}, "", fmt.Errorf("tabula: invalid relation name")
 	}
-	n := PhysicalName{CatalogIdentifier(tokens[0]), CatalogIdentifier(tokens[2])}
-	if !Ident(n.Schema) || !Ident(n.Name) {
-		return PhysicalName{}, fmt.Errorf("tabula: invalid physical relation name")
+	switch len(tokens) {
+	case 1:
+		if tokens[0].Start != 0 || tokens[0].End != len(text) {
+			return PhysicalName{}, "", fmt.Errorf("tabula: invalid relation name")
+		}
+		name, sqlName, ok := parseIdentSpan(tokens[0])
+		if !ok {
+			return PhysicalName{}, "", fmt.Errorf("tabula: invalid relation name")
+		}
+		return PhysicalName{Name: name}, sqlName, nil
+	case 3:
+		if tokens[1].Kind != pgstmt.Symbol || tokens[1].Text != "." ||
+			tokens[0].Start != 0 || tokens[0].End != tokens[1].Start ||
+			tokens[1].End != tokens[2].Start || tokens[2].End != len(text) {
+			return PhysicalName{}, "", fmt.Errorf("tabula: invalid relation name")
+		}
+		schema, sqlSchema, ok1 := parseIdentSpan(tokens[0])
+		name, sqlName, ok2 := parseIdentSpan(tokens[2])
+		if !ok1 || !ok2 {
+			return PhysicalName{}, "", fmt.Errorf("tabula: invalid relation name")
+		}
+		return PhysicalName{Schema: schema, Name: name}, sqlSchema + "." + sqlName, nil
+	default:
+		return PhysicalName{}, "", fmt.Errorf("tabula: invalid relation name")
+	}
+}
+
+func ParseColumnName(text string) (phys, sqlName string, err error) {
+	tokens, err := pgstmt.ScanFragment(text)
+	if err != nil || len(tokens) != 1 || tokens[0].Start != 0 || tokens[0].End != len(text) {
+		return "", "", fmt.Errorf("tabula: invalid column identifier")
+	}
+	phys, sqlName, ok := parseIdentSpan(tokens[0])
+	if !ok {
+		return "", "", fmt.Errorf("tabula: invalid column identifier")
+	}
+	return phys, sqlName, nil
+}
+
+func ParsePhysicalName(text string) (PhysicalName, error) {
+	n, _, err := ParseRelationName(text)
+	if err != nil || n.Schema == "" {
+		return PhysicalName{}, fmt.Errorf("tabula: typed tables need a schema-qualified catalog name")
 	}
 	return n, nil
 }

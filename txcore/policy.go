@@ -74,6 +74,8 @@ var reservedTimeoutVars = map[string]bool{
 	"idle_in_transaction_session_timeout": true,
 	"role":                                true,
 	"session_authorization":               true,
+	"standard_conforming_strings":         true,
+	"backslash_quote":                     true,
 }
 
 func validateCustomGUC(name string) error {

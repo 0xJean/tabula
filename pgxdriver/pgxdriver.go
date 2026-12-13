@@ -94,29 +94,6 @@ func (r pgxRows) Close() error {
 	return nil
 }
 
-type pgxQueryer struct {
-	db interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
-		Query(context.Context, string, ...any) (pgx.Rows, error)
-	}
-}
-
-func (q pgxQueryer) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {
-	err := q.db.QueryRow(ctx, query, args...).Scan(dest...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return sql.ErrNoRows
-	}
-	return err
-}
-
-func (q pgxQueryer) Query(ctx context.Context, query string, args []any) (txcore.Rows, error) {
-	rows, err := q.db.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgxRows{rows}, nil
-}
-
 type pgxTx struct{ tx pgx.Tx }
 
 func (t pgxTx) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {

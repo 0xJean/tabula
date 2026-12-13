@@ -3,8 +3,10 @@
 package sqlcheck_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -16,16 +18,35 @@ import (
 	"github.com/0xJean/tabula/sqlcheck"
 )
 
+func replaceDatabaseInDSN(t *testing.T, dsn, dbName string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	u.Path = "/" + dbName
+	return u.String()
+}
+
 func TestCheckLoginRole(t *testing.T) {
 	dsn := os.Getenv("TABULA_TEST_DSN")
 	require.NotEmpty(t, dsn)
 	ctx := t.Context()
 
-	db, err := sql.Open("postgres", dsn)
+	adminDB, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adminDB.Close() })
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	testDBName := "tabula_lr_db_" + suffix
+	_, err = adminDB.ExecContext(ctx, `CREATE DATABASE `+testDBName)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = adminDB.ExecContext(context.Background(), `DROP DATABASE IF EXISTS `+testDBName+` WITH (FORCE)`)
+	})
+
+	db, err := sql.Open("postgres", replaceDatabaseInDSN(t, dsn, testDBName))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	schema := "tabula_lr_" + suffix
 	loginRole := schema + "_login"
 	workerRole := "tabula_worker_" + suffix
@@ -50,10 +71,32 @@ func TestCheckLoginRole(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.Exec(`REVOKE ALL ON SCHEMA ` + schema + ` FROM ` + loginRole)
 		_, _ = db.Exec(`REVOKE ALL ON ALL TABLES IN SCHEMA ` + schema + ` FROM ` + loginRole)
-		_, _ = db.Exec(`DROP ROLE IF EXISTS ` + loginRole)
-		_, _ = db.Exec(`DROP ROLE IF EXISTS ` + workerRole)
-		_, _ = db.Exec(`DROP ROLE IF EXISTS ` + extraRole)
+		_, _ = adminDB.Exec(`DROP ROLE IF EXISTS ` + loginRole)
+		_, _ = adminDB.Exec(`DROP ROLE IF EXISTS ` + workerRole)
+		_, _ = adminDB.Exec(`DROP ROLE IF EXISTS ` + extraRole)
 	})
+
+	initialFailures, err := sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
+		Role:     loginRole,
+		MemberOf: []string{workerRole},
+		Schemas:  []string{schema},
+	})
+	require.NoError(t, err)
+	initialJoined := strings.Join(initialFailures, "\n")
+	require.Contains(t, initialJoined, "pg_catalog.query_to_xml(")
+	require.Contains(t, initialJoined, "pg_catalog.query_to_xml_and_xmlschema(")
+	require.Contains(t, initialJoined, "pg_catalog.cursor_to_xml(")
+	require.Contains(t, initialJoined, "role "+workerRole+": has EXECUTE privilege on dynamic SQL function")
+
+	for _, fn := range []string{
+		`pg_catalog.query_to_xml(text, boolean, boolean, text)`,
+		`pg_catalog.query_to_xmlschema(text, boolean, boolean, text)`,
+		`pg_catalog.query_to_xml_and_xmlschema(text, boolean, boolean, text)`,
+		`pg_catalog.cursor_to_xml(refcursor, integer, boolean, boolean, text)`,
+		`pg_catalog.cursor_to_xmlschema(refcursor, boolean, boolean, text)`,
+	} {
+		mustExec(`REVOKE EXECUTE ON FUNCTION ` + fn + ` FROM PUBLIC`)
+	}
 
 	failures, err := sqlcheck.CheckLoginRole(ctx, db, sqlcheck.LoginRoleExpectation{
 		Role:     loginRole,

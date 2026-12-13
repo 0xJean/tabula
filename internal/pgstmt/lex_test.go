@@ -42,3 +42,21 @@ func TestDataStatementBoundaries(t *testing.T) {
 	require.Contains(t, tokens, Token{Word, "Äbc"})
 	require.Contains(t, tokens, Token{Literal, "note;"})
 }
+
+func TestLexNumericLiteralsAndEscapeContinuation(t *testing.T) {
+	require.Equal(t, []Token{{Word, "select"}, {Number, "1."}, {Word, "into"}, {Word, "zz"}}, Lex(`SELECT 1. INTO zz`))
+	require.Equal(t, []Token{{Word, "select"}, {Number, "0."}, {Word, "for"}, {Word, "update"}}, Lex(`SELECT 0. FOR UPDATE`))
+	require.Equal(t, []Token{{Number, "1"}, {Symbol, "."}, {Symbol, "."}, {Number, "5"}}, Lex(`1..5`))
+	require.Equal(t, []Token{{Number, ".5"}, {Symbol, ","}, {Number, "1e5"}, {Symbol, ","}, {Number, "1.e+5"}, {Symbol, ","}, {Number, "1_000."}, {Symbol, ","}, {Number, "0x1f"}, {Symbol, ","}, {Number, "0o77"}, {Symbol, ","}, {Number, "0b10"}},
+		Lex(`.5, 1e5, 1.e+5, 1_000., 0x1f, 0o77, 0b10`))
+	require.Equal(t, []Token{{Number, "1."}, {Word, "end"}}, Lex(`1.end`))
+
+	toks, ok := LexInto(nil, "SELECT E'a'\n'\\'; SELECT '; SET ROLE admin; --'", true)
+	require.True(t, ok)
+	require.Contains(t, toks, Token{Word, "set"})
+	require.Contains(t, toks, Token{Word, "role"})
+	require.Contains(t, toks, Token{Word, "admin"})
+
+	_, ok = LexInto(nil, `SELECT 'foo\'bar'`, true)
+	require.False(t, ok)
+}

@@ -124,7 +124,7 @@ func TestPhysicalCatalogNameKeepsFieldOrdering(t *testing.T) {
 func TestQuotedKeyDoesNotCollideWithGeneratedCursorName(t *testing.T) {
 	type item struct {
 		ID   int64 `db:"id,key"`
-		Rank int64 `db:"id.3"`
+		Rank int64 `db:"\"id.3\""`
 	}
 	r := tabula.NewRegistry(tabula.RegistryConfig[struct{}]{})
 	table := tabula.Define(r, tabula.TableSpec[item, int64]{Name: "public.items", RelationScope: tabula.Global(), ReadOnly: true})

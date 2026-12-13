@@ -1,9 +1,11 @@
 package stdsql
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/0xJean/tabula"
@@ -61,6 +63,18 @@ func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts .
 	if err != nil {
 		return nil, errors.New("stdsql.Direct: invalid connection parameters")
 	}
+	for k, vals := range params {
+		if strings.EqualFold(k, "default_transaction_read_only") {
+			delete(params, k)
+		}
+		if strings.EqualFold(k, "options") {
+			for _, v := range vals {
+				if strings.Contains(strings.ToLower(v), "default_transaction_read_only") {
+					return nil, errors.New("stdsql.Direct: connection options cannot override default_transaction_read_only")
+				}
+			}
+		}
+	}
 	params.Set("default_transaction_read_only", "on")
 	u.RawQuery = params.Encode()
 	db, err := sql.Open(driverName, u.String())
@@ -76,7 +90,7 @@ func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts .
 	return &DirectPool[S]{
 		db: db,
 		pool: txcore.NewDirectPool(txcore.DirectPoolConfig[S]{
-			Reader:       sqlQueryer{db: db},
+			Reader:       sqlDirectReader{db: db},
 			Guard:        policy.GuardQuery,
 			Hooks:        driverHooks,
 			IsUnscoped:   policy.IsUnscoped,
@@ -87,4 +101,68 @@ func Direct[S any](driverName, postgresURL string, policy ScopePolicy[S], opts .
 			Close:        db.Close,
 		}),
 	}, nil
+}
+
+type sqlDirectReader struct {
+	db *sql.DB
+}
+
+func resetDirectSQLConn(conn *sql.Conn) {
+	resetCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = conn.ExecContext(resetCtx, "RESET ALL")
+	_ = conn.Close()
+}
+
+func (r sqlDirectReader) QueryRowScan(ctx context.Context, query string, args []any, dest ...any) error {
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	err = tx.QueryRowContext(ctx, query, args...).Scan(dest...)
+	_ = tx.Rollback()
+	resetDirectSQLConn(conn)
+	return err
+}
+
+func (r sqlDirectReader) Query(ctx context.Context, query string, args []any) (txcore.Rows, error) {
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	rows, err := sqlTx{tx}.Query(ctx, query, args)
+	if err != nil {
+		_ = tx.Rollback()
+		resetDirectSQLConn(conn)
+		return nil, err
+	}
+	return &directSQLRows{Rows: rows, tx: tx, conn: conn}, nil
+}
+
+type directSQLRows struct {
+	txcore.Rows
+	tx     *sql.Tx
+	conn   *sql.Conn
+	closed bool
+}
+
+func (r *directSQLRows) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	err := r.Rows.Close()
+	_ = r.tx.Rollback()
+	resetDirectSQLConn(r.conn)
+	return err
 }

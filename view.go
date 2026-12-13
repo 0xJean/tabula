@@ -58,6 +58,9 @@ func TryDefineView[T, S any](r *Registry[S], spec ViewSpec[T]) (*View[T, S], err
 	if len(v.cols) == 0 {
 		return nil, fail("at least one column is required")
 	}
+	if _, err := v.validateIdentifiers(); err != nil {
+		return nil, fail("%w", err)
+	}
 	names := make([]string, len(v.cols))
 	for i, c := range v.cols {
 		names[i] = c.selectSQL()

@@ -32,7 +32,7 @@ func (t *Table[T, K, S]) derivePrivileges() []DefinedPrivilege {
 		}
 		out = append(out, DefinedPrivilege{Table: t.name, Privilege: "INSERT", Columns: names})
 	}
-	if t.mode.allows(updateOp) {
+	if t.mode.allows(updateOp) && len(t.stmt.setColumns) > 0 {
 		names := make([]string, len(t.stmt.setColumns))
 		for i, col := range t.stmt.setColumns {
 			names[i] = t.cols[col].name

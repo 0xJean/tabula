@@ -12,6 +12,7 @@ func FuzzParseSnapshot(f *testing.F) {
 	f.Add("-- tabula:statement-queries {\"Definition\":\"v\",\"Statements\":{\"list.find\":\"list\"}}\n\n-- v\n-- list.find\nSELECT 1;\n")
 	f.Add("SELECT 1;")
 	f.Add("-- t\n-- k\n;\n")
+	f.Add("-- public.items\n-- blank\nSELECT id\n\nFROM public.items\nWHERE note <> 'a\n\nb';\n")
 	f.Fuzz(func(t *testing.T, raw string) {
 		defs, err := ParseSnapshot(raw)
 		if err != nil || len(defs) == 0 {

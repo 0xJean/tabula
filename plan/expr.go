@@ -195,6 +195,7 @@ func hasWindow(p expressionPart) bool {
 
 type typedCompiler struct {
 	queryReads     map[physicalName]bool
+	usedSources    map[*occurrence]bool
 	queryShapes    []tabula.StatementShape
 	block          *queryBlock
 	inputPrefix    string
@@ -220,11 +221,12 @@ func (c *typedCompiler) requireNative(signature string) {
 
 func newQueryCompiler(scoped bool, issuer *statementIssuer, sources []rowSource) (*typedCompiler, error) {
 	c := &typedCompiler{
-		queryReads: make(map[physicalName]bool),
-		sources:    make(map[*occurrence]bool),
-		reads:      make(map[physicalColumn]catalogType),
-		selectCols: make(map[physicalName]map[string]bool),
-		params:     newParameterLayout(false),
+		queryReads:  make(map[physicalName]bool),
+		usedSources: make(map[*occurrence]bool),
+		sources:     make(map[*occurrence]bool),
+		reads:       make(map[physicalColumn]catalogType),
+		selectCols:  make(map[physicalName]map[string]bool),
+		params:      newParameterLayout(false),
 	}
 	for _, src := range sources {
 		if src.rel == nil || src.rel.entry == nil || src.rel.issuer == nil || (issuer != nil && src.rel.issuer != issuer) {

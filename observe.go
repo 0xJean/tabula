@@ -390,19 +390,8 @@ func SQLFingerprint(query string) string {
 		tok := toks[i]
 		switch {
 		case tok.Kind == pgstmt.Literal,
+			tok.Kind == pgstmt.Number,
 			tok.Kind == pgstmt.Symbol && len(tok.Text) > 1 && tok.Text[0] == '$':
-			writeByte('?')
-		case tok.Kind == pgstmt.Symbol && isNumericLiteral(tok.Text):
-			for i+1 < len(toks) && toks[i+1].Kind == pgstmt.Symbol && isNumericLiteral(toks[i+1].Text) {
-				i++
-			}
-			if i+2 < len(toks) && toks[i+1] == (pgstmt.Token{Kind: pgstmt.Symbol, Text: "."}) &&
-				toks[i+2].Kind == pgstmt.Symbol && isNumericLiteral(toks[i+2].Text) {
-				i += 2
-				for i+1 < len(toks) && toks[i+1].Kind == pgstmt.Symbol && isNumericLiteral(toks[i+1].Text) {
-					i++
-				}
-			}
 			writeByte('?')
 		default:
 			writeStr(tok.Text)
@@ -414,18 +403,6 @@ func SQLFingerprint(query string) string {
 	var hexBuf [12]byte
 	hex.Encode(hexBuf[:], sum[:6])
 	return string(hexBuf[:])
-}
-
-func isNumericLiteral(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func SQLAction(query string) string {

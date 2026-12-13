@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/0xJean/tabula"
+	"github.com/0xJean/tabula/internal/planrt"
 )
 
 func ViewsToDefinitions(views []tabula.ViewDefinition) []tabula.Definition {
@@ -105,16 +106,38 @@ func DefaultTypeFamilies() map[string][]string {
 		"map[string]any":    {"jsonb", "json"},
 		"json.RawMessage":   {"jsonb", "json"},
 		"[]byte":            {"bytea"},
-		"[]string":          {"ARRAY"},
-		"[]int32":           {"ARRAY"},
-		"[]float64":         {"ARRAY"},
-		"[]bool":            {"ARRAY"},
+		"[]string":          {"character varying[]", "text[]", "character[]"},
+		"[]*string":         {"character varying[]", "text[]", "character[]"},
+		"[]int16":           {"smallint[]"},
+		"[]*int16":          {"smallint[]"},
+		"[]int32":           {"integer[]", "smallint[]"},
+		"[]*int32":          {"integer[]", "smallint[]"},
+		"[]int64":           {"integer[]", "smallint[]", "bigint[]"},
+		"[]*int64":          {"integer[]", "smallint[]", "bigint[]"},
+		"[]uint32":          {"oid[]", "integer[]", "bigint[]"},
+		"[]*uint32":         {"oid[]", "integer[]", "bigint[]"},
+		"[]float32":         {"real[]", "double precision[]", "numeric[]"},
+		"[]*float32":        {"real[]", "double precision[]", "numeric[]"},
+		"[]float64":         {"double precision[]", "real[]", "numeric[]"},
+		"[]*float64":        {"double precision[]", "real[]", "numeric[]"},
+		"[]bool":            {"boolean[]"},
+		"[]*bool":           {"boolean[]"},
+		"[]time.Time":       {"timestamp with time zone[]", "timestamp without time zone[]"},
+		"[]*time.Time":      {"timestamp with time zone[]", "timestamp without time zone[]"},
 		"netip.Addr":        {"inet"},
 		"*netip.Addr":       {"inet"},
+		"[]netip.Addr":      {"inet[]"},
 		"netip.Prefix":      {"cidr", "inet"},
 		"*netip.Prefix":     {"cidr", "inet"},
-		"[]int64":           {"ARRAY"},
+		"[]netip.Prefix":    {"cidr[]", "inet[]"},
 	})
+}
+
+func matchesTypeFamily(family []string, dataType string) bool {
+	if slices.Contains(family, dataType) {
+		return true
+	}
+	return strings.HasSuffix(dataType, "[]") && slices.Contains(family, "ARRAY")
 }
 
 func CheckSchemaColumns(def tabula.Definition, installed map[string]ColumnInfo, families map[string][]string) []string {
@@ -130,7 +153,7 @@ func CheckSchemaColumns(def tabula.Definition, installed map[string]ColumnInfo, 
 			failures = append(failures, fmt.Sprintf("%s.%s: column missing from schema", def.Name, c.Name))
 		case !known:
 			failures = append(failures, fmt.Sprintf("%s.%s: Go type %s has no registered PostgreSQL family (schema is %s)", def.Name, c.Name, c.GoType, info.DataType))
-		case !slices.Contains(family, info.DataType):
+		case !matchesTypeFamily(family, info.DataType):
 			failures = append(failures, fmt.Sprintf("%s.%s: Go type %s expects %v, schema is %s", def.Name, c.Name, c.GoType, family, info.DataType))
 		case info.Nullable && !c.Nullable:
 			failures = append(failures, fmt.Sprintf("%s.%s: schema is nullable, Go type %s does not read NULL", def.Name, c.Name, c.GoType))
@@ -142,12 +165,12 @@ func CheckSchemaColumns(def tabula.Definition, installed map[string]ColumnInfo, 
 func VerifySchema(ctx context.Context, db *sql.DB, defs []tabula.Definition, families map[string][]string) ([]string, error) {
 	var failures []string
 	for _, d := range defs {
-		schema, table, ok := strings.Cut(d.Name, ".")
-		if !ok {
+		phys, err := planrt.ParsePhysicalName(d.Name)
+		if err != nil {
 			failures = append(failures, d.Name+": table name is not schema-qualified")
 			continue
 		}
-		installed, err := loadInstalledColumns(ctx, db, schema, table)
+		installed, err := loadInstalledColumns(ctx, db, phys.Schema, phys.Name)
 		if err != nil {
 			return nil, fmt.Errorf("query schema for %s: %w", d.Name, err)
 		}
@@ -189,22 +212,29 @@ func loadInstalledColumns(ctx context.Context, db *sql.DB, schema, relation stri
 		err := r.Scan(&c.name, &c.DataType, &c.Nullable)
 		return c, err
 	}
-	cols, err := readRows(ctx, db, `SELECT column_name, data_type, is_nullable = 'YES' FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`, scan, schema, relation)
+	cols, err := readRows(ctx, db, `
+		SELECT c.column_name,
+		       CASE
+		           WHEN c.data_type = 'ARRAY' THEN pg_catalog.format_type(a.atttypid, NULL)
+		           ELSE c.data_type
+		       END,
+		       c.is_nullable = 'YES'
+		FROM information_schema.columns c
+		JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
+		JOIN pg_catalog.pg_class cl ON cl.relnamespace = n.oid AND cl.relname = c.table_name
+		JOIN pg_catalog.pg_attribute a ON a.attrelid = cl.oid AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped
+		WHERE c.table_schema = $1 AND c.table_name = $2`, scan, schema, relation)
 	if err != nil {
 		return nil, err
 	}
 	if len(cols) == 0 {
 		cols, err = readRows(ctx, db, `
 		SELECT a.attname,
-		       CASE
-		           WHEN t.typelem <> 0 AND t.typlen = -1 THEN 'ARRAY'
-		           ELSE format_type(a.atttypid, NULL)
-		       END,
+		       pg_catalog.format_type(a.atttypid, NULL),
 		       NOT a.attnotnull
 		FROM pg_attribute a
 		JOIN pg_class c ON c.oid = a.attrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		JOIN pg_type t ON t.oid = a.atttypid
 		WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'm'
 		  AND a.attnum > 0 AND NOT a.attisdropped`, scan, schema, relation)
 		if err != nil {

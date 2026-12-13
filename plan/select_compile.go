@@ -245,13 +245,24 @@ func compileReadPlan[T, S any](owner *descriptor[T, S], indexes []int, name stri
 	if err != nil {
 		return nil, err
 	}
-	if q.list != nil && len(q.list.Optional) > 0 {
+	if q.list != nil {
 		for _, opt := range q.list.Optional {
 			optSrcs, err := queryExpressionSources(opt.When.part)
 			if err != nil {
 				return nil, err
 			}
 			sources = uniqueQuerySources(append(sources, optSrcs...))
+		}
+		for _, ord := range q.list.Orders {
+			for _, term := range ord.Terms {
+				if term.expr.part != nil {
+					ordSrcs, err := queryExpressionSources(term.expr.part)
+					if err != nil {
+						return nil, err
+					}
+					sources = uniqueQuerySources(append(sources, ordSrcs...))
+				}
+			}
 		}
 	}
 	single, err := newSingleRead(q.forms, len(q.order) > 0, !q.hasRowLocks())
@@ -444,6 +455,9 @@ func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form str
 		if tabula.ShapeEffects(result.effects.Bits)&tabula.EffectWrite != 0 {
 			return "", tabula.StatementShape{}, fmt.Errorf("tabula: a read list cannot execute write effects")
 		}
+		if tabula.ShapeEffects(result.effects.Bits)&tabula.EffectRowLock != 0 {
+			return "", tabula.StatementShape{}, fmt.Errorf("tabula: exact counts require an unlocked read")
+		}
 		result.shape.Result = []tabula.ShapeField{{Name: "count", Type: typeID(Int8()).Qualified()}}
 		result.shape.ResultLineage = nil
 		return `SELECT pg_catalog.count(*) AS "count" FROM (` + result.sql + `) AS "counted"`, result.shape, nil
@@ -460,6 +474,9 @@ func (p *readListPlan) renderQuery(ctx *statementContext, q ReadSelect, form str
 		}
 		if tabula.ShapeEffects(result.effects.Bits)&tabula.EffectWrite != 0 {
 			return "", tabula.StatementShape{}, fmt.Errorf("tabula: a read list cannot execute write effects")
+		}
+		if tabula.ShapeEffects(result.effects.Bits)&tabula.EffectRowLock != 0 {
+			return "", tabula.StatementShape{}, fmt.Errorf("tabula: WithExists requires an unlocked read")
 		}
 		result.shape.Result = []tabula.ShapeField{{Name: "exists", Type: typeID(Bool()).Qualified()}}
 		result.shape.ResultLineage = nil
@@ -603,6 +620,9 @@ func (q ReadSelect) renderSimpleCount(ctx *statementContext) (string, tabula.Sta
 		return "", tabula.StatementShape{}, err
 	}
 	meta = mergeQueryShapeRange(c, meta, 0)
+	if meta.Effects&tabula.EffectRowLock != 0 {
+		return "", tabula.StatementShape{}, fmt.Errorf("tabula: exact counts require an unlocked read")
+	}
 	meta.Result = []tabula.ShapeField{{Name: "count", Type: typeID(Int8()).Qualified()}}
 	return sql, meta, nil
 }
@@ -632,6 +652,9 @@ func (q ReadSelect) renderSimpleExists(ctx *statementContext) (string, tabula.St
 		return "", tabula.StatementShape{}, err
 	}
 	meta = mergeQueryShapeRange(c, meta, 0)
+	if meta.Effects&tabula.EffectRowLock != 0 {
+		return "", tabula.StatementShape{}, fmt.Errorf("tabula: WithExists requires an unlocked read")
+	}
 	meta.Result = []tabula.ShapeField{{Name: "exists", Type: typeID(Bool()).Qualified()}}
 	return `SELECT EXISTS (` + inner + `) AS "exists"`, meta, nil
 }
@@ -913,6 +936,9 @@ func renderQuerySource(ctx *statementContext, source ReadSource, lateral bool) (
 	}
 	alias := c.queryAlias()
 	b.physicalAliases[src.rel] = alias
+	if c.usedSources != nil {
+		c.usedSources[src.rel] = true
+	}
 	if c.queryReads != nil {
 		c.queryReads[src.rel.table] = true
 	}
