@@ -426,7 +426,7 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 	columnTypes := maps.Clone(c.reads)
 	activeFrom := make([]*occurrence, 0, len(c.usedSources))
 	for _, src := range c.from {
-		if c.usedSources[src] {
+		if c.usedSources[src] || len(c.usedSources) == 0 && c.queryReads[src.table] {
 			activeFrom = append(activeFrom, src)
 		}
 	}
@@ -482,7 +482,7 @@ func (c *typedCompiler) finishShape(key, query string, scopeType catalogType, me
 		shape:   frozen,
 		layout:  c.params.frozen(),
 		columns: columnTypes,
-		sources: activeFrom,
+		sources: slices.Clone(activeFrom),
 	}, nil
 }
 

@@ -23,10 +23,15 @@ jobs:
       matrix:
         go: ["1.26.x", "1.27.x"]
         postgres: ["14", "15", "16", "17"]
+        include:
+          - go: "1.27.x"
+            postgres: "17"
+            latin1_locale: fr_FR.ISO-8859-1
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}-alpine
+        image: postgres:${{ matrix.postgres }}${{ !matrix.latin1_locale && '-alpine' || '' }}
         env:
+          POSTGRES_INITDB_ARGS: ${{ matrix.latin1_locale && '--locale=C.UTF-8' || '' }}
           POSTGRES_USER: tabula
           POSTGRES_PASSWORD: tabula
           POSTGRES_DB: tabula
@@ -36,6 +41,7 @@ jobs:
           --health-interval 2s --health-timeout 5s --health-retries 20
     env:
       TABULA_TEST_DSN: postgres://tabula:tabula@localhost:5432/tabula?sslmode=disable
+      TABULA_TEST_LATIN1_LOCALE: ${{ matrix.latin1_locale }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -45,13 +51,34 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: Use all modules in this checkout
         run: scripts/workspace.sh
+      - name: Add a single-byte locale that folds non-ASCII letters
+        if: matrix.latin1_locale
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" localedef -i fr_FR -c -f ISO-8859-1 -A /usr/share/locale/locale.alias "$TABULA_TEST_LATIN1_LOCALE" || [ $? -eq 1 ]
+          docker restart "$POSTGRES_CONTAINER"
+          timeout 60 bash -c 'until docker exec "$POSTGRES_CONTAINER" pg_isready -U tabula; do sleep 1; done'
       - name: Test modules against PostgreSQL and enforce coverage floor
         run: |
           for module in . pgxdriver oteltabula; do
             (
               cd "$module"
               go vet -tags=integration ./...
-              go test -race -count=1 -tags=integration -coverprofile=coverage.out ./...
+              flags=(-race -count=1 -tags=integration -coverprofile=coverage.out)
+              if [[ "$module" == pgxdriver && -n "$TABULA_TEST_LATIN1_LOCALE" ]]; then
+                log="$RUNNER_TEMP/pgxdriver-test.log"
+                status=0
+                go test "${flags[@]}" -v ./... > "$log" 2>&1 || status=$?
+                cat "$log"
+                (( status == 0 )) || exit "$status"
+                grep -qF -- "--- PASS: TestCopyFromNonASCIIIdentifiers/LATIN1/$TABULA_TEST_LATIN1_LOCALE (" "$log" || {
+                  echo "TestCopyFromNonASCIIIdentifiers did not pass under $TABULA_TEST_LATIN1_LOCALE" >&2
+                  exit 1
+                }
+              else
+                go test "${flags[@]}" ./...
+              fi
               total=$(go tool cover -func=coverage.out | tail -1)
               echo "### $module" >> "$GITHUB_STEP_SUMMARY"
               echo "$total" >> "$GITHUB_STEP_SUMMARY"
