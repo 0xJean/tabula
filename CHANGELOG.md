@@ -3,13 +3,19 @@
 All notable changes are listed here. The project follows semantic versioning; before
 v1.0 a minor version may contain breaking changes.
 
-## Unreleased
+## v0.7.3 — 2026-12-14
 
+- **Upgrade notes**:
+  1. **V2 SQL snapshots (`sqlcheck`)**: Snapshots containing SQL comment lines now begin with `--tabula:snapshot 2` and require a line count and labeled `checksum:` CRC32 on every statement. Unversioned `v0.7.2` snapshots remain readable under legacy rules; re-render snapshots that contain comment lines and pair them with the matching CLI.
+  2. **`StatementShape.RelationFreeSummary`**: Added an optional `RelationFreeSummary bool` field to `StatementShape` (`json:",omitempty"`). Switch any positional `StatementShape` struct literals to named fields and regenerate snapshots for `FROM`-less single-row summaries before binding roles.
+  3. **Non-UTF8 unquoted non-ASCII `pgxdriver.CopyFrom`**: UTF8 databases, ASCII segments, and double-quoted segments perform zero extra queries. Only unquoted non-ASCII segments on non-UTF8 or unknown server encodings call `pg_catalog.parse_ident`, which requires `EXECUTE` on `pg_catalog.parse_ident(text, boolean)` and `pg_catalog.unnest(anyarray)`.
 - **Correctness fixes**:
   - **Snapshot comment lines inside statements (`sqlcheck.RenderSnapshot`, `sqlcheck.ParseSnapshot`)**: Snapshots that need statement boundaries start with `--tabula:snapshot 2`. Every statement in a versioned snapshot requires a line count and a labeled CRC32 checksum, including plain SQL in a file with comments. Unversioned snapshots keep the legacy interpretation of SQL comments that resemble line counts. Regenerate snapshots containing comment lines or written with interim line-count formats. Use the matching CLI to read versioned snapshots.
   - **Optional filters over status soft-delete relations (`tabula/plan`)**: `BoundReadPlan.List`, `Page`, `Count` and row execution bind the private live-status value only to statement variants that render it. Turning off an optional filter whose subquery reads a `SoftDelete{DeletedValue: ...}` relation no longer fails with `binding does not belong to this list`.
   - **`ExactCount` and `WithExists` on a single-row summary without `FROM` (`tabula/plan`)**: A read list whose outer `SELECT` has no `FROM` and reads tables only through scalar subqueries registers with `ExactCount` and `WithExists`, for global, scope-column and row-level-security relations. The compiler marks the count and exists statements of such a summary with `StatementShape.RelationFreeSummary`, including the count of an aggregate summary that has no filter or grouping. Role binding and policy checks retain the data statement's access and accept the three fixed relation-free statements without a manual declaration.
   - **Unquoted non-ASCII identifiers in `pgxdriver.CopyFrom`**: COPY uses the descriptor's table and column names locally on UTF8 databases and for quoted or ASCII identifier segments on every database. With other or unknown server encodings, it resolves only unquoted non-ASCII segments through `pg_catalog.parse_ident` and caches successful lookups per descriptor in the private transaction wrapper. That lookup requires `EXECUTE` on `pg_catalog.parse_ident(text, boolean)` and `pg_catalog.unnest(anyarray)`. Failed lookups are traced as failed copies. The public `Session` type remains comparable.
+- **Dependencies (`oteltabula`)**:
+  - Align `go.opentelemetry.io/otel`, `otel/metric`, `otel/trace`, `otel/sdk`, and `otel/sdk/metric` from `v1.47.0` to `v1.48.0`.
 
 ## v0.7.2 — 2026-12-11
 

@@ -70,7 +70,7 @@ Note: expression-level `COLLATE`, recursive `SEARCH`/`CYCLE` clauses and native 
 are already usable via `DefineSQL*` and remain optional future AST additions rather than
 blockers for `v1.0`.
 
-## v0.7 — released (`v0.7.0`)
+## v0.7 — released (`v0.7.0`–`v0.7.3`)
 
 - **Shared driver engine (`github.com/0xJean/tabula/txcore`) & bounded SQL guard cache**:
   unify `stdsql` and `pgxdriver` transaction lifecycle, session locking, scope policy
@@ -80,6 +80,13 @@ blockers for `v1.0`.
   helpers on root `tabula` in favor of `DefineSQL*`; consolidate `tabula/plan` onto unified
   `ReadPlan` (with `ReadSelect.WithList`), `WritePlan`/`ReturningPlan` (`WriteChoice`),
   `Lit` + `Pred` partial-index predicates, and a table-driven scalar catalog.
+- **Static table plans, security hardening & correctness patches (`v0.7.1`–`v0.7.3`)**:
+  add `DefineLookup`/`DefineInsert`/`DefinePatch`/`DefineDeleteBy`, `coalesce` projections,
+  and `CheckRestrictedSelectColumns` (`v0.7.1`); harden session guards, `Direct` read-only
+  isolation, numeric/escape lexing, savepoint mutual exclusion, and array/upsert verification
+  (`v0.7.2`); add V2 snapshot boundaries, optional soft-delete filter binding, relation-free
+  summary verification, non-ASCII `CopyFrom` server folding, and OpenTelemetry `v1.48.0`
+  alignment (`v0.7.3`).
 - **Invariant hardening & tooling consolidation**: fix 9 edge-case invariants documented in
   [docs/INVARIANTS.md](docs/INVARIANTS.md), unify `sqlcheck`/`cmd/tabula`/`postgresfixture`
   verification scaffolding, and enforce the repository-wide zero-comments lint gate.
