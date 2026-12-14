@@ -624,6 +624,7 @@ func (q ReadSelect) renderSimpleCount(ctx *statementContext) (string, tabula.Sta
 		return "", tabula.StatementShape{}, fmt.Errorf("tabula: exact counts require an unlocked read")
 	}
 	meta.Result = []tabula.ShapeField{{Name: "count", Type: typeID(Int8()).Qualified()}}
+	meta.RelationFreeSummary = tail == ""
 	return sql, meta, nil
 }
 
@@ -656,6 +657,7 @@ func (q ReadSelect) renderSimpleExists(ctx *statementContext) (string, tabula.St
 		return "", tabula.StatementShape{}, fmt.Errorf("tabula: WithExists requires an unlocked read")
 	}
 	meta.Result = []tabula.ShapeField{{Name: "exists", Type: typeID(Bool()).Qualified()}}
+	meta.RelationFreeSummary = from == "" && len(where) == 0
 	return `SELECT EXISTS (` + inner + `) AS "exists"`, meta, nil
 }
 
@@ -936,9 +938,7 @@ func renderQuerySource(ctx *statementContext, source ReadSource, lateral bool) (
 	}
 	alias := c.queryAlias()
 	b.physicalAliases[src.rel] = alias
-	if c.usedSources != nil {
-		c.usedSources[src.rel] = true
-	}
+	c.usedSources[src.rel] = true
 	if c.queryReads != nil {
 		c.queryReads[src.rel.table] = true
 	}

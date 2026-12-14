@@ -273,9 +273,7 @@ func (n writeDeclaration) renderStatement(ctx *statementContext) (statementResul
 		return statementResult{}, err
 	}
 	block.physicalAliases[n.target.rel] = c.queryAlias()
-	if c.usedSources != nil {
-		c.usedSources[n.target.rel] = true
-	}
+	c.usedSources[n.target.rel] = true
 	meta := tabula.StatementShape{Effects: tabula.EffectWrite, Access: []tabula.ShapeAccess{{Relation: n.target.rel.table.SQL(), Command: n.command}}}
 	var query string
 	if n.command == "INSERT" {

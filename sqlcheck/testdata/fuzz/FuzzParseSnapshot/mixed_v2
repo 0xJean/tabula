@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--tabula:snapshot 2\n\n-- items\n-- get\n--tabula:statement-lines 2 checksum:b0fcbf18\n-- lead\nSELECT 1;\n-- next\n--tabula:statement-lines 1 checksum:ff766821\nSELECT 2;\n\n-- notes\n-- list\n--tabula:statement-lines 1 checksum:887158b7\nSELECT 3;\n")

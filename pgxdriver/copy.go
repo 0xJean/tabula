@@ -5,7 +5,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -58,39 +60,90 @@ func CopyFrom[T, K, S any](ctx context.Context, sess *Session[S], tbl *tabula.Ta
 	}
 	opCtx, done := sess.StartObserve(opCtx, copySQL, nil)
 
-	tableIdent, err := parseIdentifier(tbl.Name())
-	if err != nil {
-		return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", tbl.Name(), err)
-	}
-	copyCols := make([]string, len(cols))
-	for i, col := range cols {
-		parts, err := parseIdentifier(col)
-		if err != nil || len(parts) != 1 {
-			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", tbl.Name(), col)
-		}
-		copyCols[i] = parts[0]
-	}
 	src := &copySource[T, K, S]{
 		rows:  rows,
 		bound: bound,
 		idx:   -1,
 	}
-	n, err := sess.Tx().(pgxTx).tx.CopyFrom(opCtx, tableIdent, copyCols, src)
-	if err != nil {
-		err = txcore.WrapReadOnlyErr(err)
-		done(n, err)
-		return n, err
-	}
-	done(n, nil)
-	return n, nil
+	n, err := sess.Tx().(*pgxTx).copyRows(opCtx, tbl, tbl.Name(), cols, src)
+	done(n, err)
+	return n, err
 }
 
-func parseIdentifier(name string) (pgx.Identifier, error) {
-	s := strings.TrimSpace(name)
-	if s == "" {
-		return nil, errors.New("empty identifier")
+type copyIdentifiers struct {
+	table   string
+	columns []string
+	target  pgx.Identifier
+	fields  []string
+}
+
+func (t *pgxTx) copyRows(ctx context.Context, descriptor any, table string, cols []string, src pgx.CopyFromSource) (int64, error) {
+	names, ok := t.copyNames[descriptor]
+	if !ok || names.table != table || !slices.Equal(names.columns, cols) {
+		parts := copyNameParts{values: make([]string, 0, len(cols)+2)}
+		if err := parts.split(table); err != nil {
+			return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
+		}
+		n := len(parts.values)
+		for i, col := range cols {
+			if err := parts.split(col); err != nil || len(parts.values) != n+i+1 {
+				return 0, fmt.Errorf("pgxdriver.CopyFrom %s: invalid column identifier %q", table, col)
+			}
+		}
+		remote := len(parts.fold) > 0 && !usesUTF8(t.tx)
+		if remote {
+			if err := parts.resolve(ctx, t.tx); err != nil {
+				return 0, fmt.Errorf("pgxdriver.CopyFrom %s: %w", table, err)
+			}
+		}
+		names = copyIdentifiers{table: table, columns: cols, target: parts.values[:n:n], fields: parts.values[n:]}
+		if remote {
+			if t.copyNames == nil {
+				t.copyNames = make(map[any]copyIdentifiers)
+			}
+			t.copyNames[descriptor] = names
+		}
 	}
-	var ident pgx.Identifier
+	n, err := t.tx.CopyFrom(ctx, names.target, names.fields, src)
+	return n, txcore.WrapReadOnlyErr(err)
+}
+
+func usesUTF8(tx pgx.Tx) bool {
+	conn := tx.Conn()
+	return conn != nil && conn.PgConn().ParameterStatus("server_encoding") == "UTF8"
+}
+
+type copyNameParts struct {
+	values []string
+	fold   []int
+}
+
+func (p *copyNameParts) resolve(ctx context.Context, tx pgx.Tx) error {
+	names := make([]string, len(p.fold))
+	for i, pos := range p.fold {
+		names[i] = p.values[pos]
+	}
+	rows, err := tx.Query(ctx, "SELECT (pg_catalog.parse_ident(name))[1] FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS names(name, position) ORDER BY position", names)
+	if err != nil {
+		return err
+	}
+	folded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	if len(folded) != len(names) {
+		return errors.New("unexpected identifier count")
+	}
+	for i, pos := range p.fold {
+		p.values[pos] = folded[i]
+	}
+	return nil
+}
+
+func (p *copyNameParts) split(s string) error {
+	if s == "" {
+		return errors.New("empty identifier")
+	}
 	for i := 0; i < len(s); {
 		if s[i] == '"' {
 			i++
@@ -111,34 +164,39 @@ func parseIdentifier(name string) (pgx.Identifier, error) {
 				i++
 			}
 			if !closed || b.Len() == 0 {
-				return nil, fmt.Errorf("invalid quoted identifier %q", name)
+				return fmt.Errorf("invalid quoted identifier %q", s)
 			}
-			ident = append(ident, b.String())
+			p.values = append(p.values, b.String())
 		} else {
 			start := i
+			nonASCII := false
 			for i < len(s) && s[i] != '.' {
 				if s[i] == '"' {
-					return nil, fmt.Errorf("invalid identifier %q", name)
+					return fmt.Errorf("invalid identifier %q", s)
 				}
+				nonASCII = nonASCII || s[i] >= utf8.RuneSelf
 				i++
 			}
-			part := strings.TrimSpace(s[start:i])
+			part := s[start:i]
 			if part == "" {
-				return nil, fmt.Errorf("empty identifier part in %q", name)
+				return fmt.Errorf("empty identifier part in %q", s)
 			}
-			ident = append(ident, strings.ToLower(part))
+			if nonASCII {
+				p.fold = append(p.fold, len(p.values))
+			}
+			p.values = append(p.values, part)
 		}
 		if i < len(s) {
 			if s[i] != '.' {
-				return nil, fmt.Errorf("unexpected character in identifier %q", name)
+				return fmt.Errorf("unexpected character in identifier %q", s)
 			}
 			i++
 			if i == len(s) {
-				return nil, fmt.Errorf("trailing dot in identifier %q", name)
+				return fmt.Errorf("trailing dot in identifier %q", s)
 			}
 		}
 	}
-	return ident, nil
+	return nil
 }
 
 type copySource[T, K, S any] struct {

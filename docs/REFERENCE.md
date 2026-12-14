@@ -933,26 +933,27 @@ type StatementPolicy struct {
 func (p StatementPolicy) Compile(singleStatement bool) (StatementGuard, error)
 
 type StatementShape struct {
-	Inputs             []ShapeInput
-	Result             []ShapeField
-	Effects            ShapeEffects
-	Privileges         []DefinedPrivilege
-	Access             []ShapeAccess
-	PhysicalColumns    []ShapeColumn
-	ForceRLS           []string
-	SchemaUsage        []string
-	AnyColumnSelect    []string
-	AnyColumnUpdate    []string
-	Routines           []RoutineRequirement
-	Keys               []KeyRequirement         `json:",omitempty"`
-	Comparisons        []ComparisonRequirement  `json:",omitempty"`
-	UniqueMatches      []UniqueMatchRequirement `json:",omitempty"`
-	Defaults           []DefaultRequirement     `json:",omitempty"`
-	Conflicts          []ConflictRequirement    `json:",omitempty"`
-	ReturningRelations []string                 `json:",omitempty"`
-	ResultLineage      []ResultLineage          `json:",omitempty"`
-	UnscopedOnly       bool
-	StructSQL          bool `json:",omitempty"`
+	Inputs              []ShapeInput
+	Result              []ShapeField
+	Effects             ShapeEffects
+	Privileges          []DefinedPrivilege
+	Access              []ShapeAccess
+	PhysicalColumns     []ShapeColumn
+	ForceRLS            []string
+	SchemaUsage         []string
+	AnyColumnSelect     []string
+	AnyColumnUpdate     []string
+	Routines            []RoutineRequirement
+	Keys                []KeyRequirement         `json:",omitempty"`
+	Comparisons         []ComparisonRequirement  `json:",omitempty"`
+	UniqueMatches       []UniqueMatchRequirement `json:",omitempty"`
+	Defaults            []DefaultRequirement     `json:",omitempty"`
+	Conflicts           []ConflictRequirement    `json:",omitempty"`
+	ReturningRelations  []string                 `json:",omitempty"`
+	ResultLineage       []ResultLineage          `json:",omitempty"`
+	UnscopedOnly        bool
+	StructSQL           bool `json:",omitempty"`
+	RelationFreeSummary bool `json:",omitempty"`
 }
 
 func (s StatementShape) Clone() StatementShape

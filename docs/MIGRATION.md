@@ -2,6 +2,12 @@
 
 Start with the section for the version you are adopting. The integration guide lists the APIs and commands available in this checkout. [Integration guide](INTEGRATION.md) · [Choosing an API](CHOOSING-AN-API.md)
 
+## Snapshots and statement shapes after v0.7.2
+
+The reader accepts v0.7.2 files without interpreting marker-like SQL comments as metadata. Re-render snapshots containing SQL comment lines with the updated renderer and use the matching CLI. Regenerate snapshots from the original definitions if they used interim unversioned line counts or an earlier V2 format. Every statement in a V2 file now requires its own line count and labeled CRC32 checksum. Unversioned files keep the legacy parsing rules, including CRLF conversion.
+
+The optional `StatementShape.RelationFreeSummary` field records compiler evidence for count and exists statements that read no relations. Regenerate snapshots for these plans before binding roles. If you construct `StatementShape` with positional struct literals, switch to named fields.
+
 ## From v0.6 to v0.7
 
 v0.7 unifies Tabula onto its three clean tiers—fixed `Table` CRUD, named-parameter `DefineSQL*`, and consolidated `tabula/plan`—plus the shared `txcore` driver engine, without removing any PostgreSQL capability.

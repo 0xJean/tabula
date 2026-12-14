@@ -48,7 +48,7 @@ func (b *rowExecution[T, S]) call(filters []string, form string, method tabula.C
 	if err != nil {
 		return tabula.AuthorizedStatement{}, err
 	}
-	bindings = append(slices.Clip(bindings), b.family.live...)
+	bindings = withPrivateBindings(bindings, b.family.live, shape)
 	return b.bindShape(shape, method, bindings)
 }
 
@@ -359,7 +359,7 @@ func (b *BoundReadPlan[T, S]) Page(ctx context.Context, choice RowChoice, values
 	if err != nil {
 		return nil, err
 	}
-	call, err := b.bindShape(shape, tabula.CallEach, append(values, b.family.live...))
+	call, err := b.bindShape(shape, tabula.CallEach, withPrivateBindings(values, b.family.live, shape))
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +399,7 @@ func (b *BoundReadPlan[T, S]) List(ctx context.Context, choice RowChoice, values
 	if err != nil {
 		return nil, 0, err
 	}
-	values = append(values, b.family.live...)
+	values = withPrivateBindings(values, b.family.live, data, count)
 	bindings, err := readPairBindings(values, data, count)
 	if err != nil {
 		return nil, 0, err
